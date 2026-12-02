@@ -1,0 +1,288 @@
+package tennis
+
+import (
+	"archive/zip"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// InitSchema 幂等创建核心 3 表（tennis_records / courts / partners）。
+// snapshots / videos 已在 tennis.go initTables 里建了。
+func InitSchema(db *sql.DB) {
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS tennis_records (
+			id INTEGER PRIMARY KEY,
+			timestamp INTEGER NOT NULL,
+			duration_minutes INTEGER NOT NULL DEFAULT 0,
+			court_id INTEGER NOT NULL DEFAULT 0,
+			partner TEXT NOT NULL DEFAULT '',
+			type TEXT NOT NULL DEFAULT '',
+			appoint_type TEXT NOT NULL DEFAULT '约球',
+			fee REAL NOT NULL DEFAULT 0,
+			notes TEXT NOT NULL DEFAULT '',
+			tags TEXT NOT NULL DEFAULT '',
+			match_mode TEXT NOT NULL DEFAULT '',
+			score TEXT NOT NULL DEFAULT '',
+			is_cancelled INTEGER NOT NULL DEFAULT 0,
+			court_name_custom TEXT NOT NULL DEFAULT '',
+			image_paths TEXT NOT NULL DEFAULT '',
+			opponent_name TEXT NOT NULL DEFAULT '',
+			transportation_mode TEXT NOT NULL DEFAULT '小电驴',
+			transportation_fee REAL NOT NULL DEFAULT 0,
+			match_participant_count INTEGER NOT NULL DEFAULT 0,
+			match_result TEXT NOT NULL DEFAULT '',
+			discount_percentage INTEGER NOT NULL DEFAULT 100,
+			used_stringing_record_id INTEGER NOT NULL DEFAULT 0,
+			training_intensity TEXT NOT NULL DEFAULT '',
+			travel_minutes INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_tennis_records_ts ON tennis_records(timestamp DESC);`,
+
+		`CREATE TABLE IF NOT EXISTS courts (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			location TEXT NOT NULL DEFAULT '',
+			type TEXT NOT NULL DEFAULT '',
+			notes TEXT NOT NULL DEFAULT '',
+			rating INTEGER NOT NULL DEFAULT 0,
+			image_paths TEXT NOT NULL DEFAULT '',
+			facilities TEXT NOT NULL DEFAULT '',
+			other_tags TEXT NOT NULL DEFAULT '',
+			distance TEXT NOT NULL DEFAULT ''
+		);`,
+
+		`CREATE TABLE IF NOT EXISTS partners (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL,
+			gender TEXT NOT NULL DEFAULT '',
+			partner_type TEXT NOT NULL DEFAULT '约球',
+			note TEXT NOT NULL DEFAULT ''
+		);`,
+	}
+	for _, s := range stmts {
+		if _, err := db.Exec(s); err != nil {
+			log.Printf("[tennis] InitSchema: %v", err)
+		}
+	}
+}
+
+// ImportSnapshotZip 解析快照 zip，解压媒体文件并写入 DB。
+func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("open zip: %w", err)
+	}
+	defer zr.Close()
+
+	mediaDir := filepath.Join(mediaRoot, "media")
+	os.MkdirAll(mediaDir, 0o755)
+
+	var dataJSON []byte
+	for _, f := range zr.File {
+		name := filepath.ToSlash(f.Name)
+		if strings.HasSuffix(name, "/") || strings.Contains(name, "..") {
+			continue
+		}
+		if name == "data.json" {
+			rc, _ := f.Open()
+			dataJSON, _ = io.ReadAll(rc)
+			rc.Close()
+			continue
+		}
+		// TennisLog 的图片 zip 目录叫 images/（不是 diet 的 media/）
+		if strings.HasPrefix(name, "images/") {
+			dst := filepath.Join(mediaDir, filepath.Base(name))
+			extractZipFile(f, dst)
+		}
+	}
+
+	if dataJSON == nil {
+		return fmt.Errorf("data.json not found in zip")
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(dataJSON, &doc); err != nil {
+		return fmt.Errorf("parse data.json: %w", err)
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// 1. tennis_records
+	tx.Exec("DELETE FROM tennis_records")
+	if arr, ok := doc["records"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tennis_records
+			(id,timestamp,duration_minutes,court_id,partner,type,appoint_type,fee,notes,tags,
+			 match_mode,score,is_cancelled,court_name_custom,image_paths,opponent_name,
+			 transportation_mode,transportation_fee,match_participant_count,match_result,
+			 discount_percentage,used_stringing_record_id,training_intensity,travel_minutes)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			_, err := stmt.Exec(
+				int64d(o["id"]), int64d(o["timestamp"]),
+				int64d(o["durationMinutes"]), int64d(o["courtId"]),
+				strd(o["partner"]), strd(o["type"]), strd(o["appointType"], "约球"),
+				f64d(o["fee"]), strd(o["notes"]), strd(o["tags"]),
+				strd(o["matchMode"]), strd(o["score"]),
+				int64d(o["isCancelled"]), strd(o["courtNameCustom"]),
+				rewriteTenantPaths(strd(o["imagePaths"])),
+				strd(o["opponentName"]),
+				strd(o["transportationMode"], "小电驴"), f64d(o["transportationFee"]),
+				int64d(o["matchParticipantCount"]), strd(o["matchResult"]),
+				int64d(o["discountPercentage"], 100),
+				int64d(o["usedStringingRecordId"]), strd(o["trainingIntensity"]),
+				int64d(o["travelMinutes"]),
+			)
+			if err != nil {
+				log.Printf("[tennis] import record err: %v", err)
+			}
+		}
+	}
+
+	// 2. courts
+	tx.Exec("DELETE FROM courts")
+	if arr, ok := doc["courts"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO courts
+			(id,name,location,type,notes,rating,image_paths,facilities,other_tags,distance)
+			VALUES(?,?,?,?,?,?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]), strd(o["name"]), strd(o["location"]),
+				strd(o["type"]), strd(o["notes"]), int64d(o["rating"]),
+				rewriteTenantPaths(strd(o["imagePaths"])),
+				strd(o["facilities"]), strd(o["otherTags"]), strd(o["distance"]),
+			)
+		}
+	}
+
+	// 3. partners
+	tx.Exec("DELETE FROM partners")
+	if arr, ok := doc["partners"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO partners
+			(id,name,gender,partner_type,note)
+			VALUES(?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]), strd(o["name"]), strd(o["gender"]),
+				strd(o["partnerType"], "约球"), strd(o["note"]),
+			)
+		}
+	}
+
+	return tx.Commit()
+}
+
+func rewriteTenantPaths(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "[]" || raw == "{}" || raw == "null" {
+		return ""
+	}
+	lines := strings.Split(raw, "\n")
+	var out []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" || line == "[]" {
+			continue
+		}
+		if strings.HasPrefix(line, "tennislog/") {
+			out = append(out, line)
+			continue
+		}
+		name := filepath.Base(line)
+		if name == "" || name == "." {
+			continue
+		}
+		out = append(out, filepath.ToSlash(filepath.Join("tennislog", "media", name)))
+	}
+	return strings.Join(out, "\n")
+}
+
+func extractZipFile(zf *zip.File, dst string) {
+	if zf.FileInfo().IsDir() {
+		return
+	}
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	rc, err := zf.Open()
+	if err != nil {
+		return
+	}
+	defer rc.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	io.Copy(out, rc)
+}
+
+// ---- helpers ----
+
+func int64d(v any, defs ...int64) int64 {
+	def := int64(0)
+	if len(defs) > 0 {
+		def = defs[0]
+	}
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case int64:
+		return x
+	case json.Number:
+		n, _ := x.Int64()
+		return n
+	case bool:
+		if x { return 1 }
+		return 0
+	default:
+		return def
+	}
+}
+
+func f64d(v any, defs ...float64) float64 {
+	def := 0.0
+	if len(defs) > 0 {
+		def = defs[0]
+	}
+	if x, ok := v.(float64); ok {
+		return x
+	}
+	return def
+}
+
+func strd(v any, defs ...string) string {
+	def := ""
+	if len(defs) > 0 {
+		def = defs[0]
+	}
+	if v == nil {
+		return def
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return def
+}

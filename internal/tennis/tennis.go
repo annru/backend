@@ -1,0 +1,656 @@
+// Package tennis 实现网球日志快照 API + 视频元信息 API。
+//
+// 快照：和 diet 相同——zip 上传/下载/列表/删除，落到 snapshotsDir/
+// 视频：视频文件指向用户 TENNIS_VIDEO_ROOT 下的相对路径，不拷贝。
+//   手机端只同步元数据（match_id + video 相对路径），播放时走
+//   /api/media/external/tennis/{match_id} 流式 Range。
+package tennis
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"homeserver/internal/util"
+)
+
+const MAX_BACKUPS = 10
+
+// Register 注册 /api/tennis/* 路由。
+func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot string) {
+	initTables(db)
+	InitSchema(db)
+
+	// === 快照 ===
+	mux.HandleFunc("/api/tennis/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			uploadSnapshotAndImport(w, r, db, snapshotsDir, mediaRoot)
+		} else {
+			http.Error(w, "method not allowed", 405)
+		}
+	})
+	mux.HandleFunc("/api/tennis/snapshot/latest", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			downloadLatest(w, r, db, snapshotsDir)
+		} else {
+			http.Error(w, "method not allowed", 405)
+		}
+	})
+	mux.HandleFunc("/api/tennis/snapshots", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			listAllSnapshots(w, r, db)
+		} else {
+			http.Error(w, "method not allowed", 405)
+		}
+	})
+	mux.HandleFunc("/api/tennis/snapshot/", func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimPrefix(r.URL.Path, "/api/tennis/snapshot/")
+		idStr = strings.TrimSuffix(idStr, "/")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil {
+			http.Error(w, "invalid id", 400)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			downloadSnapshot(w, r, db, snapshotsDir, id)
+		case http.MethodDelete:
+			deleteSnapshot(w, r, db, snapshotsDir, id)
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	})
+
+	// === 比赛记录 CRUD ===
+	mux.HandleFunc("/api/tennis/records", tennisRecordsList(db))
+	mux.HandleFunc("/api/tennis/records/", tennisRecordOne(db))
+
+	// === 场地 CRUD ===
+	mux.HandleFunc("/api/tennis/courts", tennisCourtsList(db))
+	mux.HandleFunc("/api/tennis/courts/", tennisCourtOne(db))
+
+	// === 球友 CRUD ===
+	mux.HandleFunc("/api/tennis/partners", tennisPartnersList(db))
+	mux.HandleFunc("/api/tennis/partners/", tennisPartnerOne(db))
+	mux.HandleFunc("/api/tennis/partners/stats", tennisPartnersStats(db))
+
+	// === 视频元信息 ===
+	mux.HandleFunc("/api/tennis/video/", func(w http.ResponseWriter, r *http.Request) {
+		matchID := strings.TrimPrefix(r.URL.Path, "/api/tennis/video/")
+		matchID = strings.TrimSuffix(matchID, "/")
+		if matchID == "" {
+			http.Error(w, "match_id required", 400)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			videoMeta(w, r, db, matchID)
+		case http.MethodPut, http.MethodPost:
+			upsertVideoMeta(w, r, db, matchID)
+		case http.MethodDelete:
+			deleteVideoMeta(w, r, db, matchID)
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	})
+	mux.HandleFunc("/api/tennis/videos", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			listVideos(w, r, db)
+		} else {
+			http.Error(w, "method not allowed", 405)
+		}
+	})
+}
+
+func initTables(db *sql.DB) {
+	schema := `
+	CREATE TABLE IF NOT EXISTS snapshots (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		project    TEXT    NOT NULL DEFAULT 'tennis',
+		file_name  TEXT    NOT NULL,
+		size_bytes INTEGER NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_tennis_snapshots_project ON snapshots(project, created_at DESC);
+
+	CREATE TABLE IF NOT EXISTS videos (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		match_id    TEXT    NOT NULL UNIQUE,
+		video_path  TEXT    NOT NULL,
+		file_size   INTEGER DEFAULT 0,
+		duration_ms INTEGER DEFAULT 0,
+		created_at  INTEGER DEFAULT (strftime('%s','now'))
+	);
+	CREATE INDEX IF NOT EXISTS idx_tennis_videos_match_id ON videos(match_id);
+	`
+	if _, err := db.Exec(schema); err != nil {
+		log.Printf("[tennis] initTables: %v", err)
+	}
+}
+
+// ---- 快照 ----
+
+func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string, mediaRoot string) {
+	r.ParseMultipartForm(10 << 20)
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "missing 'file': "+err.Error(), 400)
+		return
+	}
+	defer file.Close()
+
+	fileName := sanitizeName(header.Filename)
+	if !strings.HasSuffix(strings.ToLower(fileName), ".zip") {
+		http.Error(w, "only .zip", 400)
+		return
+	}
+	tmpPath := filepath.Join(storageDir, fileName+".part")
+	dst, err := os.Create(tmpPath)
+	if err != nil {
+		http.Error(w, "create: "+err.Error(), 500)
+		return
+	}
+	n, err := io.Copy(dst, file)
+	dst.Close()
+	if err != nil {
+		os.Remove(tmpPath)
+		http.Error(w, "save: "+err.Error(), 500)
+		return
+	}
+	finalPath := filepath.Join(storageDir, fileName)
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		os.Remove(tmpPath)
+		http.Error(w, "rename: "+err.Error(), 500)
+		return
+	}
+
+	now := time.Now().Unix()
+	res, err := db.Exec(
+		"INSERT INTO snapshots(project, file_name, size_bytes, created_at) VALUES(?,?,?,?)",
+		"tennis", fileName, n, now,
+	)
+	if err != nil {
+		http.Error(w, "db: "+err.Error(), 500)
+		return
+	}
+	id, _ := res.LastInsertId()
+	cleanupOldSnapshots(db, storageDir, "tennis", MAX_BACKUPS)
+
+	// 异步导入（不阻塞响应）
+	go func() {
+		if err := ImportSnapshotZip(db, finalPath, mediaRoot); err != nil {
+			log.Printf("[tennis] auto import fail: %v", err)
+		} else {
+			log.Printf("[tennis] auto import ok: %s", fileName)
+		}
+	}()
+
+	util.WriteJSON(w, 200, map[string]any{
+		"id": id, "fileName": fileName, "sizeBytes": n, "createdAt": now,
+		"importing": true,
+	})
+}
+
+func downloadLatest(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string) {
+	row := db.QueryRow(
+		"SELECT file_name FROM snapshots WHERE project='tennis' ORDER BY created_at DESC LIMIT 1",
+	)
+	var name string
+	if err := row.Scan(&name); err != nil {
+		http.Error(w, "no snapshots", 404)
+		return
+	}
+	sendFile(w, r, filepath.Join(storageDir, name), name)
+}
+
+func downloadSnapshot(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string, id int64) {
+	var name string
+	if err := db.QueryRow(
+		"SELECT file_name FROM snapshots WHERE id=? AND project='tennis'", id,
+	).Scan(&name); err != nil {
+		http.Error(w, "not found", 404)
+		return
+	}
+	sendFile(w, r, filepath.Join(storageDir, name), name)
+}
+
+func deleteSnapshot(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string, id int64) {
+	var name string
+	if err := db.QueryRow(
+		"SELECT file_name FROM snapshots WHERE id=? AND project='tennis'", id,
+	).Scan(&name); err != nil {
+		http.Error(w, "not found", 404)
+		return
+	}
+	db.Exec("DELETE FROM snapshots WHERE id=?", id)
+	os.Remove(filepath.Join(storageDir, name))
+	util.WriteJSON(w, 200, map[string]string{"status": "deleted"})
+}
+
+func listAllSnapshots(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+	rows, err := db.Query(
+		"SELECT id, file_name, size_bytes, created_at FROM snapshots WHERE project='tennis' ORDER BY created_at DESC",
+	)
+	if err != nil {
+		http.Error(w, "db error", 500)
+		return
+	}
+	defer rows.Close()
+	list := []map[string]any{}
+	for rows.Next() {
+		var id, size, createdAt int64
+		var fn string
+		if err := rows.Scan(&id, &fn, &size, &createdAt); err != nil {
+			http.Error(w, "scan error", 500)
+			return
+		}
+		list = append(list, map[string]any{
+			"id": id, "fileName": fn, "sizeBytes": size, "createdAt": createdAt,
+		})
+	}
+	util.WriteJSON(w, 200, list)
+}
+
+func cleanupOldSnapshots(db *sql.DB, storageDir, project string, keep int) {
+	rows, err := db.Query(
+		"SELECT id, file_name FROM snapshots WHERE project=? ORDER BY created_at DESC", project,
+	)
+	if err != nil {
+		return
+	}
+	type rec struct {
+		id       int64
+		fileName string
+	}
+	var all []rec
+	for rows.Next() {
+		var r rec
+		rows.Scan(&r.id, &r.fileName)
+		all = append(all, r)
+	}
+	rows.Close()
+	if len(all) <= keep {
+		return
+	}
+	for _, r := range all[keep:] {
+		db.Exec("DELETE FROM snapshots WHERE id=?", r.id)
+		os.Remove(filepath.Join(storageDir, r.fileName))
+	}
+}
+
+// ---- 视频元信息 ----
+
+type VideoMeta struct {
+	ID         int64  `json:"id"`
+	MatchID    string `json:"matchId"`
+	VideoPath  string `json:"videoPath"`
+	FileSize   int64  `json:"fileSize"`
+	DurationMS int64  `json:"durationMs"`
+	CreatedAt  int64  `json:"createdAt"`
+}
+
+func videoMeta(w http.ResponseWriter, r *http.Request, db *sql.DB, matchID string) {
+	var v VideoMeta
+	err := db.QueryRow(
+		"SELECT id, match_id, video_path, file_size, duration_ms, created_at FROM videos WHERE match_id=?",
+		matchID,
+	).Scan(&v.ID, &v.MatchID, &v.VideoPath, &v.FileSize, &v.DurationMS, &v.CreatedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			http.Error(w, "not found", 404)
+			return
+		}
+		http.Error(w, "db error", 500)
+		return
+	}
+	util.WriteJSON(w, 200, v)
+}
+
+// upsertVideoMeta 手机端/PC 在视频落盘后调这个注册元信息。
+func upsertVideoMeta(w http.ResponseWriter, r *http.Request, db *sql.DB, matchID string) {
+	var body struct {
+		VideoPath  string `json:"videoPath"`
+		FileSize   int64  `json:"fileSize"`
+		DurationMS int64  `json:"durationMs"`
+	}
+	if err := util.DecodeJSON(r, &body); err != nil {
+		http.Error(w, "bad json: "+err.Error(), 400)
+		return
+	}
+	if body.VideoPath == "" {
+		http.Error(w, "videoPath required", 400)
+		return
+	}
+	_, err := db.Exec(`
+		INSERT INTO videos(match_id, video_path, file_size, duration_ms) VALUES(?,?,?,?)
+		ON CONFLICT(match_id) DO UPDATE SET
+			video_path=excluded.video_path,
+			file_size=excluded.file_size,
+			duration_ms=excluded.duration_ms
+	`, matchID, body.VideoPath, body.FileSize, body.DurationMS)
+	if err != nil {
+		http.Error(w, "db error: "+err.Error(), 500)
+		return
+	}
+	util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func deleteVideoMeta(w http.ResponseWriter, r *http.Request, db *sql.DB, matchID string) {
+	db.Exec("DELETE FROM videos WHERE match_id=?", matchID)
+	util.WriteJSON(w, 200, map[string]string{"status": "deleted"})
+}
+
+func listVideos(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+	rows, err := db.Query(
+		"SELECT id, match_id, video_path, file_size, duration_ms, created_at FROM videos ORDER BY created_at DESC",
+	)
+	if err != nil {
+		http.Error(w, "db error", 500)
+		return
+	}
+	defer rows.Close()
+	list := []VideoMeta{}
+	for rows.Next() {
+		var v VideoMeta
+		if err := rows.Scan(&v.ID, &v.MatchID, &v.VideoPath, &v.FileSize, &v.DurationMS, &v.CreatedAt); err != nil {
+			http.Error(w, "scan error", 500)
+			return
+		}
+		list = append(list, v)
+	}
+	util.WriteJSON(w, 200, list)
+}
+
+// ---- 比赛记录 CRUD ----
+
+func tennisRecordsList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query("SELECT * FROM tennis_records ORDER BY timestamp DESC")
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		list := scanRows(rows)
+		util.WriteJSON(w, 200, list)
+	}
+}
+
+func tennisRecordOne(db *sql.DB) http.HandlerFunc {
+	return tennisGenericOne(db, "tennis_records")
+}
+
+// ---- 场地 CRUD ----
+
+func tennisCourtsList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query("SELECT * FROM courts ORDER BY id DESC")
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		list := scanRows(rows)
+		util.WriteJSON(w, 200, list)
+	}
+}
+
+func tennisCourtOne(db *sql.DB) http.HandlerFunc {
+	return tennisGenericOne(db, "courts")
+}
+
+// ---- 球友 CRUD ----
+
+func tennisPartnersList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query("SELECT * FROM partners ORDER BY partner_type, gender, name COLLATE NOCASE")
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		list := scanRows(rows)
+		util.WriteJSON(w, 200, list)
+	}
+}
+
+func tennisPartnerOne(db *sql.DB) http.HandlerFunc {
+	return tennisGenericOne(db, "partners")
+}
+
+// tennisPartnersStats 返回每个球友在 tennis_records 中的统计：总场次 + 最近一场时间
+// tennis_records.partner 字段是逗号分隔的球友名字串（"小陈、小王"）
+func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// 取所有活跃记录的 partner 字段
+		rows, err := db.Query(`
+			SELECT partner, timestamp FROM tennis_records
+			WHERE is_cancelled = 0 AND partner != '' AND partner IS NOT NULL
+		`)
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+
+		type stat struct {
+			Total   int   `json:"total"`
+			LastAt  int64 `json:"last_at"`
+		}
+		m := map[string]*stat{}
+
+		for rows.Next() {
+			var partnerStr string
+			var ts int64
+			if err := rows.Scan(&partnerStr, &ts); err != nil {
+				continue
+			}
+			// partner 是 "小陈、小王" 格式，用中文顿号 / 英文逗号分
+			for _, name := range strings.FieldsFunc(partnerStr, func(r rune) bool {
+				return r == '、' || r == ',' || r == '，' || r == ' '
+			}) {
+				name = strings.TrimSpace(name)
+				if name == "" {
+					continue
+				}
+				s, ok := m[name]
+				if !ok {
+					s = &stat{}
+					m[name] = s
+				}
+				s.Total++
+				if ts > s.LastAt {
+					s.LastAt = ts
+				}
+			}
+		}
+
+		type out struct {
+			Name  string `json:"name"`
+			Total int    `json:"total"`
+			LastAt int64 `json:"last_at"`
+		}
+		result := make([]out, 0, len(m))
+		for name, s := range m {
+			result = append(result, out{name, s.Total, s.LastAt})
+		}
+		util.WriteJSON(w, 200, result)
+	}
+}
+
+// tennisGenericOne 通用 upsert/delete handler。Body JSON 必须带 id 字段。
+// SQLite 表列名规则：Go 字段 camelCase → DB snake_case。
+func tennisGenericOne(db *sql.DB, table string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimPrefix(r.URL.Path, "/api/tennis/"+table+"/")
+		idStr = strings.TrimSuffix(idStr, "/")
+		id, _ := strconv.ParseInt(idStr, 10, 64)
+		switch r.Method {
+		case http.MethodPut, http.MethodPost:
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			cols, args := buildUpsert(table, body, id)
+			if len(cols) == 0 {
+				http.Error(w, "empty body", 400)
+				return
+			}
+			qmarks := make([]string, len(cols))
+			for i := range qmarks {
+				qmarks[i] = "?"
+			}
+			q := fmt.Sprintf("INSERT OR REPLACE INTO %s (%s) VALUES(%s)",
+				table, strings.Join(cols, ","), strings.Join(qmarks, ","))
+			if _, err := db.Exec(q, args...); err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+		case http.MethodDelete:
+			db.Exec(fmt.Sprintf("DELETE FROM %s WHERE id=?", table), id)
+			util.WriteJSON(w, 200, map[string]string{"status": "deleted"})
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	}
+}
+
+// ---- 通用 DB helpers ----
+
+func scanRows(rows *sql.Rows) []map[string]any {
+	cols, _ := rows.Columns()
+	list := []map[string]any{}
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			continue
+		}
+		row := map[string]any{}
+		for i, c := range cols {
+			row[c] = vals[i]
+		}
+		list = append(list, row)
+	}
+	return list
+}
+
+func buildUpsert(table string, body map[string]any, id int64) ([]string, []any) {
+	colMap := map[string]string{
+		// tennis_records
+		"id":                      "id",
+		"timestamp":               "timestamp",
+		"durationMinutes":         "duration_minutes",
+		"courtId":                 "court_id",
+		"partner":                 "partner",
+		"type":                    "type",
+		"appointType":             "appoint_type",
+		"fee":                     "fee",
+		"notes":                   "notes",
+		"tags":                    "tags",
+		"matchMode":               "match_mode",
+		"score":                   "score",
+		"isCancelled":             "is_cancelled",
+		"courtNameCustom":         "court_name_custom",
+		"imagePaths":              "image_paths",
+		"opponentName":            "opponent_name",
+		"transportationMode":      "transportation_mode",
+		"transportationFee":       "transportation_fee",
+		"matchParticipantCount":   "match_participant_count",
+		"matchResult":             "match_result",
+		"discountPercentage":      "discount_percentage",
+		"usedStringingRecordId":   "used_stringing_record_id",
+		"trainingIntensity":       "training_intensity",
+		"travelMinutes":           "travel_minutes",
+		// courts
+		"name":       "name",
+		"location":   "location",
+		"courtType":  "type", // court 的 type 字段避免和通用 type 冲突？其实不冲突，每个表独立
+		"rating":     "rating",
+		"facilities": "facilities",
+		"otherTags":  "other_tags",
+		"distance":   "distance",
+		// partners
+		"skillLevel":   "skill_level",
+		"totalPlays":   "total_plays",
+		"lastPlayAt":   "last_play_at",
+		"createdAt":    "created_at",
+	}
+	var cols []string
+	var args []any
+	// id 始终在最前
+	cols = append(cols, "id")
+	if body["id"] != nil {
+		switch x := body["id"].(type) {
+		case float64:
+			args = append(args, int64(x))
+		default:
+			args = append(args, id)
+		}
+	} else {
+		args = append(args, id)
+	}
+	// 其他字段
+	for k, v := range body {
+		if k == "id" {
+			continue
+		}
+		dbCol, ok := colMap[k]
+		if !ok {
+			// 简单 fallback：snake_case 转换
+			dbCol = toSnake(k)
+		}
+		cols = append(cols, dbCol)
+		args = append(args, v)
+	}
+	return cols, args
+}
+
+func toSnake(s string) string {
+	var out []rune
+	for i, r := range s {
+		if i > 0 && r >= 'A' && r <= 'Z' {
+			out = append(out, '_')
+		}
+		out = append(out, toLowerRune(r))
+	}
+	return string(out)
+}
+
+func toLowerRune(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + 32
+	}
+	return r
+}
+
+// ---- helpers ----
+
+func sanitizeName(name string) string {
+	name = filepath.Base(name)
+	name = strings.ReplaceAll(name, "..", "")
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = fmt.Sprintf("backup_%d.zip", time.Now().Unix())
+	}
+	return name
+}
+
+func sendFile(w http.ResponseWriter, r *http.Request, absPath, fileName string) {
+	if _, err := os.Stat(absPath); err != nil {
+		http.Error(w, "file missing", 404)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	http.ServeFile(w, r, absPath)
+}
