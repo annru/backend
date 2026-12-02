@@ -51,15 +51,22 @@ function route() {
     view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
     $$('.sidebar-item').forEach(a => a.classList.remove('active'));
 
-    // 高亮
-    const key = hash.split('/')[1] || 'diet';
+    // 高亮（两级匹配：diet / diet-tags / tennis-partners）
+    const parts = hash.split('/').filter(Boolean);
+    let key = parts[0] || 'diet';          // 默认只取第一级
+    if (parts.length >= 2) key = parts.slice(0, 2).join('-'); // 两级拼接
     const active = $(`.sidebar-item[data-route="${key}"]`);
-    if (active) active.classList.add('active');
+    if (active) {
+        active.classList.add('active');
+    } else {
+        // 子页面（detail/edit）没有对应菜单项，高亮父级
+        const parent = $(`.sidebar-item[data-route="${parts[0]}"]`);
+        if (parent) parent.classList.add('active');
+    }
 
-    const parts = hash.split('/');
-    const page = parts[1] || 'diet';
-    const sub = parts[2];
-    const id = parts[3];
+    const page = parts[0] || 'diet';
+    const sub = parts[1];
+    const id = parts[2];
 
     try {
         if (page === 'diet') {
@@ -774,16 +781,21 @@ async function renderTennisCourts() {
 // 球友管理（筛选 + 排序 + 统计）
 async function renderTennisPartners() {
     const view = $('#view');
-    const [partners, statsRaw] = await Promise.all([
+    const [partners, statsRaw, allRecords, allCourts] = await Promise.all([
         api('GET','/api/tennis/partners').catch(() => []),
         api('GET','/api/tennis/partners/stats').catch(() => []),
+        api('GET','/api/tennis/records').catch(() => []),
+        api('GET','/api/tennis/courts').catch(() => []),
     ]);
+    window.__tennisRecords = allRecords; // 给抽屉用
+    window.__tennisCourtMap = Object.fromEntries(allCourts.map(c => [c.id, c.name]));
 
-    // 合并统计：stats 按 name 匹配 partners
+    // 合并统计：stats 按 name 匹配 partners（都 trim + 去引号 + 小写，处理脏数据）
+    const norm = s => (s || '').trim().replace(/['"`]+$/, '').replace(/^['"`]+/, '').trim().toLowerCase();
     const statsMap = {};
-    statsRaw.forEach(s => { statsMap[s.name] = s; });
+    statsRaw.forEach(s => { statsMap[norm(s.name)] = s; });
     const pmerged = partners.map(p => {
-        const s = statsMap[p.name] || { total: 0, last_at: 0 };
+        const s = statsMap[norm(p.name)] || { total: 0, last_at: 0 };
         return { ...p, total: s.total, last_at: s.last_at };
     });
 
@@ -834,7 +846,12 @@ async function renderTennisPartners() {
     const genderIcon = g => g === '男' ? '♂' : g === '女' ? '♀' : '';
     const genderColor = g => g === '男' ? 'bg-blue-50 text-blue-500' : g === '女' ? 'bg-pink-50 text-pink-500' : 'bg-gray-50 text-gray-400';
     const partnerCard = p => `
-    <div class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow-sm transition">
+    <div data-pclick="${p.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow-md transition cursor-pointer group relative">
+        <!-- hover 操作按钮 -->
+        <div class="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition flex gap-1">
+            <button data-pedit="${p.id}" title="编辑" class="w-7 h-7 rounded bg-gray-100 hover:bg-blue-50 hover:text-blue-600 text-gray-500 flex items-center justify-center text-sm transition">✎</button>
+            <button data-pdel="${p.id}" title="删除" class="w-7 h-7 rounded bg-gray-100 hover:bg-red-50 hover:text-red-600 text-gray-500 flex items-center justify-center text-sm transition">✕</button>
+        </div>
         <div class="flex items-center gap-3">
             <div class="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center font-bold text-gray-600 shrink-0">
                 ${p.name.charAt(0)}
@@ -887,8 +904,13 @@ async function renderTennisPartners() {
     <div class="mb-6">
         <div class="flex items-center justify-between mb-4">
             <h1 class="text-2xl font-bold">👥 球友管理</h1>
-            <div class="text-sm text-gray-500">
-                显示 <span class="font-semibold text-gray-700">${filtered.length}</span> / ${partners.length}
+            <div class="flex items-center gap-3">
+                <span class="text-sm text-gray-500">
+                    显示 <span class="font-semibold text-gray-700">${filtered.length}</span> / ${partners.length}
+                </span>
+                <button data-partner-add class="px-3 py-1.5 text-sm rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium transition">
+                    + 新增球友
+                </button>
             </div>
         </div>
         <div class="bg-white rounded-xl border border-gray-100 p-4 flex flex-wrap gap-4 items-end">
@@ -923,6 +945,267 @@ async function renderTennisPartners() {
     if (sortSel) sortSel.onchange = e => {
         state.sort = e.target.value;
         renderTennisPartners();
+    };
+
+    // 绑定编辑/删除
+    $$('[data-pedit]').forEach(btn => {
+        btn.onclick = e => {
+            e.preventDefault(); e.stopPropagation();
+            const p = partners.find(x => x.id == btn.dataset.pedit);
+            if (p) showPartnerModal(p);
+        };
+    });
+    $$('[data-pdel]').forEach(btn => {
+        btn.onclick = e => {
+            e.preventDefault(); e.stopPropagation();
+            const id = btn.dataset.pdel;
+            if (confirm('确认删除这个球友？（不会影响历史比赛记录）')) {
+                api('DELETE', `/api/tennis/partners/${id}`).then(() => renderTennisPartners());
+            }
+        };
+    });
+
+    // 顶部加「新增球友」按钮
+    const addBtn = $(`[data-partner-add]`);
+    if (addBtn) addBtn.onclick = () => showPartnerModal({ id: 0, name: '', gender: '', partner_type: '约球', note: '' });
+
+    // 点击球友卡片 → 右侧抽屉显示约球/陪练记录
+    $$('[data-pclick]').forEach(card => {
+        card.onclick = () => {
+            const id = card.dataset.pclick;
+            const p = partners.find(x => String(x.id) === String(id));
+            if (p) showPartnerDrawer(p, window.__tennisRecords || []);
+        };
+    });
+}
+
+// ========== 球友比赛记录抽屉 ==========
+function showPartnerDrawer(partner, allRecords) {
+    const norm = s => (s || '').trim().replace(/['"`]+$/, '').replace(/^['"`]+/, '').trim().toLowerCase();
+    const pname = norm(partner.name);
+    const courtMap = window.__tennisCourtMap || {};
+
+    // 筛选：partner 包含该名字，且未取消
+    const records = allRecords
+        .filter(r => !r.is_cancelled && norm(r.partner).includes(pname))
+        .sort((a, b) => b.timestamp - a.timestamp);
+
+    // 格式化辅助
+    const fmtDate = ts => {
+        if (!ts) return '从未';
+        const d = new Date(ts);
+        const now = new Date();
+        const diffDays = Math.floor((now - d) / 86400000);
+        if (diffDays === 0) return '今天';
+        if (diffDays === 1) return '昨天';
+        if (diffDays < 30) return diffDays + '天前';
+        if (diffDays < 365) return Math.floor(diffDays / 30) + '个月前';
+        return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    };
+
+    const fmtFullDate = ts => {
+        const d = new Date(ts);
+        return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+    };
+
+    const fmtMoney = (fee, discount) => {
+        if (!fee && fee !== 0) return '💰 -';
+        const final = discount && discount < 100 ? Math.round(fee * discount / 100) : fee;
+        return `💰 ¥${final}`;
+    };
+
+    // 按日期分组
+    const groups = {};
+    records.forEach(r => {
+        const d = new Date(r.timestamp);
+        const key = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+        (groups[key] = groups[key] || []).push(r);
+    });
+    const sortedDates = Object.keys(groups).sort().reverse();
+
+    const lastAt = records.length > 0 ? records[0].timestamp : 0;
+
+    // 关闭函数
+    const closeDrawer = () => {
+        drawer.classList.remove('translate-x-0');
+        backdrop.classList.remove('opacity-100', 'pointer-events-auto');
+        backdrop.classList.add('opacity-0', 'pointer-events-none');
+        setTimeout(() => { backdrop.remove(); drawer.remove(); }, 300);
+        document.removeEventListener('keydown', escHandler);
+    };
+    const escHandler = e => { if (e.key === 'Escape') closeDrawer(); };
+
+    // 构建 DOM
+    const backdrop = document.createElement('div');
+    backdrop.className = 'fixed inset-0 bg-black/30 z-40 transition-opacity duration-300 opacity-0 pointer-events-none';
+    backdrop.onclick = closeDrawer;
+
+    const drawer = document.createElement('div');
+    drawer.className = 'fixed top-0 right-0 h-full w-[520px] max-w-[95vw] bg-white shadow-2xl z-50 transform translate-x-full transition-transform duration-300 flex flex-col';
+
+    // 类型 badge 样式
+    const partnerTypeBadge = partner.partner_type === '陪练'
+        ? '<span class="text-xs rounded px-2 py-0.5 bg-amber-50 text-amber-600">💰 陪练</span>'
+        : '<span class="text-xs rounded px-2 py-0.5 bg-emerald-50 text-emerald-600">🎾 约球</span>';
+
+    // 记录条目
+    const renderRecord = r => {
+        const typeClass = r.appoint_type === '陪练'
+            ? 'bg-amber-50 text-amber-600 border-amber-100'
+            : 'bg-emerald-50 text-emerald-600 border-emerald-100';
+        const court = r.court_name_custom || courtMap[r.court_id] || '未知球场';
+        return `
+        <div class="pl-4 pb-4 relative">
+            <div class="absolute left-[7px] top-2 w-3 h-3 rounded-full border-2 ${r.appoint_type === '陪练' ? 'border-amber-400 bg-white' : 'border-emerald-400 bg-white'}"></div>
+            <div class="bg-gray-50 rounded-lg p-3 hover:bg-gray-100 transition">
+                <div class="flex items-center gap-2 mb-1.5">
+                    <span class="text-xs rounded px-2 py-0.5 border ${typeClass}">${r.appoint_type || '约球'}</span>
+                    <span class="text-sm font-medium text-gray-700">${court || '未命名场地'}</span>
+                </div>
+                <div class="flex items-center gap-4 text-xs text-gray-500">
+                    <span>${fmtFullDate(r.timestamp)}</span>
+                    ${r.duration_minutes ? `<span>⏱ ${r.duration_minutes}min</span>` : ''}
+                    ${r.fee || r.fee === 0 ? `<span>${fmtMoney(r.fee, r.discount_percentage)}</span>` : ''}
+                </div>
+                ${r.score ? `<div class="text-xs text-gray-500 mt-1.5">📊 ${r.score}</div>` : ''}
+                ${r.notes ? `<div class="text-xs text-gray-400 mt-1">📝 ${r.notes}</div>` : ''}
+                ${r.training_intensity ? `<div class="text-xs text-gray-400 mt-1">强度: ${r.training_intensity}</div>` : ''}
+            </div>
+        </div>`;
+    };
+
+    let listHtml;
+    if (records.length === 0) {
+        listHtml = `
+        <div class="flex-1 flex items-center justify-center text-center py-20">
+            <div>
+                <div class="text-6xl mb-4">🏸</div>
+                <div class="text-gray-400 text-sm">暂无约球/陪练记录</div>
+                <div class="text-gray-300 text-xs mt-1">历史记录中没有找到与 ${partner.name} 相关的条目</div>
+            </div>
+        </div>`;
+    } else {
+        listHtml = sortedDates.map(date => `
+        <div class="mb-2">
+            <div class="flex items-center gap-2 mb-3">
+                <div class="w-3 h-3 rounded-full bg-gray-300"></div>
+                <span class="text-sm font-semibold text-gray-700">${date}</span>
+                <span class="text-xs text-gray-400">· ${fmtDate(new Date(date).getTime())}</span>
+                <span class="text-xs text-gray-300 ml-auto">${groups[date].length}场</span>
+            </div>
+            ${groups[date].map(renderRecord).join('')}
+        </div>`).join('');
+    }
+
+    drawer.innerHTML = `
+    <!-- 顶部 -->
+    <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100 shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center font-bold text-gray-600 text-lg">
+                ${partner.name.charAt(0)}
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <h2 class="text-lg font-bold">${partner.name}</h2>
+                    ${partnerTypeBadge}
+                </div>
+                <div class="text-xs text-gray-500 mt-0.5">
+                    共 <span class="font-semibold text-gray-700">${records.length}</span> 场
+                    ${lastAt ? `· 最近 ${fmtDate(lastAt)}` : ''}
+                </div>
+            </div>
+        </div>
+        <button id="drawerClose" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 flex items-center justify-center text-xl transition">✕</button>
+    </div>
+    <!-- 列表 -->
+    <div class="flex-1 overflow-y-auto px-6 py-4">
+        ${listHtml}
+    </div>`;
+
+    document.body.appendChild(backdrop);
+    document.body.appendChild(drawer);
+
+    // 触发动画
+    requestAnimationFrame(() => {
+        drawer.classList.remove('translate-x-full');
+        drawer.classList.add('translate-x-0');
+        backdrop.classList.remove('opacity-0', 'pointer-events-none');
+        backdrop.classList.add('opacity-100', 'pointer-events-auto');
+    });
+
+    // 绑定关闭
+    drawer.querySelector('#drawerClose').onclick = closeDrawer;
+    document.addEventListener('keydown', escHandler);
+}
+
+// 球友编辑弹窗
+function showPartnerModal(p) {
+    const isNew = !p.id || p.id === 0;
+    const modal = document.createElement('div');
+    modal.className = 'modal-backdrop fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4';
+    modal.innerHTML = `
+    <div class="bg-white rounded-2xl shadow-xl w-full max-w-md" onclick="event.stopPropagation()">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+            <h2 class="text-lg font-semibold">${isNew ? '新增球友' : '编辑球友'}</h2>
+            <button class="text-gray-400 hover:text-gray-600 text-xl" onclick="this.closest('.modal-backdrop').remove()">✕</button>
+        </div>
+        <form id="partnerForm" class="p-6 space-y-4">
+            <div>
+                <label class="text-sm text-gray-600 block mb-1">姓名 <span class="text-red-400">*</span></label>
+                <input name="name" value="${p.name || ''}" required class="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="text-sm text-gray-600 block mb-1">性别</label>
+                    <select name="gender" class="w-full px-3 py-2 border border-gray-200 rounded-lg bg-white">
+                        <option value="">未设置</option>
+                        <option value="男" ${p.gender === '男' ? 'selected' : ''}>男</option>
+                        <option value="女" ${p.gender === '女' ? 'selected' : ''}>女</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="text-sm text-gray-600 block mb-1">类型</label>
+                    <select name="partner_type" class="w-full px-3 py-2 border border-gray-200 rounded-lg bg-white">
+                        <option value="约球" ${p.partner_type === '约球' ? 'selected' : ''}>约球</option>
+                        <option value="陪练" ${p.partner_type === '陪练' ? 'selected' : ''}>陪练</option>
+                    </select>
+                </div>
+            </div>
+            <div>
+                <label class="text-sm text-gray-600 block mb-1">备注</label>
+                <textarea name="note" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">${p.note || ''}</textarea>
+            </div>
+            <div class="flex gap-3 pt-2">
+                <button type="button" onclick="this.closest('.modal-backdrop').remove()" class="flex-1 px-4 py-2.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50">取消</button>
+                <button type="submit" class="flex-1 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium transition">${isNew ? '添加' : '保存'}</button>
+            </div>
+        </form>
+    </div>`;
+    modal.onclick = e => { if (e.target === modal) modal.remove(); };
+    document.body.appendChild(modal);
+
+    // 绑定提交
+    const form = modal.querySelector('#partnerForm');
+    form.onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(form);
+        const payload = {
+            id: parseInt(p.id || 0),
+            name: fd.get('name').trim(),
+            gender: fd.get('gender') || '',
+            partner_type: fd.get('partner_type') || '约球',
+            note: fd.get('note').trim(),
+        };
+        if (!payload.name) return;
+        const method = isNew ? 'POST' : 'PUT';
+        const url = isNew ? '/api/tennis/partners' : `/api/tennis/partners/${payload.id}`;
+        try {
+            await api(method, url, payload);
+            modal.remove();
+            renderTennisPartners();
+        } catch(err) {
+            alert('保存失败: ' + err.message);
+        }
     };
 }
 

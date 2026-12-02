@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -411,6 +412,27 @@ func tennisCourtOne(db *sql.DB) http.HandlerFunc {
 
 func tennisPartnersList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			// 新增（不指定 id，SQLite 自动分配）
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			cols, args := buildUpsert("partners", body, 0)
+			if len(cols) == 0 {
+				http.Error(w, "empty body", 400)
+				return
+			}
+			qmarks := make([]string, len(cols))
+			for i := range qmarks { qmarks[i] = "?" }
+			q := fmt.Sprintf("INSERT INTO partners (%s) VALUES(%s)", strings.Join(cols, ","), strings.Join(qmarks, ","))
+			res, err := db.Exec(q, args...)
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			newId, _ := res.LastInsertId()
+			util.WriteJSON(w, 200, map[string]int64{"id": newId})
+			return
+		}
 		rows, err := db.Query("SELECT * FROM partners ORDER BY partner_type, gender, name COLLATE NOCASE")
 		if err != nil {
 			http.Error(w, "db error", 500)
@@ -427,10 +449,10 @@ func tennisPartnerOne(db *sql.DB) http.HandlerFunc {
 }
 
 // tennisPartnersStats 返回每个球友在 tennis_records 中的统计：总场次 + 最近一场时间
-// tennis_records.partner 字段是逗号分隔的球友名字串（"小陈、小王"）
+// tennis_records.partner 字段分隔符混乱：中文顿号、英文逗号、中文逗号
+// 名字可以含空格（英文名 Hui Liu），所以空格不当分隔符
 func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// 取所有活跃记录的 partner 字段
 		rows, err := db.Query(`
 			SELECT partner, timestamp FROM tennis_records
 			WHERE is_cancelled = 0 AND partner != '' AND partner IS NOT NULL
@@ -442,10 +464,31 @@ func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
 		defer rows.Close()
 
 		type stat struct {
-			Total   int   `json:"total"`
-			LastAt  int64 `json:"last_at"`
+			Total  int   `json:"total"`
+			LastAt int64 `json:"last_at"`
 		}
+		// key = 小写名字，value = 统计
 		m := map[string]*stat{}
+		// key = 小写名字，value = 原始名字（优先取 partners 表里的）
+		canonicalName := map[string]string{}
+
+		// 先加载 partners 表建立 canonical 映射
+		prows, _ := db.Query("SELECT id, name FROM partners")
+		if prows != nil {
+			for prows.Next() {
+				var id int64
+				var name string
+				if prows.Scan(&id, &name) == nil {
+					// partners 表的名字也做完整清理（手机端可能带引号/空格）
+					cleaned := strings.Trim(strings.TrimSpace(name), "'\"` ")
+					if cleaned == "" {
+						continue
+					}
+					canonicalName[strings.ToLower(cleaned)] = cleaned
+				}
+			}
+			prows.Close()
+		}
 
 		for rows.Next() {
 			var partnerStr string
@@ -453,35 +496,46 @@ func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
 			if err := rows.Scan(&partnerStr, &ts); err != nil {
 				continue
 			}
-			// partner 是 "小陈、小王" 格式，用中文顿号 / 英文逗号分
+			// 只按顿号和逗号分，空格不当分隔符
 			for _, name := range strings.FieldsFunc(partnerStr, func(r rune) bool {
-				return r == '、' || r == ',' || r == '，' || r == ' '
+				return r == '、' || r == ',' || r == '，'
 			}) {
 				name = strings.TrimSpace(name)
+				// 清理尾部多余的引号
+				name = strings.Trim(name, "'\"` ")
 				if name == "" {
 					continue
 				}
-				s, ok := m[name]
+				key := strings.ToLower(name)
+				s, ok := m[key]
 				if !ok {
 					s = &stat{}
-					m[name] = s
+					m[key] = s
 				}
 				s.Total++
 				if ts > s.LastAt {
 					s.LastAt = ts
 				}
+				// 如果 partners 表里有这个名字，用 partners 的版本
+				if orig, exists := canonicalName[key]; exists {
+					name = orig
+				} else {
+					canonicalName[key] = name
+				}
 			}
 		}
 
 		type out struct {
-			Name  string `json:"name"`
-			Total int    `json:"total"`
-			LastAt int64 `json:"last_at"`
+			Name   string `json:"name"`
+			Total  int    `json:"total"`
+			LastAt int64  `json:"last_at"`
 		}
 		result := make([]out, 0, len(m))
-		for name, s := range m {
-			result = append(result, out{name, s.Total, s.LastAt})
+		for key, s := range m {
+			result = append(result, out{canonicalName[key], s.Total, s.LastAt})
 		}
+		// 按 total 倒序
+		sort.Slice(result, func(i, j int) bool { return result[i].Total > result[j].Total })
 		util.WriteJSON(w, 200, result)
 	}
 }
