@@ -64,6 +64,25 @@ func InitSchema(db *sql.DB) {
 			partner_type TEXT NOT NULL DEFAULT '约球',
 			note TEXT NOT NULL DEFAULT ''
 		);`,
+
+		`CREATE TABLE IF NOT EXISTS match_watching_records (
+			id INTEGER PRIMARY KEY,
+			timestamp INTEGER NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			location TEXT NOT NULL DEFAULT '',
+			price REAL NOT NULL DEFAULT 0,
+			description TEXT NOT NULL DEFAULT '',
+			image_paths TEXT NOT NULL DEFAULT '',
+			cover_image_path TEXT NOT NULL DEFAULT '',
+			notes TEXT NOT NULL DEFAULT ''
+		);`,
+
+		`CREATE TABLE IF NOT EXISTS ai_reports (
+			id INTEGER PRIMARY KEY,
+			timestamp INTEGER NOT NULL,
+			content TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT ''
+		);`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -189,6 +208,48 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 			stmt.Exec(
 				int64d(o["id"]), strd(o["name"]), strd(o["gender"]),
 				strd(o["partnerType"], "约球"), strd(o["note"]),
+			)
+		}
+	}
+
+	// 4. match_watching_records
+	tx.Exec("DELETE FROM match_watching_records")
+	if arr, ok := doc["matchWatchingRecords"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO match_watching_records
+			(id,timestamp,title,location,price,description,image_paths,cover_image_path,notes)
+			VALUES(?,?,?,?,?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]), int64d(o["timestamp"]),
+				strd(o["title"]), strd(o["location"]),
+				f64d(o["price"]), strd(o["description"]),
+				rewriteTenantPaths(strd(o["imagePaths"])),
+				rewriteTenantPaths(strd(o["coverImagePath"])),
+				strd(o["notes"]),
+			)
+		}
+	}
+
+	// 5. ai_reports
+	tx.Exec("DELETE FROM ai_reports")
+	if arr, ok := doc["aiReports"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO ai_reports
+			(id,timestamp,content,summary)
+			VALUES(?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]), int64d(o["timestamp"]),
+				strd(o["content"]), strd(o["summary"]),
 			)
 		}
 	}

@@ -28,7 +28,13 @@
             <div class="text-xl font-bold text-primary">🏠 HomeServer</div>
             <div class="text-xs text-gray-400 mt-0.5">局域网个人数据中心</div>
         </div>
-        <div class="px-3 py-3 text-xs font-semibold text-gray-400 uppercase tracking-wider">🥗 健康饮食日志</div>
+        <div class="px-3 pt-3 pb-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">📊 概览</div>
+        <nav class="px-3 pb-1 space-y-1">
+            <a href="#/home" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="home">
+                <span>🏠</span><span>仪表盘</span>
+            </a>
+        </nav>
+        <div class="px-3 pt-3 pb-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">🥗 健康饮食日志</div>
         <nav class="flex-1 px-3 space-y-1 overflow-y-auto">
             <a href="#/diet" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="diet">
                 <span>📋</span><span>记录列表</span>
@@ -62,6 +68,15 @@
             <a href="#/tennis/tags" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="tennis-tags">
                 <span>🏷️</span><span>标签管理</span>
             </a>
+            <a href="#/tennis/match-watching" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="tennis-match-watching">
+                <span>🏀</span><span>比赛观看</span>
+            </a>
+            <a href="#/tennis/photos" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="tennis-photos">
+                <span>🖼️</span><span>我的照片</span>
+            </a>
+            <a href="#/tennis/ai-reports" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="tennis-ai-reports">
+                <span>💬</span><span>问答统计</span>
+            </a>
             <a href="#/tennis/storage" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="tennis-storage">
                 <span>💾</span><span>快照 & 录像</span>
             </a>
@@ -71,7 +86,7 @@
 
     <!-- 主内容区 -->
     <main class="flex-1 overflow-y-auto">
-        <div id="view" class="p-6 max-w-5xl mx-auto"></div>
+        <div id="view" class="p-6 max-w-7xl mx-auto"></div>
     </main>
 </div>
 

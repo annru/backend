@@ -1,6 +1,6 @@
-2026/12/02 17:46:05   ⚙️  开发模式：从磁盘加载前端 → E:\myProject\backend\web
-2026/12/02 17:46:05 HomeServer v0.2.0 listening on :8080
-2026/12/02 17:46:05   网页端  → http://localhost:8080
-2026/12/02 17:46:05   STORAGE_ROOT      = E:\myProject\backend\storage
-2026/12/02 17:46:05   TENNIS_VIDEO_ROOT = 
-2026/12/02 17:46:05   AUTH_TOKEN        = disabled
+2026/12/03 11:27:37   ⚙️  开发模式：从磁盘加载前端 → E:\myProject\backend\web
+2026/12/03 11:27:37 HomeServer v0.2.0 listening on :8080
+2026/12/03 11:27:37   网页端  → http://localhost:8080
+2026/12/03 11:27:37   STORAGE_ROOT      = E:\myProject\backend\storage
+2026/12/03 11:27:37   TENNIS_VIDEO_ROOT = 
+2026/12/03 11:27:37   AUTH_TOKEN        = disabled

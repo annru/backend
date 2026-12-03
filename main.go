@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"homeserver/internal/db"
 	"homeserver/internal/diet"
@@ -52,6 +55,75 @@ func main() {
 			"version":   "0.2.0",
 			"tennisRoot": cfg.TennisVideoRoot,
 		})
+	})
+
+	// 天气代理：Open-Meteo 免 key 免费服务
+	// 一次请求拿过去1天 + 未来4天 = 含昨天在内的约6天数据
+	// 带 5 分钟内存缓存，避免每次都走代理超时
+	type weatherCache struct {
+		data      []byte
+		expiresAt time.Time
+	}
+	var weatherMu sync.Mutex
+	weatherStore := map[string]*weatherCache{}
+
+	mux.HandleFunc("/api/weather", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		lat := r.URL.Query().Get("lat")
+		lng := r.URL.Query().Get("lng")
+		if lat == "" {
+			lat = "31.2304"
+		}
+		if lng == "" {
+			lng = "121.4737"
+		}
+		cacheKey := lat + "," + lng
+
+		// 先查缓存
+		weatherMu.Lock()
+		if c, ok := weatherStore[cacheKey]; ok && time.Now().Before(c.expiresAt) {
+			cached := c.data
+			weatherMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(cached)
+			return
+		}
+		weatherMu.Unlock()
+
+		client := &http.Client{
+			Timeout: 15 * time.Second,
+			Transport: &http.Transport{
+				Proxy: http.ProxyFromEnvironment,
+			},
+		}
+		url := "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
+			"&longitude=" + lng +
+			"&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m,apparent_temperature" +
+			"&daily=weather_code,temperature_2m_max,temperature_2m_min" +
+			"&past_days=1&forecast_days=4&timezone=Asia%2FShanghai"
+		resp, err := client.Get(url)
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "weather upstream error: " + err.Error()})
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "read error: " + err.Error()})
+			return
+		}
+
+		// 写入缓存（5 分钟）
+		weatherMu.Lock()
+		weatherStore[cacheKey] = &weatherCache{data: body, expiresAt: time.Now().Add(5 * time.Minute)}
+		weatherMu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Write(body)
 	})
 
 	// 静态媒体服务

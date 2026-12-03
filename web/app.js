@@ -46,7 +46,7 @@ const MEAL_TYPES = ['早餐','午餐','晚餐','加餐','夜宵'];
 const MEAL_SCENES = ['堂食','外卖','在家做','食堂','聚餐'];
 
 function route() {
-    const hash = (location.hash || '#/diet').replace(/^#/, '');
+    const hash = (location.hash || '#/home').replace(/^#/, '');
     const view = $('#view');
     view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
     $$('.sidebar-item').forEach(a => a.classList.remove('active'));
@@ -64,11 +64,12 @@ function route() {
         if (parent) parent.classList.add('active');
     }
 
-    const page = parts[0] || 'diet';
+    const page = parts[0] || 'home';
     const sub = parts[1];
     const id = parts[2];
 
     try {
+        if (page === 'home' || page === '') return renderDashboard();
         if (page === 'diet') {
             if (sub === 'tags') return renderTags();
             if (sub === 'shops') return renderShops();
@@ -83,6 +84,10 @@ function route() {
             if (sub === 'courts') return renderTennisCourts();
             if (sub === 'partners') return renderTennisPartners();
             if (sub === 'tags') return renderTennisTags();
+            if (sub === 'match-watching') return renderMatchWatching();
+            if (sub === 'match-watching-detail') return renderMatchWatchingDetail(id);
+            if (sub === 'photos') return renderTennisPhotos();
+            if (sub === 'ai-reports') return renderAIReports();
             if (sub === 'storage') return renderTennisStorage();
             if (sub === 'detail') return renderTennisDetail(id);
             return renderTennisRecords();
@@ -93,6 +98,297 @@ function route() {
     }
 }
 window.addEventListener('hashchange', route);
+
+// ========== 仪表盘首页 ==========
+// 前端缓存：切页面秒开 + 后台静默刷新
+window.__dashboardCache = window.__dashboardCache || { data: null, at: 0 };
+
+async function renderDashboard() {
+    const view = $('#view');
+    const cache = window.__dashboardCache;
+
+    // 有缓存 → 先秒渲染，再后台刷新
+    if (cache.data && Date.now() - cache.at < 60000) {
+        renderDashboardInner(cache.data);
+        // 后台刷新（数据变了才 re-render）
+        refreshDashboardInBg().then(newData => {
+            if (!newData) return;
+            // 浅比较 weather count / tennis count / diet count
+            const oldD = cache.data;
+            if ((newData.weather?.current?.temperature_2m ?? 0) !== (oldD.weather?.current?.temperature_2m ?? 0) ||
+                (newData.tennis?.length ?? 0) !== (oldD.tennis?.length ?? 0) ||
+                (newData.diet?.length ?? 0) !== (oldD.diet?.length ?? 0)) {
+                cache.data = newData; cache.at = Date.now();
+                renderDashboardInner(newData);
+            }
+        });
+        return;
+    }
+
+    view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
+    const data = await refreshDashboardInBg();
+    if (data) {
+        cache.data = data; cache.at = Date.now();
+        renderDashboardInner(data);
+    }
+}
+
+async function refreshDashboardInBg() {
+    const [health, weather, tennisAll, dietAll] = await Promise.all([
+        api('GET','/api/health').catch(() => null),
+        api('GET','/api/weather').catch(() => null),
+        api('GET','/api/tennis/records').catch(() => []),
+        api('GET','/api/diet/records').catch(() => []),
+    ]);
+    return { health, weather, tennis: tennisAll, diet: dietAll };
+}
+
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll }) {
+
+    const today = new Date();
+    const y = today.getFullYear(), m = today.getMonth();
+
+    // === 卡片 1: 天气 ===
+    const weatherHtml = renderWeatherCard(weather);
+
+    // === 卡片 2: 网球月历 ===
+    const tennisCards = renderTennisMonthCard(tennisAll, y, m);
+
+    // === 卡片 3: 最近饮食 ===
+    const dietHtml = renderRecentDietCard(dietAll);
+
+    // === 卡片 4: 服务器状态 ===
+    const statusHtml = renderServerStatusCard(health, tennisAll, dietAll);
+
+    view.innerHTML = `
+    <!-- 顶部欢迎 -->
+    <div class="mb-6">
+        <h1 class="text-2xl font-bold text-gray-800">🏠 仪表盘</h1>
+        <p class="text-gray-400 text-sm mt-1">${new Date().toLocaleDateString('zh-CN', {weekday:'long', year:'numeric', month:'long', day:'numeric'})}</p>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <!-- 左列 2 个 -->
+        <div class="space-y-5 lg:col-span-2">
+            ${weatherHtml}
+            ${tennisCards}
+        </div>
+        <!-- 右列 2 个 -->
+        <div class="space-y-5">
+            ${dietHtml}
+            ${statusHtml}
+        </div>
+    </div>
+
+    <!-- 可扩展区域：未来新卡片加在这里 -->
+    <div id="dashboard-extra" class="mt-5"></div>`;
+
+    // 月历点击 → 跳到该天的约球记录（搜索日期关键词）
+    $$('[data-day]').forEach(el => {
+        el.onclick = () => {
+            const d = el.dataset.day;
+            if (!d) return;
+            location.hash = '#/tennis';
+            // 触发搜索：等 renderTennisRecords 跑完后
+            setTimeout(() => {
+                const input = $('#searchInput');
+                if (input) { input.value = `${y}-${String(m+1).padStart(2,'0')}-${d}`; input.dispatchEvent(new Event('input')); }
+            }, 50);
+        };
+    });
+}
+
+// WMO Weather code → {icon, desc, dayOnly}
+const WMO = {
+    0:{icon:'☀️',d:'晴'}, 1:{icon:'🌤️',d:'晴间多云'}, 2:{icon:'⛅',d:'多云'}, 3:{icon:'☁️',d:'阴'},
+    45:{icon:'🌫️',d:'雾'}, 48:{icon:'🌫️',d:'冻雾'},
+    51:{icon:'🌦️',d:'小雨'}, 53:{icon:'🌧️',d:'中雨'}, 55:{icon:'🌧️',d:'大雨'}, 56:{icon:'🌧️',d:'冻雨'}, 57:{icon:'🌧️',d:'强冻雨'},
+    61:{icon:'🌦️',d:'小雨'}, 63:{icon:'🌧️',d:'中雨'}, 65:{icon:'🌧️',d:'大雨'}, 66:{icon:'🌧️',d:'冻雨'}, 67:{icon:'🌧️',d:'强冻雨'},
+    71:{icon:'🌨️',d:'小雪'}, 73:{icon:'❄️',d:'中雪'}, 75:{icon:'❄️',d:'大雪'}, 77:{icon:'❄️',d:'雪粒'},
+    80:{icon:'🌦️',d:'阵雨'}, 81:{icon:'🌧️',d:'强阵雨'}, 82:{icon:'⛈️',d:'暴雨'}, 85:{icon:'🌨️',d:'阵雪'}, 86:{icon:'❄️',d:'强阵雪'},
+    95:{icon:'⛈️',d:'雷暴'}, 96:{icon:'⛈️',d:'雷暴带冰雹'}, 99:{icon:'⛈️',d:'强雷暴'},
+};
+
+function wmo(code){ return WMO[code] || {icon:'🌤️',d:'—'}; }
+
+// 天气卡片（Open-Meteo JSON）
+function renderWeatherCard(w) {
+    if (!w || !w.current || !w.daily || !w.daily.time?.length) {
+        return `<div class="bg-white rounded-2xl border border-gray-100 p-5"><div class="text-gray-400 text-sm">🌤️ 天气暂不可用</div></div>`;
+    }
+    const cur = w.current;
+    const ck = wmo(cur.weather_code);
+
+    // daily 数组里，w.daily.time[0] 是昨天，中间的是今天，后面是未来
+    const daily = w.daily.time.map((dateStr, i) => ({
+        dateStr, date: new Date(dateStr + 'T00:00:00'),
+        max: w.daily.temperature_2m_max[i], min: w.daily.temperature_2m_min[i],
+        code: w.daily.weather_code[i]
+    }));
+    const todayKey = new Date().toISOString().slice(0,10);
+    const forecastHtml = daily.map((d, i) => {
+        const label = d.dateStr === todayKey ? '今天' :
+            (i === 0 ? '昨天' : ['周一','周二','周三','周四','周五','周六','周日'][d.date.getDay()]);
+        const w2 = wmo(d.code);
+        const isToday = d.dateStr === todayKey;
+        return `<div class="text-center px-1 py-2 rounded-lg ${isToday?'bg-blue-50 ring-1 ring-blue-200':'bg-gray-50'}">
+            <div class="text-xs ${isToday?'text-blue-600 font-semibold':'text-gray-500'}">${label}</div>
+            <div class="text-2xl my-1">${w2.icon}</div>
+            <div class="text-xs text-gray-400 leading-tight">${w2.d}</div>
+            <div class="text-sm font-semibold text-gray-800 mt-1">${Math.round(d.max)}°</div>
+            <div class="text-xs text-gray-400">${Math.round(d.min)}°</div>
+        </div>`;
+    }).join('');
+
+    return `
+    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+        <div class="flex items-center justify-between mb-4">
+            <div>
+                <div class="text-xs text-gray-400">🌤️ 上海</div>
+                <div class="flex items-baseline gap-3 mt-1">
+                    <span class="text-5xl font-bold text-gray-800">${Math.round(cur.temperature_2m)}°</span>
+                    <div>
+                        <div class="text-sm text-gray-700 font-medium">${ck.icon} ${ck.d}</div>
+                        <div class="text-xs text-gray-400 mt-0.5">体感 ${Math.round(cur.apparent_temperature)}° · 💨 ${Math.round(cur.wind_speed_10m)} km/h · 💧 ${cur.relative_humidity_2m}%</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="grid grid-cols-6 gap-1.5">${forecastHtml}</div>
+    </div>`;
+}
+
+// 网球月历卡片
+function renderTennisMonthCard(records, year, month) {
+    const valid = (records || []).filter(r => r.is_cancelled === 0 && r.timestamp);
+    // 只取当月的
+    const byDay = {};
+    valid.forEach(r => {
+        const d = new Date(r.timestamp);
+        if (d.getFullYear() === year && d.getMonth() === month) {
+            const day = d.getDate();
+            (byDay[day] = byDay[day] || []).push(r);
+        }
+    });
+
+    const firstDay = new Date(year, month, 1);
+    const firstWeekday = firstDay.getDay(); // 0=Sun
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+    const dayNames = ['日','一','二','三','四','五','六'];
+    let cells = '';
+    // 前置空格
+    for (let i = 0; i < firstWeekday; i++) cells += `<div class="aspect-square"></div>`;
+    // 日期格子
+    const today = new Date();
+    for (let d = 1; d <= daysInMonth; d++) {
+        const list = byDay[d] || [];
+        const isToday = today.getFullYear() === year && today.getMonth() === month && today.getDate() === d;
+        const eventsHtml = list.slice(0,2).map(r => {
+            const atCls = r.appoint_type === '陪练' ? 'bg-amber-400' : 'bg-emerald-400';
+            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block mx-0.5"></span>`;
+        }).join('');
+        cells += `
+        <div data-day="${d}" class="aspect-square rounded-lg ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
+            <span class="text-sm ${isToday?'text-blue-600 font-bold':'text-gray-700'}">${d}</span>
+            ${list.length ? `<div class="mt-0.5 flex">${eventsHtml}${list.length>2?'<span class="text-[8px] text-gray-400">+</span>':''}</div>` : ''}
+        </div>`;
+    }
+
+    const upcoming = valid.filter(r => new Date(r.timestamp) >= new Date(today.toDateString()))
+        .sort((a,b) => a.timestamp - b.timestamp).slice(0,3);
+    const upcomingHtml = upcoming.length ? upcoming.map(r => {
+        const d = new Date(r.timestamp);
+        const atCls = r.appoint_type === '陪练' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
+        return `<div class="flex items-center gap-2 text-sm py-1.5 border-b border-gray-50 last:border-0">
+            <span class="w-14 text-gray-400 text-xs">${d.getMonth()+1}/${d.getDate()}</span>
+            <span class="text-lg">${new Date(r.timestamp).getHours()<12?'🏋️':'🎾'}</span>
+            <span class="${atCls} text-xs px-1.5 py-0.5 rounded">${r.appoint_type}</span>
+            <span class="truncate">${r.partner || '自由活动'}</span>
+        </div>`;
+    }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
+
+    return `
+    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+        <div class="flex items-center justify-between mb-4">
+            <h2 class="font-bold text-gray-800 flex items-center gap-2">🎾 约球日历 · ${year}年${month+1}月</h2>
+            <a href="#/tennis" class="text-xs text-blue-500 hover:underline">全部记录 →</a>
+        </div>
+        <div class="grid grid-cols-7 gap-1 mb-2">
+            ${dayNames.map(n => `<div class="text-center text-xs text-gray-400 py-1">${n}</div>`).join('')}
+            ${cells}
+        </div>
+        <div class="mt-4 pt-3 border-t border-gray-100">
+            <div class="text-xs text-gray-400 mb-2">📍 即将开始</div>
+            ${upcomingHtml}
+        </div>
+    </div>`;
+}
+
+// 最近饮食记录卡片
+function renderRecentDietCard(records) {
+    const recent = (records || []).sort((a,b) => b.timestamp - a.timestamp).slice(0,5);
+    if (!recent.length) {
+        return `<div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <h2 class="font-bold text-gray-800 mb-3">🥗 最近饮食</h2>
+            <div class="text-xs text-gray-400 py-4 text-center">还没有饮食记录</div>
+        </div>`;
+    }
+    const listHtml = recent.map(r => {
+        const d = new Date(r.timestamp);
+        const time = `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+        const meal = ({'早餐':'🌅','午餐':'☀️','晚餐':'🌙','加餐':'🍎','夜宵':'🌃'}[r.meal_type] || '🍽️');
+        const title = r.title || (r.shop_name || '未命名');
+        return `<a href="#/diet/detail/${r.id}" class="flex items-start gap-3 py-2 border-b border-gray-50 last:border-0 hover:bg-gray-50 rounded px-1 -mx-1 transition">
+            <div class="text-xl">${meal}</div>
+            <div class="flex-1 min-w-0">
+                <div class="text-sm font-medium text-gray-800 truncate">${title}</div>
+                <div class="text-xs text-gray-400 mt-0.5">${time}${r.meal_scene ? ' · '+r.meal_scene : ''}${r.shop_name && r.title !== r.shop_name ? ' · '+r.shop_name : ''}</div>
+            </div>
+        </a>`;
+    }).join('');
+
+    return `
+    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+        <div class="flex items-center justify-between mb-3">
+            <h2 class="font-bold text-gray-800 flex items-center gap-2">🥗 最近饮食</h2>
+            <a href="#/diet" class="text-xs text-blue-500 hover:underline">全部 →</a>
+        </div>
+        ${listHtml}
+    </div>`;
+}
+
+// 服务器状态卡片
+function renderServerStatusCard(health, tennisRecords, dietRecords) {
+    const tennisTotal = (tennisRecords || []).length;
+    const tennisValid = (tennisRecords || []).filter(r => r.is_cancelled === 0).length;
+    const dietTotal = (dietRecords || []).length;
+
+    const now = new Date();
+    const bootHtml = health?.status === 'ok'
+        ? `<div class="flex items-center gap-2"><div class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></div><span class="text-xs text-emerald-600">在线 v${health.version || '?'}</span></div>`
+        : `<div class="flex items-center gap-2"><div class="w-2 h-2 rounded-full bg-red-400"></div><span class="text-xs text-red-600">离线</span></div>`;
+
+    return `
+    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+        <h2 class="font-bold text-gray-800 mb-3 flex items-center justify-between">📊 数据概览 ${bootHtml}</h2>
+        <div class="space-y-2">
+            <div class="flex items-center justify-between py-2 border-b border-gray-50">
+                <span class="text-sm text-gray-600">🎾 有效约球</span>
+                <span class="text-sm font-semibold text-gray-800">${tennisValid} <span class="text-xs text-gray-400">/ ${tennisTotal} 含取消</span></span>
+            </div>
+            <div class="flex items-center justify-between py-2 border-b border-gray-50">
+                <span class="text-sm text-gray-600">🥗 饮食记录</span>
+                <span class="text-sm font-semibold text-gray-800">${dietTotal}</span>
+            </div>
+            <div class="text-center pt-2">
+                <a href="#/tennis" class="inline-block text-xs text-blue-500 hover:underline">→ 进入约球记录</a>
+                <span class="text-gray-300 mx-2">|</span>
+                <a href="#/diet" class="inline-block text-xs text-blue-500 hover:underline">→ 进入饮食记录</a>
+            </div>
+        </div>
+    </div>`;
+}
 
 // ========== 通用模态 ==========
 function confirmDialog(msg, okText='确认', danger=false) {
@@ -782,7 +1078,13 @@ function tennisRecordCard(r, courtMap) {
         : 'bg-emerald-50 text-emerald-600';
     const atBadge = r.appoint_type ? `<span class="text-xs rounded px-1.5 py-0.5 ${atCls}">${r.appoint_type}</span>` : '';
     const score = r.score || '';
-    const fee = r.fee ? `¥${r.fee.toFixed(0)}` : '';
+    // 费用：按折扣后显示，如有折扣标原价划线
+    const rawFee = r.fee || 0;
+    const disc = r.discount_percentage;
+    const finalFee = disc && disc < 100 ? Math.round(rawFee * disc / 100) : rawFee;
+    const fee = rawFee > 0 ? (disc && disc < 100
+        ? `<span class="text-gray-400 line-through text-xs">¥${rawFee}</span> ¥${finalFee}`
+        : `¥${rawFee}`) : '';
     const scoreParts = score.split(',').map(s => s.trim()).filter(s => s.includes('-'));
     const scoreDisplay = scoreParts.length ? scoreParts.join(' · ') : '';
     const cancelled = r.is_cancelled;
@@ -840,7 +1142,7 @@ async function renderTennisDetail(id) {
             <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">场地</div><div>${courtName}</div></div>
             <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">类型</div><div>${r.type || '-'}</div></div>
             <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">时长</div><div>${r.duration_minutes || 0} 分钟</div></div>
-            <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">费用</div><div>¥${(r.fee||0).toFixed(2)}</div></div>
+            <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">费用</div><div>${(() => { const f = r.fee||0; const d = r.discount_percentage; const fin = d && d<100 ? Math.round(f*d/100):f; return d && d<100 ? `<span class="text-gray-400 line-through text-xs">¥${f}</span> ¥${fin}` : `¥${fin}`; })()}</div></div>
             ${r.appoint_type ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球类型</div><div>${r.appoint_type}</div></div>` : ''}
             ${r.match_result ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球结果</div><div>${r.match_result}</div></div>` : ''}
         </div>
@@ -962,6 +1264,273 @@ async function renderTennisTags() {
     };
     $$('[data-tname]').forEach(b => b.onclick = () => goSearch(b.dataset.tname));
     $$('[data-tname2]').forEach(b => b.onclick = () => goSearch(b.dataset.tname2));
+}
+
+// ========== 比赛观看 ==========
+async function renderMatchWatching() {
+    const view = $('#view');
+    const records = await api('GET','/api/tennis/match-watching').catch(() => []) || [];
+
+    const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('zh-CN') : '-';
+    const money = p => p > 0 ? `¥${p}` : '💰 -';
+
+    if (records.length === 0) {
+        view.innerHTML = `
+        <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">🏀 比赛观看</h1></div>
+        <div class="text-center py-20 text-gray-400">
+            <div class="text-5xl mb-3">📺</div>
+            <div>还没有比赛观看记录</div>
+            <div class="text-xs mt-2">在手机端 TennisLog 新增记录后，同步到服务器就能在这里看到</div>
+        </div>`;
+        return;
+    }
+
+    const list = records.map(r => {
+        const cover = r.cover_image_path || '';
+        const coverUrl = cover ? mediaUrl(cover) : '';
+        const mediaList = parseMediaList(r.image_paths);
+        // 区分图片和视频
+        const imgFiles = mediaList.filter(p => !/\.(mp4|mov|mkv|webm|3gp|m4v|avi)$/i.test(p));
+        const vidFiles = mediaList.filter(p => /\.(mp4|mov|mkv|webm|3gp|m4v|avi)$/i.test(p));
+        const hasVideo = vidFiles.length > 0;
+
+        // 列表卡片封面：优先 cover 图 → 首张图片 → 视频首帧
+        let coverHtml = '';
+        if (coverUrl) {
+            coverHtml = `<img src="${coverUrl}" class="w-full h-full object-cover">`;
+        } else if (imgFiles.length) {
+            coverHtml = `<img src="${mediaUrl(imgFiles[0])}" class="w-full h-full object-cover">`;
+        } else if (hasVideo) {
+            coverHtml = `<video src="${mediaUrl(vidFiles[0])}" preload="metadata" muted class="w-full h-full object-cover pointer-events-none"></video>`;
+        }
+        const badge = hasVideo ? '<span class="absolute top-2 right-2 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">▶ VIDEO</span>' : '';
+        const mediaCount = (imgFiles.length ? `📷 ${imgFiles.length}` : '') + (vidFiles.length ? `${imgFiles.length?' · ':''}🎬 ${vidFiles.length}` : '');
+
+        return `
+        <div data-mwid="${r.id}" class="match-card bg-white rounded-xl border border-gray-100 overflow-hidden hover:shadow-md transition cursor-pointer">
+            ${coverHtml ? `<div class="h-40 bg-gray-100 overflow-hidden relative">${coverHtml}${badge}</div>` : ''}
+            <div class="p-4">
+                <div class="flex items-start justify-between gap-2 mb-1">
+                    <h3 class="font-semibold text-gray-800 text-sm">${r.title || '未命名'}</h3>
+                    <span class="text-xs text-gray-400 shrink-0">${fmtDate(r.timestamp)}</span>
+                </div>
+                <div class="text-xs text-gray-500 mb-2">📍 ${r.location || '未知地点'}  ·  ${money(r.price)}</div>
+                ${r.description ? `<div class="text-xs text-gray-600 line-clamp-2">${r.description}</div>` : ''}
+                ${r.notes ? `<div class="text-xs text-amber-600 line-clamp-1">📝 ${r.notes}</div>` : ''}
+                ${mediaCount ? `<div class="text-xs text-gray-400 mt-2">${mediaCount}</div>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🏀 比赛观看</h1>
+            <p class="text-gray-400 text-sm mt-1">${records.length} 条观看记录</p>
+        </div>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">${list}</div>`;
+
+    // 卡片点击 → 详情页
+    $$('.match-card').forEach(el => {
+        el.onclick = () => {
+            const id = el.dataset.mwid;
+            location.hash = `#/tennis/match-watching-detail/${id}`;
+        };
+    });
+}
+
+// 比赛观看详情页（hash 路由）
+async function renderMatchWatchingDetail(id) {
+    const view = $('#view');
+    view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
+    const records = await api('GET','/api/tennis/match-watching').catch(() => []) || [];
+    const r = records.find(x => String(x.id) === String(id));
+    if (!r) {
+        view.innerHTML = `<div class="py-20 text-center text-gray-400"><div class="text-4xl mb-3">😕</div><div>记录不存在或已删除</div><a href="#/tennis/match-watching" class="text-blue-500 mt-4 inline-block">← 返回比赛观看</a></div>`;
+        return;
+    }
+
+    const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('zh-CN', {year:'numeric',month:'long',day:'numeric'}) : '-';
+    const money = p => p > 0 ? `¥${p}` : '免费';
+    const mediaList = parseMediaList(r.image_paths);
+    const cover = r.cover_image_path || '';
+    const coverUrl = cover ? mediaUrl(cover) : '';
+    // 区分图片和视频
+    const imgFiles = mediaList.filter(p => !/\.(mp4|mov|mkv|webm|3gp|m4v|avi)$/i.test(p));
+    const vidFiles = mediaList.filter(p => /\.(mp4|mov|mkv|webm|3gp|m4v|avi)$/i.test(p));
+
+    // 详情页顶栏封面
+    let topCover = '';
+    if (coverUrl) {
+        topCover = `<img src="${coverUrl}" class="w-full h-64 object-cover">`;
+    } else if (imgFiles.length) {
+        topCover = `<img src="${mediaUrl(imgFiles[0])}" class="w-full h-64 object-cover">`;
+    } else if (vidFiles.length) {
+        topCover = `<video src="${mediaUrl(vidFiles[0])}" preload="metadata" muted class="w-full h-64 object-cover pointer-events-none"></video>`;
+    }
+
+    // 视频播放器区
+    const videosHtml = vidFiles.length ? vidFiles.map(p => {
+        const u = mediaUrl(p);
+        return `<div class="bg-black rounded-xl overflow-hidden"><video src="${u}" controls preload="metadata" class="w-full max-h-[480px] bg-black"></video></div>`;
+    }).join('') : '';
+
+    // 图片画廊
+    const imgsHtml = imgFiles.length ? `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${imgFiles.map(p => {
+        const u = mediaUrl(p);
+        return `<img src="${u}" class="w-full rounded-xl hover:opacity-90 cursor-pointer" onclick="window.open('${u}','_blank')">`;
+    }).join('')}</div>` : '';
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center gap-3">
+        <button onclick="location.hash='#/tennis/match-watching'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🏀 ${r.title || '未命名'}</h1>
+            <p class="text-gray-400 text-sm mt-1">${fmtDate(r.timestamp)}</p>
+        </div>
+    </div>
+
+    <div class="bg-white rounded-2xl border border-gray-100 overflow-hidden">
+        ${topCover || '<div class="h-32 bg-gradient-to-r from-blue-400 to-purple-400"></div>'}
+
+        <div class="p-6">
+            <div class="grid grid-cols-2 gap-6 mb-6">
+                <div>
+                    <div class="text-xs text-gray-400 mb-1">📍 地点</div>
+                    <div class="text-gray-800">${r.location || '—'}</div>
+                </div>
+                <div>
+                    <div class="text-xs text-gray-400 mb-1">💰 票价</div>
+                    <div class="text-gray-800 font-semibold">${money(r.price)}</div>
+                </div>
+            </div>
+
+            ${videosHtml ? `
+            <div class="mb-6">
+                <div class="text-xs text-gray-400 mb-2">🎬 视频 (${vidFiles.length})</div>
+                <div class="space-y-3">${videosHtml}</div>
+            </div>` : ''}
+
+            ${r.description ? `
+            <div class="mb-6">
+                <div class="text-xs text-gray-400 mb-2">📋 描述</div>
+                <div class="text-sm text-gray-700 whitespace-pre-wrap leading-relaxed bg-gray-50 rounded-lg p-4">${r.description}</div>
+            </div>` : ''}
+
+            ${r.notes ? `
+            <div class="mb-6">
+                <div class="text-xs text-gray-400 mb-2">📝 备注</div>
+                <div class="text-sm text-amber-700 whitespace-pre-wrap bg-amber-50 rounded-lg p-4">${r.notes}</div>
+            </div>` : ''}
+
+            ${imgsHtml ? `
+            <div>
+                <div class="text-xs text-gray-400 mb-2">📷 图片 (${imgFiles.length})</div>
+                ${imgsHtml}
+            </div>` : ''}
+        </div>
+    </div>`;
+}
+
+// ========== 我的照片 ==========
+async function renderTennisPhotos() {
+    const view = $('#view');
+    const photos = await api('GET','/api/tennis/photos').catch(() => []) || [];
+
+    const sourceBadge = s => ({ records:'🎾 约球', courts:'🏟️ 场地', match_watching:'🏀 观赛' }[s] || s);
+    const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('zh-CN') : '';
+
+    if (photos.length === 0) {
+        view.innerHTML = `
+        <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">🖼️ 我的照片</h1></div>
+        <div class="text-center py-20 text-gray-400">
+            <div class="text-5xl mb-3">📷</div>
+            <div>还没有照片</div>
+            <div class="text-xs mt-2">在约球/场地/观赛记录中添加图片后，同步到服务器就能在这里看到</div>
+        </div>`;
+        return;
+    }
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🖼️ 我的照片</h1>
+            <p class="text-gray-400 text-sm mt-1">共 ${photos.length} 张 · 来自约球/场地/观赛记录</p>
+        </div>
+    </div>
+    <div class="columns-2 sm:columns-3 lg:columns-4 gap-3 space-y-3" id="photoGrid">
+        ${photos.map((p, i) => {
+            const url = mediaUrl(p.path);
+            return `
+            <div class="break-inside-avoid bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${i}">
+                <img src="${url}" class="w-full block" loading="lazy" onerror="this.parentElement.style.display='none'">
+                <div class="p-2 bg-gray-50 text-xs">
+                    <span class="text-gray-500">${sourceBadge(p.source)}</span>
+                    ${p.caption ? `<span class="text-gray-700 ml-1">· ${p.caption}</span>` : ''}
+                    ${p.timestamp ? `<div class="text-gray-400 mt-1">${fmtDate(p.timestamp)}</div>` : ''}
+                </div>
+            </div>`;
+        }).join('')}
+    </div>
+    <!-- 灯箱 -->
+    <div id="lightbox" class="fixed inset-0 bg-black/90 z-50 hidden items-center justify-center p-4" onclick="this.classList.add('hidden'); this.classList.remove('flex')">
+        <img id="lightboxImg" class="max-w-full max-h-full object-contain">
+        <button class="absolute top-4 right-4 text-white text-2xl bg-black/50 w-10 h-10 rounded-full" onclick="this.closest('#lightbox').classList.add('hidden'); this.closest('#lightbox').classList.remove('flex')">✕</button>
+    </div>`;
+
+    // 点击图片灯箱
+    const lb = $('#lightbox');
+    const lbImg = $('#lightboxImg');
+    $$('[data-pidx]').forEach(el => {
+        el.onclick = () => {
+            const p = photos[+el.dataset.pidx];
+            lbImg.src = mediaUrl(p.path);
+            lb.classList.remove('hidden');
+            lb.classList.add('flex');
+        };
+    });
+}
+
+// ========== AI 问答报告 ==========
+async function renderAIReports() {
+    const view = $('#view');
+    const reports = await api('GET','/api/tennis/ai-reports').catch(() => []) || [];
+
+    const fmtDate = ts => new Date(ts).toLocaleString('zh-CN', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+
+    if (reports.length === 0) {
+        view.innerHTML = `
+        <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">💬 AI 问答统计</h1></div>
+        <div class="text-center py-20 text-gray-400">
+            <div class="text-5xl mb-3">🤖</div>
+            <div>还没有 AI 问答记录</div>
+            <div class="text-xs mt-2">在手机端 TennisLog 使用 AI 分析后，同步到服务器就能在这里看到</div>
+        </div>`;
+        return;
+    }
+
+    const list = reports.map(r => `
+    <details class="bg-white rounded-xl border border-gray-100 hover:shadow-sm transition group">
+        <summary class="p-4 cursor-pointer flex items-start gap-3 list-none">
+            <div class="w-9 h-9 rounded-full bg-gradient-to-br from-purple-100 to-blue-100 flex items-center justify-center shrink-0 text-lg">🤖</div>
+            <div class="flex-1 min-w-0">
+                <div class="text-sm font-medium text-gray-800 line-clamp-1">${r.summary || 'AI 报告'}</div>
+                <div class="text-xs text-gray-400 mt-1">${fmtDate(r.timestamp)}</div>
+            </div>
+            <div class="text-gray-300 group-open:rotate-180 transition text-xl">⌄</div>
+        </summary>
+        <div class="px-4 pb-4 pt-0">
+            <div class="bg-gray-50 rounded-lg p-3 text-sm text-gray-700 whitespace-pre-wrap leading-relaxed max-h-96 overflow-auto">${r.content}</div>
+        </div>
+    </details>`).join('');
+
+    view.innerHTML = `
+    <div class="mb-5">
+        <h1 class="text-2xl font-bold text-gray-800">💬 AI 问答统计</h1>
+        <p class="text-gray-400 text-sm mt-1">共 ${reports.length} 条 AI 报告</p>
+    </div>
+    <div class="space-y-3">${list}</div>`;
 }
 
 // 场地管理

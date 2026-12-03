@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"log"
 	"net/http"
@@ -29,6 +30,9 @@ const MAX_BACKUPS = 10
 func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot string) {
 	initTables(db)
 	InitSchema(db)
+
+	// === 统计信息（同步前对比用） ===
+	mux.HandleFunc("/api/tennis/stats", tennisStats(db))
 
 	// === 快照 ===
 	mux.HandleFunc("/api/tennis/snapshot", func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +116,15 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 
 	// === 标签聚合（从 records.type + records.tags 提取） ===
 	mux.HandleFunc("/api/tennis/tags", tennisTagsList(db))
+
+	// === 比赛观看 ===
+	mux.HandleFunc("/api/tennis/match-watching", tennisMatchWatchingList(db))
+
+	// === AI 问答报告 ===
+	mux.HandleFunc("/api/tennis/ai-reports", tennisAIReportsList(db))
+
+	// === 照片聚合（从各表的 image_paths 收集） ===
+	mux.HandleFunc("/api/tennis/photos", tennisPhotosList(db))
 }
 
 func initTables(db *sql.DB) {
@@ -774,6 +787,243 @@ func tennisTagsList(db *sql.DB) http.HandlerFunc {
 
 		util.WriteJSON(w, 200, list)
 	}
+}
+
+// tennisMatchWatchingList GET /api/tennis/match-watching
+func tennisMatchWatchingList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		rows, err := db.Query(`SELECT id,timestamp,title,location,price,description,image_paths,cover_image_path,notes
+			FROM match_watching_records ORDER BY timestamp DESC`)
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		type rec struct {
+			ID             int64   `json:"id"`
+			Timestamp      int64   `json:"timestamp"`
+			Title          string  `json:"title"`
+			Location       string  `json:"location"`
+			Price          float64 `json:"price"`
+			Description    string  `json:"description"`
+			ImagePaths     string  `json:"image_paths"`
+			CoverImagePath string  `json:"cover_image_path"`
+			Notes          string  `json:"notes"`
+		}
+		var out []rec
+		for rows.Next() {
+			var o rec
+			if rows.Scan(&o.ID, &o.Timestamp, &o.Title, &o.Location, &o.Price,
+				&o.Description, &o.ImagePaths, &o.CoverImagePath, &o.Notes) != nil {
+				continue
+			}
+			out = append(out, o)
+		}
+		util.WriteJSON(w, 200, out)
+	}
+}
+
+// tennisAIReportsList GET /api/tennis/ai-reports
+func tennisAIReportsList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		rows, err := db.Query(`SELECT id,timestamp,content,summary FROM ai_reports ORDER BY timestamp DESC`)
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		type rec struct {
+			ID        int64  `json:"id"`
+			Timestamp int64  `json:"timestamp"`
+			Content   string `json:"content"`
+			Summary   string `json:"summary"`
+		}
+		var out []rec
+		for rows.Next() {
+			var o rec
+			if rows.Scan(&o.ID, &o.Timestamp, &o.Content, &o.Summary) != nil {
+				continue
+			}
+			out = append(out, o)
+		}
+		util.WriteJSON(w, 200, out)
+	}
+}
+
+// tennisPhotosList GET /api/tennis/photos — 从各表聚合所有 image_paths + cover_image_path
+func tennisPhotosList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		type photoItem struct {
+			Path      string `json:"path"`
+			Source    string `json:"source"`  // 来源表
+			SourceID  int64  `json:"source_id"`
+			Timestamp int64  `json:"timestamp"`
+			Caption   string `json:"caption"`
+		}
+		var all []photoItem
+
+		// 1. tennis_records.image_paths
+		if rows, err := db.Query(`SELECT id,timestamp,court_name_custom,court_id,image_paths FROM tennis_records WHERE image_paths<>'' AND image_paths IS NOT NULL`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, ts, courtID int64
+				var paths, courtNameCustom sql.NullString
+				if rows.Scan(&id, &ts, &courtNameCustom, &courtID, &paths) != nil {
+					continue
+				}
+				for _, p := range splitPaths(paths.String) {
+					if p == "" {
+						continue
+					}
+					all = append(all, photoItem{Path: p, Source: "records", SourceID: id, Timestamp: ts,
+						Caption: courtNameCustom.String})
+				}
+			}
+		}
+		// 2. courts.image_paths
+		if rows, err := db.Query(`SELECT id,name,image_paths FROM courts WHERE image_paths<>'' AND image_paths IS NOT NULL`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var name, paths sql.NullString
+				if rows.Scan(&id, &name, &paths) != nil {
+					continue
+				}
+				for _, p := range splitPaths(paths.String) {
+					if p == "" {
+						continue
+					}
+					all = append(all, photoItem{Path: p, Source: "courts", SourceID: id, Caption: name.String})
+				}
+			}
+		}
+		// 3. match_watching_records (image_paths + cover_image_path)
+		if rows, err := db.Query(`SELECT id,timestamp,title,image_paths,cover_image_path FROM match_watching_records`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, ts int64
+				var title, paths, cover sql.NullString
+				if rows.Scan(&id, &ts, &title, &paths, &cover) != nil {
+					continue
+				}
+				for _, p := range splitPaths(paths.String) {
+					if p == "" {
+						continue
+					}
+					all = append(all, photoItem{Path: p, Source: "match_watching", SourceID: id, Timestamp: ts, Caption: title.String})
+				}
+				if cover.String != "" {
+					all = append(all, photoItem{Path: cover.String, Source: "match_watching", SourceID: id, Timestamp: ts, Caption: title.String + " (封面)"})
+				}
+			}
+		}
+
+		// 按 timestamp 降序（无时间戳的排后面）
+		sort.Slice(all, func(i, j int) bool { return all[i].Timestamp > all[j].Timestamp })
+		util.WriteJSON(w, 200, all)
+	}
+}
+
+// splitPaths 按常见分隔符拆分图片路径字符串
+func splitPaths(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	// TennisLog 里 imagePaths 有时用逗号、有时用换行、有时 JSON 数组
+	var parts []string
+	for _, seg := range strings.Split(raw, "\n") {
+		for _, s := range strings.Split(seg, ",") {
+			s = strings.TrimSpace(s)
+			s = strings.Trim(s, "\"[]") // 去掉 JSON 痕迹
+			if s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return parts
+}
+
+// tennisStats 轻量统计，给手机端同步前对比用。一秒出结果。
+func tennisStats(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		type counts struct {
+			Records     int64 `json:"records"`
+			Partners    int64 `json:"partners"`
+			Courts      int64 `json:"courts"`
+			Videos      int64 `json:"videos"`
+			Snapshots   int64 `json:"snapshots"`
+			LatestAt    int64 `json:"latest_at"`
+			ContentHash int64 `json:"content_hash"`
+		}
+		var c counts
+		db.QueryRow(`SELECT COUNT(*) FROM tennis_records`).Scan(&c.Records)
+		db.QueryRow(`SELECT COUNT(*) FROM partners`).Scan(&c.Partners)
+		db.QueryRow(`SELECT COUNT(*) FROM courts`).Scan(&c.Courts)
+		db.QueryRow(`SELECT COUNT(*) FROM videos`).Scan(&c.Videos)
+		db.QueryRow(`SELECT COUNT(*) FROM snapshots WHERE project='tennis'`).Scan(&c.Snapshots)
+		db.QueryRow(`SELECT COALESCE(MAX(timestamp),0) FROM tennis_records WHERE is_cancelled=0`).Scan(&c.LatestAt)
+		// 内容指纹：Go 侧算 CRC32（modernc sqlite 没内置函数）
+		c.ContentHash = computeRecordsHash(db)
+		util.WriteJSON(w, 200, c)
+	}
+}
+
+// computeRecordsHash 拉所有有效记录的关键字段拼接后算 CRC32。
+func computeRecordsHash(db *sql.DB) int64 {
+	rows, err := db.Query(`SELECT id, timestamp, court_id, partner, appoint_type,
+		COALESCE(fee,0), COALESCE(duration_minutes,0), COALESCE(score,''), COALESCE(notes,'')
+		FROM tennis_records ORDER BY id`)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+	h := crc32.NewIEEE()
+	buf := make([]byte, 0, 256)
+	for rows.Next() {
+		var id, ts, courtID, fee, dur sql.NullInt64
+		var partner, atype, score, notes sql.NullString
+		if rows.Scan(&id, &ts, &courtID, &partner, &atype, &fee, &dur, &score, &notes) != nil {
+			continue
+		}
+		buf = buf[:0]
+		buf = strconv.AppendInt(buf, id.Int64, 10)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, ts.Int64, 10)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, courtID.Int64, 10)
+		buf = append(buf, ':')
+		buf = append(buf, partner.String...)
+		buf = append(buf, ':')
+		buf = append(buf, atype.String...)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, fee.Int64, 10)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, dur.Int64, 10)
+		buf = append(buf, ':')
+		buf = append(buf, score.String...)
+		buf = append(buf, ':')
+		buf = append(buf, notes.String...)
+		buf = append(buf, '\n')
+		h.Write(buf)
+	}
+	return int64(h.Sum32())
 }
 
 // splitTags 按逗号、顿号、分号拆分标签字符串。
