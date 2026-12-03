@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -17,8 +18,10 @@ import (
 
 	"homeserver/internal/db"
 	"homeserver/internal/diet"
+	"homeserver/internal/emr"
 	"homeserver/internal/media"
 	"homeserver/internal/tennis"
+	"homeserver/internal/trip"
 )
 
 //go:embed web/*
@@ -57,9 +60,7 @@ func main() {
 		})
 	})
 
-	// 天气代理：Open-Meteo 免 key 免费服务
-	// 一次请求拿过去1天 + 未来4天 = 含昨天在内的约6天数据
-	// 带 5 分钟内存缓存，避免每次都走代理超时
+	// 天气代理：和风天气（QWeather）优先，未配置 key 时 fallback Open-Meteo
 	type weatherCache struct {
 		data      []byte
 		expiresAt time.Time
@@ -72,19 +73,10 @@ func main() {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		lat := r.URL.Query().Get("lat")
-		lng := r.URL.Query().Get("lng")
-		if lat == "" {
-			lat = "31.2304"
-		}
-		if lng == "" {
-			lng = "121.4737"
-		}
-		cacheKey := lat + "," + lng
 
 		// 先查缓存
 		weatherMu.Lock()
-		if c, ok := weatherStore[cacheKey]; ok && time.Now().Before(c.expiresAt) {
+		if c, ok := weatherStore["default"]; ok && time.Now().Before(c.expiresAt) {
 			cached := c.data
 			weatherMu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
@@ -93,36 +85,45 @@ func main() {
 		}
 		weatherMu.Unlock()
 
-		client := &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-			},
-		}
-		url := "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
-			"&longitude=" + lng +
-			"&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m,apparent_temperature" +
-			"&daily=weather_code,temperature_2m_max,temperature_2m_min" +
-			"&past_days=1&forecast_days=4&timezone=Asia%2FShanghai"
-		resp, err := client.Get(url)
-		if err != nil {
-			writeJSON(w, 502, map[string]any{"error": "weather upstream error: " + err.Error()})
-			return
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			writeJSON(w, 502, map[string]any{"error": "read error: " + err.Error()})
-			return
+		client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
+
+		var body []byte
+
+		// 路径 A：和风天气（有 key 时）
+		if cfg.WeatherKey != "" {
+			body = fetchQWeather(client, cfg.WeatherKey, cfg.WeatherLocation)
 		}
 
-		// 写入缓存（5 分钟）
+		// 路径 B：Open-Meteo fallback
+		if body == nil {
+			lat := r.URL.Query().Get("lat")
+			lng := r.URL.Query().Get("lng")
+			if lat == "" {
+				lat = "31.2304"
+			}
+			if lng == "" {
+				lng = "121.4737"
+			}
+			url := "https://api.open-meteo.com/v1/forecast?latitude=" + lat +
+				"&longitude=" + lng +
+				"&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m,apparent_temperature" +
+				"&daily=weather_code,temperature_2m_max,temperature_2m_min" +
+				"&past_days=1&forecast_days=4&timezone=Asia%2FShanghai"
+			resp, err := client.Get(url)
+			if err != nil {
+				writeJSON(w, 502, map[string]any{"error": "weather upstream error: " + err.Error()})
+				return
+			}
+			defer resp.Body.Close()
+			body, _ = io.ReadAll(resp.Body)
+		}
+
 		weatherMu.Lock()
-		weatherStore[cacheKey] = &weatherCache{data: body, expiresAt: time.Now().Add(5 * time.Minute)}
+		weatherStore["default"] = &weatherCache{data: body, expiresAt: time.Now().Add(10 * time.Minute)}
 		weatherMu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "public, max-age=300")
+		w.Header().Set("Cache-Control", "public, max-age=600")
 		w.Write(body)
 	})
 
@@ -138,6 +139,8 @@ func main() {
 	// 各项目 API
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
 	tennis.Register(mux, tennisDB, filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), filepath.Join(cfg.StorageRoot, "tennislog"))
+	trip.Register(mux, tennisDB, cfg.StorageRoot)
+	emr.Register(mux, dietDB)
 
 	// === 前端静态文件 ===
 	// 去掉 embed 根目录前缀 "web/"
@@ -258,4 +261,150 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.Encode(v)
+}
+
+// fetchQWeather 调和风天气 now + 7d + air，返回 Open-Meteo 兼容 JSON
+func fetchQWeather(client *http.Client, key, loc string) []byte {
+	base := "https://nn4wcfybr9.re.qweatherapi.com/v7"
+	q := "?location=" + loc + "&key=" + key
+
+	type rawResult struct {
+		data []byte
+		err  error
+	}
+	fetch := func(path string) rawResult {
+		resp, err := client.Get(base + path + q)
+		if err != nil {
+			return rawResult{err: err}
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return rawResult{data: body}
+	}
+
+	var nowJSON, dailyJSON, airJSON map[string]any
+
+	done := make(chan struct{}, 3)
+	go func() { defer func() { done <- struct{}{} }(); r := fetch("/weather/now"); if r.err == nil { json.Unmarshal(r.data, &nowJSON) } }()
+	go func() { defer func() { done <- struct{}{} }(); r := fetch("/weather/7d"); if r.err == nil { json.Unmarshal(r.data, &dailyJSON) } }()
+	go func() { defer func() { done <- struct{}{} }(); r := fetch("/air/now"); if r.err == nil { json.Unmarshal(r.data, &airJSON) } }()
+	for i := 0; i < 3; i++ {
+		<-done
+	}
+
+	if nowJSON == nil && dailyJSON == nil {
+		return nil // 上游失败，fallback Open-Meteo
+	}
+
+	out := map[string]any{}
+
+	if nowJSON != nil {
+		if n, ok := nowJSON["now"].(map[string]any); ok {
+			text, _ := n["text"].(string)
+			out["current"] = map[string]any{
+				"temperature_2m":       parseFloat(n["temp"]),
+				"apparent_temperature": parseFloat(n["feelsLike"]),
+				"weather_code":         qwCode(text),
+				"wind_speed_10m":       parseFloat(n["windSpeed"]),
+				"relative_humidity_2m": parseFloat(n["humidity"]),
+				"_raw_text":            text,
+				"_raw_wind_dir":        n["windDir"],
+				"_raw_wind_scale":      n["windScale"],
+				"_is_rainy":            strings.Contains(text, "雨") || strings.Contains(text, "雪"),
+				"_uv":                  uvTextFrom(nowJSON),
+				"_aqi":                 aqiTextFrom(airJSON),
+			}
+		}
+	}
+
+	if dailyJSON != nil {
+		if arr, ok := dailyJSON["daily"].([]any); ok {
+			times, maxT, minT, codes := []string{}, []float64{}, []float64{}, []int{}
+			rainyFlags := []bool{}
+			for _, item := range arr {
+				if len(times) >= 6 {
+					break
+				}
+				if d, ok := item.(map[string]any); ok {
+					dateStr, _ := d["fxDate"].(string)
+					times = append(times, dateStr)
+					maxT = append(maxT, parseFloat(d["tempMax"]))
+					minT = append(minT, parseFloat(d["tempMin"]))
+					cond, _ := d["textDay"].(string)
+					codes = append(codes, qwCode(cond))
+					rainyFlags = append(rainyFlags, strings.Contains(cond, "雨") || strings.Contains(cond, "雪"))
+				}
+			}
+			if len(times) > 0 {
+				out["daily"] = map[string]any{
+					"time":               times,
+					"temperature_2m_max": maxT,
+					"temperature_2m_min": minT,
+					"weather_code":       codes,
+					"_rainy_flags":       rainyFlags,
+				}
+			}
+		}
+	}
+
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return body
+}
+
+func parseFloat(v any) float64 {
+	if v == nil {
+		return 0
+	}
+	switch t := v.(type) {
+	case float64:
+		return t
+	case int:
+		return float64(t)
+	case string:
+		var f float64
+		_, err := fmt.Sscanf(t, "%f", &f)
+		if err != nil {
+			return 0
+		}
+		return f
+	}
+	return 0
+}
+
+// qwCode 和风天气的中文描述 → Open-Meteo weather_code（粗映射，UI 只用来判断晴/雨）
+func qwCode(text string) int {
+	switch {
+	case strings.Contains(text, "雷") || strings.Contains(text, "电"):
+		return 96
+	case strings.Contains(text, "雨"):
+		return 61
+	case strings.Contains(text, "雪"):
+		return 71
+	case strings.Contains(text, "雾") || strings.Contains(text, "霾") || strings.Contains(text, "沙尘"):
+		return 45
+	case strings.Contains(text, "云"):
+		return 3
+	default:
+		return 1 // 晴
+	}
+}
+
+func uvTextFrom(j map[string]any) string {
+	// 和风 weather/now 本身不带 UV，这里占位；如果以后要精确 UV，需要单独调 /indices/1d?type=5
+	return ""
+}
+
+func aqiTextFrom(j map[string]any) string {
+	if j == nil {
+		return ""
+	}
+	if n, ok := j["now"].(map[string]any); ok {
+		if c, ok := n["category"].(string); ok {
+			return c
+		}
+	}
+	return ""
 }

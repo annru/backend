@@ -279,6 +279,82 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
+	// ---- EMR 模块 ----
+	// patients
+	tx.Exec("DELETE FROM patients")
+	if arr, ok := doc["emrPatients"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO patients (id,name,relationship,is_hidden) VALUES(?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			isHidden := 0
+			if v, ok := o["isHidden"].(bool); ok && v {
+				isHidden = 1
+			}
+			stmt.Exec(int64d(o["id"]), strd(o["name"]), strd(o["relationship"], "Self"), isHidden)
+		}
+	}
+
+	// tags（EMR 独立于 diet_tags，用 emrTags 字段）
+	tx.Exec("DELETE FROM tags")
+	if arr, ok := doc["emrTags"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tags (id,name) VALUES(?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(int64d(o["id"]), strd(o["name"]))
+		}
+	}
+
+	// medical_records
+	tx.Exec("DELETE FROM medical_records")
+	if arr, ok := doc["emrRecords"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO medical_records
+			(id,patient_id,date,hospital_name,department,total_cost,insurance_paid,self_paid,symptoms,diagnosis,notes,tags)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]),
+				int64d(o["patientId"]),
+				int64d(o["date"]),
+				strd(o["hospitalName"]),
+				strd(o["department"]),
+				float64d(o["totalCost"]),
+				float64d(o["insurancePaid"]),
+				float64d(o["selfPaid"]),
+				strd(o["symptoms"]),
+				strd(o["diagnosis"]),
+				strd(o["notes"]),
+				strd(o["tags"]),
+			)
+		}
+	}
+
+	// medical_images
+	tx.Exec("DELETE FROM medical_images")
+	if arr, ok := doc["emrImages"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO medical_images (id,record_id,file_name,sort_order) VALUES(?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(int64d(o["id"]), int64d(o["recordId"]), strd(o["fileName"]), int64d(o["sortOrder"]))
+		}
+	}
+
 	return tx.Commit()
 }
 
@@ -379,6 +455,20 @@ func strd(v any, defs ...string) string {
 	}
 	if s, ok := v.(string); ok {
 		return s
+	}
+	return def
+}
+
+func float64d(v any, defs ...float64) float64 {
+	def := 0.0
+	if len(defs) > 0 {
+		def = defs[0]
+	}
+	if v == nil {
+		return def
+	}
+	if f, ok := v.(float64); ok {
+		return f
 	}
 	return def
 }

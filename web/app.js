@@ -45,7 +45,7 @@ async function api(m, p, body=null) {
 const MEAL_TYPES = ['早餐','午餐','晚餐','加餐','夜宵'];
 const MEAL_SCENES = ['堂食','外卖','在家做','食堂','聚餐'];
 
-function route() {
+async function route() {
     const hash = (location.hash || '#/home').replace(/^#/, '');
     const view = $('#view');
     view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
@@ -71,6 +71,7 @@ function route() {
     try {
         if (page === 'home' || page === '') return renderDashboard();
         if (page === 'diet') {
+            if (sub === 'photos') return renderDietPhotos();
             if (sub === 'tags') return renderTags();
             if (sub === 'shops') return renderShops();
             if (sub === 'recipes') return renderRecipes();
@@ -92,12 +93,655 @@ function route() {
             if (sub === 'detail') return renderTennisDetail(id);
             return renderTennisRecords();
         }
+        if (page === 'trip') {
+            if (sub === 'stats') {
+                if (id === 'trend') return renderTripStatsTrend();
+                if (id === 'fees') return renderTripStatsFees();
+                return renderTripStats();
+            }
+            if (sub === 'type') return renderTripTypeList(id);
+            if (sub === 'calendar') return renderTripCalendar();
+            if (sub === 'footprint') return renderTripFootprint();
+            if (sub === 'snapshots') return renderTripSnapshots();
+            if (sub === 'detail') return renderTripDetail(id);
+            return renderTripList();
+        }
+        if (page === 'emr') {
+            if (sub === 'stats') return renderEmrStats();
+            if (sub === 'patient') return renderEmrPatientRecords(id);
+            if (sub === 'detail') return renderEmrRecordDetail(id);
+            return renderEmrPatients();
+        }
+        if (page === 'changelog') return renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {
-        view.innerHTML = '<div class="text-red-500 py-20 text-center">加载失败: '+e.message+'</div>';
+        console.error('[route] error:', e);
+        view.innerHTML = '<div class="bg-red-50 text-red-700 py-10 text-center rounded-xl m-6 border border-red-200"><div class="text-lg font-bold mb-2">❌ 加载失败</div><div class="font-mono text-sm">' + e.message + '</div><div class="text-xs mt-2 text-red-400">按 F12 打开 Console 查看完整堆栈</div></div>';
+    }
+
+    // 根据当前路由自动展开对应分组
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : null;
+    if (activeGroup) {
+        const btn = document.querySelector(`[data-group="${activeGroup}"]`);
+        if (btn) {
+            const items = document.querySelector(`[data-group-items="${activeGroup}"]`);
+            if (items) items.classList.remove('hidden');
+            btn.classList.remove('collapsed');
+        }
     }
 }
+
+// 侧边栏折叠初始化（localStorage 持久化）
+(function initSidebarToggle() {
+    const collapsed = JSON.parse(localStorage.getItem('sb-collapsed') || '{}');
+    document.querySelectorAll('.group-toggle').forEach(btn => {
+        const g = btn.dataset.group;
+        const items = document.querySelector(`[data-group-items="${g}"]`);
+        if (collapsed[g]) {
+            items?.classList.add('hidden');
+            btn.classList.add('collapsed');
+        }
+        btn.addEventListener('click', () => {
+            items?.classList.toggle('hidden');
+            btn.classList.toggle('collapsed');
+            collapsed[g] = items?.classList.contains('hidden') || false;
+            localStorage.setItem('sb-collapsed', JSON.stringify(collapsed));
+        });
+    });
+})();
+
 window.addEventListener('hashchange', route);
+
+// ========== ✈️ 我的旅行 ==========
+
+const TRIP_TYPE_META = {
+    TRAIN:  { icon:'🚄', label:'火车',   color:'bg-blue-100 text-blue-700' },
+    PLANE:  { icon:'✈️', label:'飞机',   color:'bg-sky-100 text-sky-700' },
+    CAR:    { icon:'🚗', label:'汽车',   color:'bg-emerald-100 text-emerald-700' },
+    HOTEL:  { icon:'🏨', label:'酒店',   color:'bg-purple-100 text-purple-700' },
+    TICKET: { icon:'🎟️', label:'门票',   color:'bg-amber-100 text-amber-700' },
+};
+
+function tripTypeMeta(t) { return TRIP_TYPE_META[t] || { icon:'🎫', label:t, color:'bg-gray-100 text-gray-700' }; }
+
+// myTrip 同样的 actualCost 逻辑
+function actualCost(t) {
+    if (t.is_points_exchange) return 0;
+    if (t.refund_fee_percent != null) return roundRailwayFee(t.price * t.refund_fee_percent / 100);
+    if (t.rebook_fee_percent != null) return roundRailwayFee(t.price * t.rebook_fee_percent / 100);
+    return t.price;
+}
+function roundRailwayFee(v) { if (v<=0) return 0; return Math.max(Math.round(v*2)/2, 2); }
+function isRefundedOrRebooked(t) { 
+    const r = t.refund_fee_percent; 
+    const b = t.rebook_fee_percent; 
+    return (r != null && r > 0) || (b != null && b > 0); 
+}
+function durationMinutes(depStr, arrStr) {
+    if (!depStr || !arrStr || depStr === '--:--' || arrStr === '--:--') return 0;
+    const dp = depStr.split(':'); const ap = arrStr.split(':');
+    if (dp.length !== 2 || ap.length !== 2) return 0;
+    const dep = parseInt(dp[0])*60 + parseInt(dp[1]);
+    const arr = parseInt(ap[0])*60 + parseInt(ap[1]);
+    if (isNaN(dep) || isNaN(arr)) return 0;
+    let diff = arr - dep;
+    if (diff < 0) diff += 24*60;
+    return diff > 0 ? diff : 0;
+}
+function formatDuration(min) {
+    if (!min) return '—';
+    const h = Math.floor(min/60), m = min%60;
+    if (!h) return m+'分';
+    if (!m) return h+'小时';
+    return h+'小时'+m+'分';
+}
+function formatKm(km) {
+    if (!km) return '0';
+    return km % 1 === 0 ? km.toFixed(0) : km.toFixed(1);
+}
+function formatMoney(v) {
+    if (v == null || isNaN(v)) return '0';
+    return v % 1 === 0 ? v.toFixed(0) : v.toFixed(2);
+}
+
+// 一次性计算所有统计量（模拟手机端 StatsViewModel.buildStats）
+function buildTripStats(tickets) {
+    const valid = tickets.filter(t => !t.is_archived);
+    const refund = valid.filter(isRefundedOrRebooked);
+    const travel = valid.filter(t => !isRefundedOrRebooked(t) && t.type !== 'HOTEL' && t.type !== 'TICKET');
+    const hotel = valid.filter(t => t.type === 'HOTEL' && !isRefundedOrRebooked(t));
+    const ticket = valid.filter(t => t.type === 'TICKET' && !isRefundedOrRebooked(t));
+    const transport = valid.filter(t => !isRefundedOrRebooked(t) && ['TRAIN','PLANE','CAR'].includes(t.type));
+
+    const sumKm = arr => arr.reduce((s,t) => s + (+t.distance_km || 0), 0);
+    const sumCost = arr => arr.reduce((s,t) => s + actualCost(t), 0);
+    const sumDur = arr => arr.reduce((s,t) => s + durationMinutes(t.departure_time, t.arrival_time), 0);
+
+    const byType = {};
+    ['TRAIN','PLANE','CAR','HOTEL','TICKET'].forEach(type => {
+        const typeTickets = valid.filter(t => t.type === type);
+        byType[type] = {
+            count: typeTickets.length,
+            validCount: typeTickets.filter(t => !isRefundedOrRebooked(t)).length,
+            km: type === 'HOTEL' || type === 'TICKET' ? 0 : sumKm(typeTickets.filter(t => !isRefundedOrRebooked(t))),
+            cost: sumCost(typeTickets.filter(t => !isRefundedOrRebooked(t))),
+        };
+    });
+
+    return {
+        totalTickets: tickets.length,
+        totalTrips: travel.length,
+        totalDistanceKm: sumKm(transport),
+        totalDurationMin: sumDur(transport),
+        totalSpending: sumCost(valid),
+        feeCount: refund.length,
+        totalFee: sumCost(refund),
+        hotelNights: hotel.reduce((s,t) => {
+            if (!t.check_out_date) return s;
+            const d1 = new Date(t.travel_date); const d2 = new Date(t.check_out_date);
+            return s + Math.max(1, Math.round((d2 - d1)/86400000));
+        }, 0),
+        byType,
+    };
+}
+
+// ========== 票务列表（支持按类型过滤） ==========
+async function renderTripList(typeFilter) {
+    const view = $('#view');
+    const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    const filtered = typeFilter ? tickets.filter(t => t.type === typeFilter) : tickets;
+    const meta = typeFilter ? tripTypeMeta(typeFilter) : null;
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">${meta ? `${meta.icon} ${meta.label}票根` : '🎫 票务记录'}</h1>
+            <p class="text-gray-400 text-sm mt-1">${filtered.length} 条票务${typeFilter ? ` · 全部 ${tickets.length}` : ''}</p>
+        </div>
+        ${typeFilter ? `<a href="#/trip" class="text-sm text-blue-500 hover:underline">← 查看全部</a>` : ''}
+    </div>`;
+    if (!filtered.length) {
+        view.innerHTML += `<div class="text-center py-20 text-gray-400"><div class="text-4xl mb-3">🎫</div><div>${typeFilter? `还没有${meta?.label || ''}票根` : '还没有票务记录'}</div><div class="text-xs mt-2">在手机端 myTrip 记录后同步到服务器</div></div>`;
+        return;
+    }
+    const groups = {};
+    filtered.forEach(t => {
+        const d = t.travel_date?.slice(0,7) || '未知';
+        (groups[d] = groups[d] || []).push(t);
+    });
+    const list = Object.keys(groups).sort().reverse().map(ym => {
+        const items = groups[ym];
+        const cards = items.map(tripCard).join('');
+        return `<div class="mb-6"><div class="text-xs font-semibold text-gray-400 uppercase mb-2">${ym}</div><div class="grid grid-cols-1 md:grid-cols-2 gap-3">${cards}</div></div>`;
+    }).join('');
+    view.innerHTML += list;
+    $$('.trip-card').forEach(el => {
+        el.onclick = () => location.hash = `#/trip/detail/${el.dataset.tid}`;
+    });
+}
+function tripCard(t) {
+    const meta = tripTypeMeta(t.type);
+    const actual = actualCost(t);
+    const isHotelOrTicket = t.type === 'HOTEL' || t.type === 'TICKET';
+    const headFrom = isHotelOrTicket ? t.from_name : t.from_name;
+    const headTo = isHotelOrTicket ? '' : t.to_name;
+    return `
+    <div data-tid="${t.id}" class="trip-card bg-white rounded-xl border border-gray-100 hover:shadow-md transition p-4 cursor-pointer">
+        <div class="flex items-center gap-2 mb-2 flex-wrap">
+            <span class="text-xs px-2 py-0.5 rounded-full ${meta.color}">${meta.icon} ${meta.label}</span>
+            ${t.is_archived ? '<span class="text-xs text-gray-400">📦 已归档</span>' : ''}
+            ${t.is_points_exchange ? '<span class="text-xs text-purple-500">积分兑换</span>' : ''}
+            ${t.refund_fee_percent != null ? `<span class="text-xs text-red-500">💸 退票 ${t.refund_fee_percent}%</span>` : ''}
+            ${t.rebook_fee_percent != null ? `<span class="text-xs text-orange-500">🔄 改签 ${t.rebook_fee_percent}%</span>` : ''}
+        </div>
+        <div class="text-sm font-semibold text-gray-800">${headFrom || '—'}${headTo ? ` <span class="text-gray-400 mx-1">→</span> ${headTo}` : ''}</div>
+        <div class="text-xs text-gray-500 mt-1">${t.travel_date} ${t.departure_time}${t.arrival_time?` → ${t.arrival_time}`:''}${t.number?` · ${t.number}`:''}${t.seat_class?` · ${t.seat_class}`:''}</div>
+        <div class="flex items-center justify-between mt-2">
+            <span class="text-sm ${t.is_points_exchange?'text-purple-500':'text-gray-700'} font-medium">${t.is_points_exchange?'积分':`¥${formatMoney(actual)}`}</span>
+            <span class="text-xs text-gray-400">${t.passenger_name || '—'}${t.distance_km?` · ${t.distance_km}km`:''}</span>
+        </div>
+    </div>`;
+}
+// 按类型过滤的列表页（#/trip/type/:type）
+function renderTripTypeList(type) { return renderTripList(type); }
+
+// ========== 详情页 ==========
+async function renderTripDetail(id) {
+    const view = $('#view');
+    const all = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    const t = all.find(x => String(x.id) === String(id));
+    if (!t) { view.innerHTML = '<div class="text-center py-20 text-gray-400">记录不存在</div>'; return; }
+    const meta = tripTypeMeta(t.type);
+    const actual = actualCost(t);
+    const isHotelOrTicket = t.type === 'HOTEL' || t.type === 'TICKET';
+    view.innerHTML = `
+    <div class="mb-5 flex items-center gap-3">
+        <button onclick="location.hash='#/trip'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
+        <h1 class="text-2xl font-bold text-gray-800">${meta.icon} ${meta.label}</h1>
+    </div>
+    <div class="bg-white rounded-2xl border border-gray-100 p-6">
+        <div class="text-lg font-semibold mb-4">${t.from_name || '—'}${isHotelOrTicket ? '' : ` → ${t.to_name || '—'}`}</div>
+        <div class="grid grid-cols-2 gap-4 text-sm">
+            <div><span class="text-gray-400">📅 日期</span><div>${t.travel_date}${t.check_out_date?` ~ ${t.check_out_date}`:''}</div></div>
+            <div><span class="text-gray-400">⏰ 时间</span><div>${t.departure_time || '—'}${t.arrival_time?` → ${t.arrival_time}`:''}</div></div>
+            ${!isHotelOrTicket ? `<div><span class="text-gray-400">🔢 车次/号</span><div>${t.number || '—'}</div></div>` : ''}
+            ${!isHotelOrTicket ? `<div><span class="text-gray-400">💺 座位</span><div>${t.seat_class || '—'} ${t.seat_number || ''}</div></div>` : ''}
+            <div><span class="text-gray-400">👤 乘客</span><div>${t.passenger_name || '—'}</div></div>
+            ${!isHotelOrTicket ? `<div><span class="text-gray-400">📏 距离</span><div>${t.distance_km? t.distance_km+' km':'—'}</div></div>` : ''}
+            <div><span class="text-gray-400">💰 原价</span><div>¥${formatMoney(t.price)}</div></div>
+            <div><span class="text-gray-400">💵 实付</span><div class="font-semibold ${t.is_points_exchange?'text-purple-500':'text-emerald-600'}">${t.is_points_exchange?'积分兑换':`¥${formatMoney(actual)}`}${isRefundedOrRebooked(t) ? ` <span class="text-xs text-red-400">(手续费)</span>` : ''}</div></div>
+            ${isRefundedOrRebooked(t) ? `<div><span class="text-gray-400">📉 ${t.refund_fee_percent!=null?'退票':'改签'}费率</span><div class="text-red-500">${t.refund_fee_percent ?? t.rebook_fee_percent}%</div></div>` : ''}
+        </div>
+        ${t.note? `<div class="mt-4 p-3 bg-amber-50 rounded-lg text-sm">📝 ${t.note}</div>`:''}
+    </div>`;
+}
+
+// ========== 统计首页 ==========
+async function renderTripStats() {
+    const view = $('#view');
+    const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    const s = buildTripStats(tickets);
+
+    if (s.totalTrips === 0 && s.byType.HOTEL.count === 0 && s.byType.TICKET.count === 0) {
+        view.innerHTML = `<div class="text-center py-20 text-gray-400"><div class="text-4xl mb-3">📊</div><div>还没有行程数据</div><div class="text-xs mt-2">添加旅程并填写里程后即可统计</div></div>`;
+        return;
+    }
+
+    const typeRows = ['TRAIN','PLANE','CAR','HOTEL','TICKET'].map(type => {
+        const meta = tripTypeMeta(type);
+        const t = s.byType[type];
+        const isHotelOrTicket = type === 'HOTEL' || type === 'TICKET';
+        const display = isHotelOrTicket ? `${t.count} ${type==='HOTEL'?'晚':'张'}` : `${formatKm(t.km)} km · ${t.validCount} 次`;
+        return `<div class="flex items-center justify-between p-4 bg-gray-50 rounded-xl cursor-pointer hover:bg-gray-100 transition" onclick="location.hash='#/trip/type/${type}'">
+            <div class="flex items-center gap-3">
+                <div class="text-2xl">${meta.icon}</div>
+                <div>
+                    <div class="font-semibold text-gray-800">${meta.label}</div>
+                    <div class="text-xs text-gray-500">¥${formatMoney(t.cost)}</div>
+                </div>
+            </div>
+            <div class="text-sm text-gray-600">${display}</div>
+            <div class="text-gray-300">›</div>
+        </div>`;
+    }).join('');
+
+    view.innerHTML = `
+    <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">📊 旅行统计</h1><p class="text-gray-400 text-sm mt-1">共 ${s.totalTickets} 条票务</p></div>
+
+    <!-- 大卡：累计里程 + 历时 + 花费 -->
+    <div class="bg-gradient-to-br from-amber-50 via-orange-50 to-rose-50 border border-amber-200 rounded-2xl p-6 mb-4 cursor-pointer hover:shadow-lg transition" onclick="location.hash='#/trip'">
+        <div class="text-xs text-amber-700 font-medium">累计里程</div>
+        <div class="text-4xl font-bold mt-1 text-gray-800">${formatKm(s.totalDistanceKm)} <span class="text-lg font-normal text-gray-500">公里</span></div>
+        <div class="text-sm mt-1 text-gray-600">共 ${s.totalTrips} 段旅程${s.hotelNights ? ` · ${s.hotelNights} 晚酒店` : ''}</div>
+        <div class="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-amber-200">
+            <div><div class="text-xs text-amber-700">总历时</div><div class="text-xl font-semibold text-gray-800">${formatDuration(s.totalDurationMin)}</div></div>
+            <div><div class="text-xs text-amber-700">总花费</div><div class="text-xl font-semibold text-gray-800">¥${formatMoney(s.totalSpending)}</div></div>
+        </div>
+    </div>
+
+    <!-- 并列：退票/改签费 + 统计趋势 -->
+    <div class="grid grid-cols-2 gap-3 mb-6">
+        <a href="#/trip/stats/fees" class="bg-white rounded-xl border border-gray-100 p-4 block hover:shadow-md transition">
+            <div class="text-xs text-gray-400">${s.feeCount > 0 ? `退票/改签费(${s.feeCount}笔)` : '退票/改签费'}</div>
+            <div class="text-lg font-semibold mt-1 text-orange-600">¥${formatMoney(s.totalFee)}</div>
+        </a>
+        <a href="#/trip/stats/trend" class="bg-white rounded-xl border border-gray-100 p-4 block hover:shadow-md transition">
+            <div class="text-xs text-gray-400">统计趋势</div>
+            <div class="text-lg font-semibold mt-1 text-blue-600">📈 查看图表</div>
+        </a>
+    </div>
+
+    <!-- 按交通方式 -->
+    <div class="text-sm font-semibold text-gray-500 mb-2">🚀 按交通方式</div>
+    <div class="space-y-2">${typeRows}</div>
+    <p class="text-xs text-gray-400 mt-3">点击任意类型可查看全部${'票根'}</p>`;
+}
+
+// ========== 统计趋势（图表 + 偏好） ==========
+async function renderTripStatsTrend() {
+    const view = $('#view');
+    const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    view.innerHTML = `
+    <div class="mb-5 flex items-center gap-3">
+        <button onclick="location.hash='#/trip/stats'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
+        <h1 class="text-2xl font-bold text-gray-800">📈 统计趋势</h1>
+    </div>
+    ${buildTrendHTML(tickets)}`;
+
+    // 绑定切换事件
+    $('#trendBarBtn')?.addEventListener('click', () => {
+        const chartType = 'bar';
+        renderChartOnly(tickets, 'month', $('#trendYear').value, chartType);
+    });
+    $('#trendLineBtn')?.addEventListener('click', () => {
+        const chartType = 'line';
+        renderChartOnly(tickets, 'month', $('#trendYear').value, chartType);
+    });
+    $('#prevYear')?.addEventListener('click', () => {
+        const el = $('#trendYear'); const y = parseInt(el.value) - 1;
+        el.value = y; renderChartOnly(tickets, 'month', y, currentChartType());
+    });
+    $('#nextYear')?.addEventListener('click', () => {
+        const el = $('#trendYear'); const y = parseInt(el.value) + 1;
+        el.value = y; renderChartOnly(tickets, 'month', y, currentChartType());
+    });
+}
+let __currentChartType = 'bar';
+function currentChartType() { return __currentChartType; }
+function buildTrendHTML(tickets) {
+    if (!tickets.length) return '<div class="text-center py-20 text-gray-400">暂无行程数据</div>';
+
+    const years = [...new Set(tickets.map(t => t.travel_date?.slice(0,4)).filter(Boolean))].sort();
+    const selectedYear = years[years.length-1] || new Date().getFullYear();
+
+    // 按月
+    const monthly = {};
+    tickets.forEach(t => {
+        if (!t.travel_date) return;
+        const y = t.travel_date.slice(0,4); const m = parseInt(t.travel_date.slice(5,7));
+        if (y === selectedYear) monthly[m] = (monthly[m]||0) + actualCost(t);
+    });
+    const entries = Array.from({length:12}, (_,i) => `${i+1}月`).map((label,i) => ({ label, value: monthly[i+1] || 0 }));
+
+    // 偏好
+    const prefs = buildPreferences(tickets);
+
+    const yearSelector = `<div class="flex items-center justify-center gap-3">
+        <button id="prevYear" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">‹</button>
+        <div class="text-lg font-semibold text-gray-700">${selectedYear} 年</div>
+        <button id="nextYear" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">›</button>
+        <input type="hidden" id="trendYear" value="${selectedYear}">
+    </div>`;
+
+    return `
+    <div class="bg-white rounded-xl border border-gray-100 p-5 mb-4">
+        <div class="flex items-center justify-between mb-4">
+            ${yearSelector}
+            <div class="flex bg-gray-100 rounded-lg p-0.5 text-xs">
+                <button id="trendBarBtn" class="px-3 py-1 rounded-md bg-white text-gray-700 shadow-sm font-medium">柱状图</button>
+                <button id="trendLineBtn" class="px-3 py-1 rounded-md text-gray-500">折线图</button>
+            </div>
+        </div>
+        <div class="text-sm text-gray-500 mb-3">${selectedYear} 年总花费  ¥${formatMoney(entries.reduce((s,e)=>s+e.value,0))}</div>
+        <div id="trendChartBox">${renderBarChartSVG(entries, 'bar')}</div>
+    </div>
+    ${prefs.length ? `<div class="bg-white rounded-xl border border-gray-100 p-5">
+        <div class="text-sm font-semibold text-gray-700 mb-3">💡 偏好统计</div>
+        <div class="space-y-3">${prefs.map(([q,a]) => `<div><div class="text-xs text-gray-400">${q}</div><div class="text-sm font-medium text-gray-800">${a}</div></div>`).join('')}</div>
+    </div>` : ''}`;
+}
+function renderChartOnly(tickets, mode, year, chartType) {
+    __currentChartType = chartType;
+    const box = $('#trendChartBox'); if (!box) return;
+    const monthly = {};
+    tickets.forEach(t => {
+        if (!t.travel_date) return;
+        const y = t.travel_date.slice(0,4); const m = parseInt(t.travel_date.slice(5,7));
+        if (y === String(year)) monthly[m] = (monthly[m]||0) + actualCost(t);
+    });
+    const entries = Array.from({length:12}, (_,i) => ({ label: `${i+1}月`, value: monthly[i+1] || 0 }));
+    box.innerHTML = renderBarChartSVG(entries, chartType);
+    $('#trendBarBtn')?.classList.toggle('bg-white', chartType==='bar');
+    $('#trendBarBtn')?.classList.toggle('shadow-sm', chartType==='bar');
+    $('#trendBarBtn')?.classList.toggle('text-gray-700', chartType==='bar');
+    $('#trendBarBtn')?.classList.toggle('text-gray-500', chartType!=='bar');
+    $('#trendLineBtn')?.classList.toggle('bg-white', chartType==='line');
+    $('#trendLineBtn')?.classList.toggle('shadow-sm', chartType==='line');
+    $('#trendLineBtn')?.classList.toggle('text-gray-700', chartType==='line');
+    $('#trendLineBtn')?.classList.toggle('text-gray-500', chartType!=='line');
+}
+
+// 轻量 SVG 图表（纯原生，无依赖）
+function renderBarChartSVG(entries, chartType='bar') {
+    const W = 720, H = 220, padT = 30, padB = 28, padL = 10, padR = 10;
+    const maxV = Math.max(...entries.map(e => e.value), 100);
+    const plotH = H - padT - padB;
+    const plotW = W - padL - padR;
+    const slotW = plotW / entries.length;
+    const barW = Math.max(16, slotW * 0.55);
+    const avg = entries.reduce((s,e)=>s+e.value,0) / entries.length;
+    const avgY = padT + plotH - (avg / maxV) * plotH;
+
+    const barParts = entries.map((e,i) => {
+        const x = padL + i*slotW + (slotW - barW)/2;
+        const h = e.value > 0 ? Math.max(8, (e.value / maxV) * plotH) : 4;
+        const y = padT + plotH - h;
+        if (chartType === 'bar') {
+            const label = e.value >= 10000 ? (e.value/10000).toFixed(1)+'万' : Math.round(e.value);
+            return `<g>
+                ${e.value > 0 ? `<text x="${x+barW/2}" y="${y-4}" text-anchor="middle" font-size="10" fill="#059669" font-weight="600">${label}</text>` : ''}
+                <rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="#10b981"/>
+            </g>`;
+        } else {
+            // 折线：只画占位
+            const cx = padL + i*slotW + slotW/2;
+            const cy = padT + plotH - (e.value/maxV)*plotH;
+            return `<circle cx="${cx}" cy="${cy}" r="0" fill="#10b981"/>`;
+        }
+    }).join('');
+
+    let linePath = '';
+    let lineCircles = '';
+    if (chartType === 'line') {
+        entries.forEach((e,i) => {
+            const cx = padL + i*slotW + slotW/2;
+            const cy = padT + plotH - (e.value/maxV)*plotH;
+            if (i === 0) linePath += `M ${cx} ${cy}`;
+            else linePath += ` L ${cx} ${cy}`;
+            lineCircles += `<circle cx="${cx}" cy="${cy}" r="3.5" fill="#10b981" stroke="white" stroke-width="2"/>`;
+        });
+    }
+
+    const labels = entries.map((e,i) => {
+        const cx = padL + i*slotW + slotW/2;
+        return `<text x="${cx}" y="${H-8}" text-anchor="middle" font-size="11" fill="#9CA3AF">${e.label}</text>`;
+    }).join('');
+
+    const avgLine = avg > 0 ? `<line x1="${padL}" y1="${avgY}" x2="${W-padR}" y2="${avgY}" stroke="#E5E7EB" stroke-width="1" stroke-dasharray="6,4"/>
+        <text x="${W-padR}" y="${avgY-4}" text-anchor="end" font-size="10" fill="#9CA3AF">均值 ${Math.round(avg)}</text>` : '';
+
+    return `<div class="overflow-x-auto"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="w-full" style="max-width:${W}px">
+        ${avgLine}
+        ${barParts}
+        ${chartType === 'line' ? `<path d="${linePath}" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>${lineCircles}` : ''}
+        ${labels}
+    </svg></div>`;
+}
+
+// 偏好统计（和手机端逻辑一致）
+function buildPreferences(tickets) {
+    const valid = tickets.filter(t => !isRefundedOrRebooked(t) && !t.is_archived);
+    if (!valid.length) return [];
+    const out = [];
+
+    // 座位等级
+    const seatTop = Array.prototype.groupBy.call(valid.filter(t => t.seat_class), t => t.seat_class)
+        .sort((a,b) => b.length - a.length)[0];
+    if (seatTop && seatTop.length >= 2) out.push(['你更喜欢哪种座位等级？', `${seatTop[0].seat_class}（${seatTop.length} 次）`]);
+
+    // 出发时段
+    const dayPart = t => {
+        const h = parseInt(t.departure_time?.split(':')[0] || '');
+        if (isNaN(h)) return null;
+        if (h < 5) return '凌晨'; if (h < 12) return '早上';
+        if (h < 18) return '下午'; return '晚上';
+    };
+    const partTop = Array.prototype.groupBy.call(valid.map(dayPart).filter(Boolean), x => x)
+        .sort((a,b) => b.length - a.length)[0];
+    if (partTop && partTop.length >= 2) out.push(['你习惯什么时候出发？', `${partTop[0]}出发（${partTop.length} 次）`]);
+
+    // 最常目的地
+    const destTop = Array.prototype.groupBy.call(valid.map(t => (t.type === 'HOTEL' || t.type === 'TICKET') ? t.from_name : t.to_name).filter(Boolean), x => x)
+        .sort((a,b) => b.length - a.length)[0];
+    if (destTop && destTop.length >= 2) out.push(['你去过最多的目的地是？', `${destTop[0]}（${destTop.length} 次）`]);
+
+    // 最远旅程
+    const farthest = valid.filter(t => t.distance_km > 0).sort((a,b) => b.distance_km - a.distance_km)[0];
+    if (farthest) out.push(['你出过最远的旅程是？', `${farthest.to_name}（${formatKm(farthest.distance_km)} 公里）`]);
+
+    // 最常车次/航班
+    const numberTop = Array.prototype.groupBy.call(valid.filter(t => (t.type === 'TRAIN' || t.type === 'PLANE') && t.number && /\d/.test(t.number)), t => t.number)
+        .sort((a,b) => b.length - a.length)[0];
+    if (numberTop && numberTop.length >= 2) {
+        const label = numberTop[0].type === 'PLANE' ? '航班' : '车次';
+        out.push([`你最常乘坐的${label}是？`, `${numberTop[0].number}（${numberTop.length} 次）`]);
+    }
+
+    // 出行月份
+    const monthTop = Array.prototype.groupBy.call(valid, t => t.travel_date?.slice(5,7))
+        .sort((a,b) => b.length - a.length)[0];
+    if (monthTop && monthTop.length >= 2) out.push(['你最喜欢哪个月出行？', `${parseInt(monthTop[0])} 月（${monthTop.length} 次）`]);
+
+    // 平均花费
+    out.push(['平均每段旅程花费', `¥${formatMoney(valid.reduce((s,t)=>s+actualCost(t),0)/valid.length)}`]);
+
+    // 积分兑换
+    const points = valid.filter(t => t.is_points_exchange).length;
+    if (points > 0) out.push(['你用过积分兑换吗？', `用过 ${points} 次`]);
+
+    return out;
+}
+// 简洁 groupBy 辅助
+Array.prototype.groupBy = function(keyFn) {
+    return Object.values(this.reduce((acc, item) => {
+        const k = keyFn(item); (acc[k] = acc[k] || []).push(item); return acc;
+    }, {}));
+};
+
+// ========== 退票/改签列表 ==========
+async function renderTripStatsFees() {
+    const view = $('#view');
+    const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    const fees = tickets.filter(isRefundedOrRebooked);
+
+    if (!fees.length) {
+        view.innerHTML = `
+        <div class="mb-5 flex items-center gap-3">
+            <button onclick="location.hash='#/trip/stats'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
+            <h1 class="text-2xl font-bold text-gray-800">💸 退票/改签</h1>
+        </div>
+        <div class="text-center py-20 text-gray-400"><div class="text-4xl mb-3">📭</div><div>暂无退票/改签记录</div></div>`;
+        return;
+    }
+
+    const totalFee = fees.reduce((s,t) => s + actualCost(t), 0);
+    const byYear = {};
+    fees.forEach(t => {
+        const y = (t.travel_date || '').slice(0,4) || '未知';
+        (byYear[y] = byYear[y] || []).push(t);
+    });
+    const yearKeys = Object.keys(byYear).sort().reverse();
+
+    const breakdown = fees.reduce((acc, t) => {
+        const label = t.refund_fee_percent != null ? `退票 ${t.refund_fee_percent}%` : `改签 ${t.rebook_fee_percent}%`;
+        acc[label] = (acc[label] || 0) + 1; return acc;
+    }, {});
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center gap-3">
+        <button onclick="location.hash='#/trip/stats'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
+        <h1 class="text-2xl font-bold text-gray-800">💸 退票/改签</h1>
+    </div>
+
+    <!-- 汇总卡 -->
+    <div class="bg-white rounded-xl border border-gray-100 p-5 mb-4">
+        <div class="flex items-end justify-between mb-3">
+            <div>
+                <div class="text-xs text-gray-400">合计手续费</div>
+                <div class="text-2xl font-bold text-orange-600 mt-1">¥${formatMoney(totalFee)}</div>
+            </div>
+            <div class="text-right">
+                <div class="text-xs text-gray-400">共 ${fees.length} 笔</div>
+            </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            ${Object.entries(breakdown).map(([label, count]) => `<span class="text-xs bg-orange-50 text-orange-600 px-2 py-1 rounded-full">${label}: ${count} 笔</span>`).join('')}
+        </div>
+    </div>
+
+    <!-- 列表 -->
+    ${yearKeys.map(y => {
+        const items = byYear[y];
+        return `<div class="mb-6">
+            <div class="text-xs font-semibold text-gray-400 uppercase mb-2 px-1">${y} 年</div>
+            <div class="space-y-2">
+                ${items.map(t => {
+                    const meta = tripTypeMeta(t.type);
+                    const isRefund = t.refund_fee_percent != null;
+                    const pct = t.refund_fee_percent ?? t.rebook_fee_percent;
+                    const feeColor = isRefund ? 'text-red-500' : 'text-orange-500';
+                    return `<div class="bg-white rounded-xl border border-gray-100 p-4 cursor-pointer hover:shadow-md transition" onclick="location.hash='#/trip/detail/${t.id}'">
+                        <div class="flex items-center gap-3">
+                            <div class="text-lg">${meta.icon}</div>
+                            <div class="flex-1 min-w-0">
+                                <div class="text-sm font-medium text-gray-800 truncate">${t.from_name || '—'}${t.type !== 'HOTEL' && t.type !== 'TICKET' ? ` → ${t.to_name || '—'}` : ''}</div>
+                                <div class="text-xs text-gray-400 mt-0.5">${t.travel_date}${isRefund ? ' 💸 退票' : ' 🔄 改签'} ${pct}%</div>
+                            </div>
+                            <div class="text-right">
+                                <div class="font-semibold ${feeColor}">¥${formatMoney(actualCost(t))}</div>
+                                <div class="text-[10px] text-gray-400">原价 ¥${formatMoney(t.price)}</div>
+                            </div>
+                        </div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>`;
+    }).join('')}`;
+}
+
+// ========== 日历 ==========
+async function renderTripCalendar() {
+    const view = $('#view');
+    const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    view.innerHTML = `
+    <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">📅 行程日历</h1><p class="text-gray-400 text-sm mt-1">共 ${tickets.length} 条行程</p></div>
+    <div class="bg-white rounded-xl border border-gray-100 p-4">${tripMonthGrid(tickets)}</div>
+    <p class="text-xs text-gray-400 mt-3">当前显示最近一个有行程的月份，更多年份待后续支持</p>`;
+}
+
+function tripMonthGrid(tickets) {
+    if (!tickets.length) return '<div class="text-center text-gray-400 py-10">暂无行程</div>';
+    const dates = tickets.map(t => t.travel_date).filter(Boolean).sort();
+    const year = dates[dates.length-1].slice(0,4)|0;
+    const month = dates[dates.length-1].slice(5,7)|0 - 1;
+    return tripMonthGridForYearMonth(tickets, year, month);
+}
+function tripMonthGridForYearMonth(tickets, year, month) {
+    const first = new Date(year, month, 1);
+    const daysInMonth = new Date(year, month+1, 0).getDate();
+    const startDow = first.getDay();
+    const byDay = {};
+    tickets.forEach(t => { if (t.travel_date) byDay[t.travel_date] = (byDay[t.travel_date]||0)+1; });
+    const wk = ['日','一','二','三','四','五','六'];
+    let h = `<div class="flex items-center justify-between mb-2">
+        <button class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50" onclick="alert('翻月待续')">‹</button>
+        <div class="text-sm font-semibold">${year} 年 ${month+1} 月</div>
+        <button class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50" onclick="alert('翻月待续')">›</button>
+    </div>`;
+    h += `<div class="grid grid-cols-7 text-center text-xs text-gray-400 mb-1">${wk.map(x=>`<div>${x}</div>`).join('')}</div>`;
+    h += '<div class="grid grid-cols-7 gap-1">';
+    for (let i=0;i<startDow;i++) h += '<div></div>';
+    for (let d=1; d<=daysInMonth; d++) {
+        const key = `${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+        const c = byDay[key] || 0;
+        h += `<div class="aspect-square flex flex-col items-center justify-center rounded-lg ${c?'bg-blue-50 text-blue-700 font-semibold cursor-pointer hover:bg-blue-100':'text-gray-300'}"><div>${d}</div>${c?`<div class="text-[10px]">${c}</div>`:''}</div>`;
+    }
+    h += '</div>';
+    return h;
+}
+
+// ========== 快照管理 ==========
+async function renderTripSnapshots() {
+    const view = $('#view');
+    const latest = await api('GET','/api/trip/snapshot/latest').catch(() => ({}));
+    const l = latest?.latest;
+    view.innerHTML = `
+    <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">💾 快照管理</h1></div>
+    <div class="bg-white rounded-xl border border-gray-100 p-6">
+        <div class="text-sm text-gray-500 mb-4">当前服务器最新快照：</div>
+        ${l ? `<div class="p-4 bg-gray-50 rounded-lg"><div class="text-sm font-medium">${l.file_name}</div><div class="text-xs text-gray-400 mt-1">${new Date(l.created_at).toLocaleString()} · ${l.ticket_count} 条票务</div></div>` : '<div class="text-gray-400 text-sm">暂无快照，请在手机端 myTrip 设置 → 服务器同步上传</div>'}
+        <div class="mt-4 text-xs text-gray-400">从手机端 myTrip 上传的快照会自动导入到服务器数据库，网页端即可浏览完整票根记录。</div>
+    </div>`;
+}
 
 // ========== 仪表盘首页 ==========
 // 前端缓存：切页面秒开 + 后台静默刷新
@@ -134,16 +778,18 @@ async function renderDashboard() {
 }
 
 async function refreshDashboardInBg() {
-    const [health, weather, tennisAll, dietAll] = await Promise.all([
+    const [health, weather, tennisAll, dietAll, courts, tripAll] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         api('GET','/api/tennis/records').catch(() => []),
         api('GET','/api/diet/records').catch(() => []),
+        api('GET','/api/tennis/courts').catch(() => []),
+        api('GET','/api/trip/tickets').catch(() => []),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, trip: tripAll };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, trip: tripAll }) {
 
     const today = new Date();
     const y = today.getFullYear(), m = today.getMonth();
@@ -152,13 +798,16 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const weatherHtml = renderWeatherCard(weather);
 
     // === 卡片 2: 网球月历 ===
-    const tennisCards = renderTennisMonthCard(tennisAll, y, m);
+    const tennisCards = renderTennisMonthCard(tennisAll, y, m, courts);
 
     // === 卡片 3: 最近饮食 ===
     const dietHtml = renderRecentDietCard(dietAll);
 
     // === 卡片 4: 服务器状态 ===
     const statusHtml = renderServerStatusCard(health, tennisAll, dietAll);
+
+    // === 卡片 5: 旅行出行 ===
+    const tripHtml = renderTripCard(tripAll);
 
     view.innerHTML = `
     <!-- 顶部欢迎 -->
@@ -173,8 +822,9 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
             ${weatherHtml}
             ${tennisCards}
         </div>
-        <!-- 右列 2 个 -->
+        <!-- 右列 3 个 -->
         <div class="space-y-5">
+            ${tripHtml}
             ${dietHtml}
             ${statusHtml}
         </div>
@@ -225,10 +875,10 @@ function renderWeatherCard(w) {
         max: w.daily.temperature_2m_max[i], min: w.daily.temperature_2m_min[i],
         code: w.daily.weather_code[i]
     }));
+    const weekDays = ['周日','周一','周二','周三','周四','周五','周六'];
     const todayKey = new Date().toISOString().slice(0,10);
     const forecastHtml = daily.map((d, i) => {
-        const label = d.dateStr === todayKey ? '今天' :
-            (i === 0 ? '昨天' : ['周一','周二','周三','周四','周五','周六','周日'][d.date.getDay()]);
+        const label = d.dateStr === todayKey ? '今天' : weekDays[d.date.getDay()];
         const w2 = wmo(d.code);
         const isToday = d.dateStr === todayKey;
         return `<div class="text-center px-1 py-2 rounded-lg ${isToday?'bg-blue-50 ring-1 ring-blue-200':'bg-gray-50'}">
@@ -259,8 +909,10 @@ function renderWeatherCard(w) {
 }
 
 // 网球月历卡片
-function renderTennisMonthCard(records, year, month) {
+function renderTennisMonthCard(records, year, month, courts) {
     const valid = (records || []).filter(r => r.is_cancelled === 0 && r.timestamp);
+    // court_id → {name, location}
+    const courtById = Object.fromEntries((courts||[]).map(c => [c.id, {name: c.name, location: c.location || ''}]));
     // 只取当月的
     const byDay = {};
     valid.forEach(r => {
@@ -278,7 +930,7 @@ function renderTennisMonthCard(records, year, month) {
     const dayNames = ['日','一','二','三','四','五','六'];
     let cells = '';
     // 前置空格
-    for (let i = 0; i < firstWeekday; i++) cells += `<div class="aspect-square"></div>`;
+    for (let i = 0; i < firstWeekday; i++) cells += `<div></div>`;
     // 日期格子
     const today = new Date();
     for (let d = 1; d <= daysInMonth; d++) {
@@ -289,8 +941,8 @@ function renderTennisMonthCard(records, year, month) {
             return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block mx-0.5"></span>`;
         }).join('');
         cells += `
-        <div data-day="${d}" class="aspect-square rounded-lg ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
-            <span class="text-sm ${isToday?'text-blue-600 font-bold':'text-gray-700'}">${d}</span>
+        <div data-day="${d}" class="h-9 rounded-md ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
+            <span class="text-xs ${isToday?'text-blue-600 font-bold':'text-gray-600'}">${d}</span>
             ${list.length ? `<div class="mt-0.5 flex">${eventsHtml}${list.length>2?'<span class="text-[8px] text-gray-400">+</span>':''}</div>` : ''}
         </div>`;
     }
@@ -299,12 +951,21 @@ function renderTennisMonthCard(records, year, month) {
         .sort((a,b) => a.timestamp - b.timestamp).slice(0,3);
     const upcomingHtml = upcoming.length ? upcoming.map(r => {
         const d = new Date(r.timestamp);
+        const hhmm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+        const custom = r.court_name_custom || '';
+        const court = courtById[r.court_id] || {};
+        const courtName = custom || court.name || '';
+        const loc = court.location || '';
+        const venue = [courtName, loc].filter(Boolean).join(' · ') || '未知地点';
         const atCls = r.appoint_type === '陪练' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
-        return `<div class="flex items-center gap-2 text-sm py-1.5 border-b border-gray-50 last:border-0">
-            <span class="w-14 text-gray-400 text-xs">${d.getMonth()+1}/${d.getDate()}</span>
-            <span class="text-lg">${new Date(r.timestamp).getHours()<12?'🏋️':'🎾'}</span>
-            <span class="${atCls} text-xs px-1.5 py-0.5 rounded">${r.appoint_type}</span>
-            <span class="truncate">${r.partner || '自由活动'}</span>
+        return `<div class="py-1.5 border-b border-gray-50 last:border-0">
+            <div class="flex items-center gap-2 text-sm">
+                <span class="text-xs text-gray-400">${d.getMonth()+1}/${d.getDate()}</span>
+                <span class="text-xs font-semibold text-gray-700">${hhmm}</span>
+                <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded">${r.appoint_type}</span>
+                <span class="truncate text-gray-700">${r.partner || '自由活动'}</span>
+            </div>
+            <div class="text-xs text-gray-400 mt-0.5 pl-1">📍 ${venue}</div>
         </div>`;
     }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
 
@@ -321,6 +982,77 @@ function renderTennisMonthCard(records, year, month) {
         <div class="mt-4 pt-3 border-t border-gray-100">
             <div class="text-xs text-gray-400 mb-2">📍 即将开始</div>
             ${upcomingHtml}
+        </div>
+    </div>`;
+}
+
+// 旅行出行卡片（PLANE / TRAIN / CAR 各取最近一次）
+function renderTripCard(tickets) {
+    const all = tickets || [];
+    const types = [
+        { key: 'PLANE', icon: '✈️', label: '飞机', bg: 'from-sky-500 to-cyan-500', dot: 'bg-sky-400' },
+        { key: 'TRAIN', icon: '🚄', label: '火车', bg: 'from-blue-500 to-indigo-500', dot: 'bg-blue-400' },
+        { key: 'CAR',   icon: '🚗', label: '汽车', bg: 'from-amber-500 to-orange-500', dot: 'bg-amber-400' },
+    ];
+
+    // 每种取最近一条
+    const latestByType = {};
+    all.forEach(t => {
+        if (!types.find(x => x.key === t.type)) return;
+        if (t.is_archived) return;
+        const cur = latestByType[t.type];
+        if (!cur || (t.travel_date || '') > (cur.travel_date || '')) {
+            latestByType[t.type] = t;
+        }
+    });
+
+    const hasAny = Object.keys(latestByType).length > 0;
+    const total = all.filter(t => !t.is_archived).length;
+
+    if (!hasAny) {
+        return `
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-sm font-semibold text-gray-700 flex items-center gap-1.5">✈️ 最近出行</h3>
+                <a href="#/trip" class="text-[11px] text-blue-500 hover:underline">我的旅行 →</a>
+            </div>
+            <div class="text-xs text-gray-400 text-center py-6">
+                暂无出行记录
+                ${total > 0 ? `<div class="mt-1">（共 ${total} 条票根，都是酒店/门票类）</div>` : ''}
+            </div>
+        </div>`;
+    }
+
+    return `
+    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+        <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-gray-700 flex items-center gap-1.5">✈️ 最近出行</h3>
+            <a href="#/trip" class="text-[11px] text-blue-500 hover:underline">全部票根 →</a>
+        </div>
+        <div class="space-y-2.5">
+            ${types.map(t => {
+                const tic = latestByType[t.key];
+                if (!tic) return '';
+                const td = tic.travel_date || '';
+                const from = tic.from_name || '—';
+                const to = tic.to_name || '—';
+                const dep = tic.departure_time || '';
+                const arr = tic.arrival_time || '';
+                return `
+                <div class="relative pl-7 pb-2 last:pb-0 border-l-2 border-gray-100 last:border-transparent">
+                    <div class="absolute -left-[5px] top-0 w-2.5 h-2.5 rounded-full ${t.dot} ring-2 ring-white"></div>
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <span class="text-lg">${t.icon}</span>
+                            <div>
+                                <div class="text-sm font-semibold text-gray-800">${from} <span class="text-gray-400 font-normal mx-1">→</span> ${to}</div>
+                                <div class="text-[11px] text-gray-400 mt-0.5">${td}${dep && arr ? ` · ${dep} → ${arr}` : ''}</div>
+                            </div>
+                        </div>
+                        ${tic.price > 0 ? `<div class="text-[11px] text-gray-500">¥${Number(tic.price).toFixed(0)}</div>` : ''}
+                    </div>
+                </div>`;
+            }).join('')}
         </div>
     </div>`;
 }
@@ -1433,7 +2165,7 @@ async function renderMatchWatchingDetail(id) {
     </div>`;
 }
 
-// ========== 我的照片 ==========
+// ========== 网球照片 ==========
 async function renderTennisPhotos() {
     const view = $('#view');
     const photos = await api('GET','/api/tennis/photos').catch(() => []) || [];
@@ -1443,7 +2175,7 @@ async function renderTennisPhotos() {
 
     if (photos.length === 0) {
         view.innerHTML = `
-        <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">🖼️ 我的照片</h1></div>
+        <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">🖼️ 网球照片</h1></div>
         <div class="text-center py-20 text-gray-400">
             <div class="text-5xl mb-3">📷</div>
             <div>还没有照片</div>
@@ -1455,7 +2187,7 @@ async function renderTennisPhotos() {
     view.innerHTML = `
     <div class="mb-5 flex items-center justify-between">
         <div>
-            <h1 class="text-2xl font-bold text-gray-800">🖼️ 我的照片</h1>
+            <h1 class="text-2xl font-bold text-gray-800">🖼️ 网球照片</h1>
             <p class="text-gray-400 text-sm mt-1">共 ${photos.length} 张 · 来自约球/场地/观赛记录</p>
         </div>
     </div>
@@ -1482,6 +2214,84 @@ async function renderTennisPhotos() {
     // 点击图片灯箱
     const lb = $('#lightbox');
     const lbImg = $('#lightboxImg');
+    $$('[data-pidx]').forEach(el => {
+        el.onclick = () => {
+            const p = photos[+el.dataset.pidx];
+            lbImg.src = mediaUrl(p.path);
+            lb.classList.remove('hidden');
+            lb.classList.add('flex');
+        };
+    });
+}
+
+// ========== 饮食照片墙 ==========
+async function renderDietPhotos() {
+    const view = $('#view');
+    const photos = await api('GET','/api/diet/photos').catch(() => []) || [];
+
+    const mealIcon = m => ({'早餐':'🌅','午餐':'☀️','晚餐':'🌙','加餐':'🍎','夜宵':'🌃'}[m] || '🍽️');
+    const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('zh-CN') : '';
+
+    // 按年月分组
+    const byMonth = {};
+    photos.forEach(p => {
+        const d = new Date(p.timestamp);
+        const key = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
+        (byMonth[key] ||= []).push(p);
+    });
+    const months = Object.keys(byMonth).sort((a,b)=>b.localeCompare(a));
+
+    if (photos.length === 0) {
+        view.innerHTML = `
+        <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">🖼️ 美食照片</h1></div>
+        <div class="text-center py-20 text-gray-400">
+            <div class="text-5xl mb-3">📷</div>
+            <div>还没有照片</div>
+            <div class="text-xs mt-2">在新增饮食记录时添加图片后，这里会自动展示</div>
+        </div>`;
+        return;
+    }
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🖼️ 美食照片</h1>
+            <p class="text-gray-400 text-sm mt-1">共 ${photos.length} 张 · 来自 ${new Set(photos.map(p=>p.source_id)).size} 条饮食记录</p>
+        </div>
+    </div>
+    ${months.map(m => `
+        <div class="mb-4">
+            <div class="text-xs font-semibold text-gray-500 mb-2 flex items-center gap-2">
+                <span class="w-1 h-4 bg-gradient-to-b from-orange-400 to-amber-500 rounded"></span>
+                ${m.replace('-',' 年 ')} 月
+                <span class="text-gray-400 font-normal">· ${byMonth[m].length} 张</span>
+            </div>
+            <div class="columns-2 sm:columns-3 lg:columns-4 gap-3 space-y-3">
+                ${byMonth[m].map((p, i) => {
+                    const url = mediaUrl(p.path);
+                    const globalIdx = photos.indexOf(p);
+                    return `
+                    <div class="break-inside-avoid bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${globalIdx}">
+                        <img src="${url}" class="w-full block" loading="lazy" onerror="this.parentElement.style.display='none'">
+                        <div class="p-2 bg-gray-50 text-xs">
+                            ${p.meal_type ? `<span class="mr-1">${mealIcon(p.meal_type)}</span>` : ''}
+                            ${p.caption ? `<span class="text-gray-700">${p.caption}</span>` : ''}
+                            ${p.timestamp ? `<div class="text-gray-400 mt-1">${fmtDate(p.timestamp)}</div>` : ''}
+                        </div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>
+    `).join('')}
+    <!-- 灯箱 -->
+    <div id="dietLightbox" class="fixed inset-0 bg-black/90 z-50 hidden items-center justify-center p-4" onclick="this.classList.add('hidden'); this.classList.remove('flex')">
+        <img id="dietLightboxImg" class="max-w-full max-h-full object-contain">
+        <button class="absolute top-4 right-4 text-white text-2xl bg-black/50 w-10 h-10 rounded-full" onclick="this.closest('#dietLightbox').classList.add('hidden'); this.closest('#dietLightbox').classList.remove('flex')">✕</button>
+    </div>`;
+
+    // 点击图片灯箱
+    const lb = $('#dietLightbox');
+    const lbImg = $('#dietLightboxImg');
     $$('[data-pidx]').forEach(el => {
         el.onclick = () => {
             const p = photos[+el.dataset.pidx];
@@ -2065,8 +2875,857 @@ function openImagePreview(urls, startIdx=0) {
     render();
 }
 
+// ========== 我的足迹：StationGeo 城市坐标库 ==========
+const STATION_GEO = (() => {
+    const cityCoords = {
+        // 直辖市
+        "北京":[39.90,116.41],"上海":[31.23,121.47],"虹桥":[31.23,121.47],"浦东":[31.23,121.47],
+        "天津":[39.08,117.20],"重庆":[29.56,106.55],
+        // 华北
+        "石家庄":[38.04,114.51],"唐山":[39.63,118.18],"秦皇岛":[39.94,119.60],"邯郸":[36.63,114.54],
+        "保定":[38.87,115.49],"张家口":[40.77,114.89],"承德":[40.95,117.70],"沧州":[38.31,116.84],
+        "廊坊":[39.54,116.68],"衡水":[37.73,115.67],"太原":[37.87,112.55],"大同":[40.08,113.30],
+        "临汾":[36.09,111.52],"运城":[35.02,111.01],"阳泉":[37.85,113.58],"长治":[36.19,113.12],
+        "晋城":[35.49,112.85],"呼和浩特":[40.84,111.75],"包头":[40.66,109.84],"鄂尔多斯":[39.60,109.78],
+        "赤峰":[42.26,118.89],"通辽":[43.61,122.26],"乌兰察布":[41.03,113.13],
+        // 东北
+        "沈阳":[41.80,123.43],"大连":[38.91,121.61],"鞍山":[41.11,122.99],"抚顺":[41.87,123.96],
+        "本溪":[41.30,123.77],"丹东":[40.00,124.39],"锦州":[41.10,121.13],"营口":[40.67,122.23],
+        "盘锦":[41.12,122.07],"葫芦岛":[40.71,120.84],"朝阳":[41.57,120.45],"长春":[43.82,125.32],
+        "吉林":[43.84,126.53],"四平":[43.17,124.35],"辽源":[42.90,125.15],"通化":[41.73,125.94],
+        "白山":[41.94,126.43],"白城":[45.62,122.84],"松原":[45.14,124.82],"延吉":[42.89,129.51],
+        "哈尔滨":[45.80,126.54],"齐齐哈尔":[47.35,123.97],"牡丹江":[44.55,129.63],"佳木斯":[46.80,130.32],
+        "大庆":[46.59,125.10],"绥化":[46.65,126.97],"鸡西":[45.30,130.97],"鹤岗":[47.33,130.30],
+        "双鸭山":[46.65,131.16],"伊春":[47.73,128.90],"七台河":[45.77,131.00],
+        // 华东
+        "南京":[32.06,118.80],"南京南":[32.06,118.80],"南京北":[32.06,118.80],"南京东":[32.06,118.80],
+        "无锡":[31.49,120.31],"徐州":[34.27,117.18],"常州":[31.81,119.97],"苏州":[31.30,120.59],
+        "南通":[31.98,120.89],"连云港":[34.60,119.22],"淮安":[33.51,119.14],"盐城":[33.35,120.16],
+        "扬州":[32.39,119.42],"镇江":[32.20,119.45],"泰州":[32.49,119.92],"宿迁":[33.96,118.28],
+        "杭州":[30.27,120.16],"宁波":[29.87,121.54],"温州":[27.99,120.70],"嘉兴":[30.80,120.76],
+        "湖州":[30.87,120.10],"绍兴":[30.03,120.58],"金华":[29.08,119.65],"衢州":[28.94,118.86],
+        "舟山":[29.99,122.11],"台州":[28.66,121.66],"丽水":[28.45,119.92],
+        "合肥":[31.82,117.23],"芜湖":[31.35,118.43],"蚌埠":[32.92,117.39],"淮南":[32.63,116.99],
+        "马鞍山":[31.67,118.51],"淮北":[33.97,116.79],"铜陵":[30.93,117.81],"安庆":[30.54,117.06],
+        "黄山":[29.72,118.34],"滁州":[32.30,118.32],"阜阳":[32.88,115.82],"宿州":[33.64,116.98],
+        "六安":[31.73,116.51],"亳州":[33.85,115.78],"池州":[30.66,117.49],"宣城":[30.95,118.76],
+        "福州":[26.07,119.30],"厦门":[24.48,118.09],"莆田":[25.43,119.01],"三明":[26.27,117.64],
+        "泉州":[24.87,118.68],"漳州":[24.51,117.65],"南平":[26.64,118.18],"龙岩":[25.10,117.01],
+        "宁德":[26.66,119.65],"南昌":[28.68,115.86],"景德镇":[29.27,117.18],"萍乡":[27.62,113.85],
+        "九江":[29.71,116.00],"新余":[27.82,114.92],"鹰潭":[28.24,117.07],"赣州":[25.83,114.94],
+        "吉安":[27.11,114.99],"宜春":[27.80,114.42],"抚州":[27.98,116.36],"上饶":[28.46,117.94],
+        "济南":[36.65,117.12],"青岛":[36.07,120.38],"淄博":[36.81,118.05],"枣庄":[34.81,117.32],
+        "东营":[37.43,118.58],"烟台":[37.46,121.45],"潍坊":[36.71,119.16],"济宁":[35.41,116.58],
+        "泰安":[36.20,117.09],"威海":[37.51,122.12],"日照":[35.38,119.53],"临沂":[35.10,118.36],
+        "德州":[37.43,116.36],"聊城":[36.45,115.99],"滨州":[37.38,117.97],"菏泽":[35.24,115.48],
+        // 华中
+        "郑州":[34.75,113.63],"开封":[34.59,114.46],"洛阳":[34.62,112.45],"平顶山":[33.77,113.19],
+        "安阳":[36.10,114.39],"鹤壁":[35.75,114.30],"新乡":[35.31,113.93],"焦作":[35.23,113.24],
+        "濮阳":[35.76,115.03],"许昌":[34.04,113.85],"漯河":[33.58,114.02],"三门峡":[34.77,111.53],
+        "南阳":[33.00,112.53],"商丘":[34.41,115.66],"信阳":[32.15,114.07],"周口":[33.63,114.65],
+        "驻马店":[32.98,114.03],"武汉":[30.59,114.31],"汉口":[30.59,114.31],"武昌":[30.59,114.31],
+        "黄石":[30.20,115.04],"十堰":[32.63,110.80],"宜昌":[30.69,111.29],"襄阳":[32.01,112.12],
+        "鄂州":[30.39,114.80],"荆门":[31.04,112.20],"孝感":[30.92,113.92],"云梦":[31.02,113.76],
+        "荆州":[30.33,112.24],"黄冈":[30.45,114.87],"咸宁":[29.84,114.32],"随州":[31.72,113.38],
+        "长沙":[28.23,112.94],"株洲":[27.83,113.13],"湘潭":[27.83,112.94],"衡阳":[26.89,112.57],
+        "邵阳":[27.24,111.47],"岳阳":[29.36,113.13],"常德":[29.03,111.70],"张家界":[29.12,110.48],
+        "益阳":[28.57,112.36],"郴州":[25.77,113.01],"永州":[26.43,111.61],"怀化":[27.55,110.00],
+        "娄底":[27.70,112.00],"湘西":[28.31,109.74],
+        // 华南
+        "广州":[23.13,113.26],"韶关":[24.81,113.60],"深圳":[22.54,114.06],"珠海":[22.27,113.58],
+        "汕头":[23.35,116.68],"佛山":[23.02,113.12],"江门":[22.58,113.08],"湛江":[21.27,110.36],
+        "茂名":[21.66,110.93],"肇庆":[23.05,112.47],"惠州":[23.11,114.42],"梅州":[24.33,116.12],
+        "汕尾":[22.78,115.37],"河源":[23.74,114.70],"阳江":[21.86,111.98],"清远":[23.68,113.06],
+        "东莞":[23.02,113.75],"长安":[23.02,113.75],"长安西":[23.02,113.75],"虎门":[23.02,113.75],
+        "虎门北":[23.02,113.75],"常平":[23.02,113.75],"东莞东":[23.02,113.75],"东莞西":[23.02,113.75],
+        "松山湖":[23.02,113.75],"中山":[22.52,113.39],"潮州":[23.66,116.62],"揭阳":[23.55,116.37],
+        "云浮":[22.93,112.04],"南宁":[22.82,108.37],"柳州":[24.33,109.43],"桂林":[25.27,110.29],
+        "梧州":[23.48,111.28],"北海":[21.47,109.14],"防城港":[21.61,108.35],"钦州":[21.98,108.62],
+        "贵港":[23.10,109.60],"玉林":[22.65,110.15],"百色":[23.90,106.62],"贺州":[24.40,111.55],
+        "河池":[24.69,108.09],"来宾":[23.75,109.23],"崇左":[22.40,107.35],
+        "海口":[20.04,110.20],"三亚":[18.25,109.51],"三沙":[16.83,112.33],"儋州":[19.52,109.58],
+        "琼海":[19.26,110.47],"文昌":[19.54,110.75],"万宁":[18.80,110.39],"五指山":[18.78,109.52],
+        // 西南
+        "成都":[30.57,104.07],"绵阳":[31.47,104.68],"德阳":[31.13,104.40],"广元":[32.44,105.84],
+        "南充":[30.84,106.11],"广安":[30.47,106.63],"达州":[31.21,107.47],"巴中":[31.87,106.77],
+        "遂宁":[30.53,105.57],"内江":[29.58,105.06],"乐山":[29.54,103.77],"资阳":[30.13,104.63],
+        "宜宾":[28.75,104.63],"自贡":[29.34,104.78],"泸州":[28.87,105.44],"攀枝花":[26.58,101.72],
+        "雅安":[30.01,103.00],"眉山":[30.05,103.85],"西昌":[27.91,102.26],
+        "贵阳":[26.65,106.63],"遵义":[27.69,106.90],"六盘水":[26.59,104.83],"安顺":[26.25,105.95],
+        "毕节":[27.28,105.28],"铜仁":[27.72,109.18],"凯里":[26.59,107.81],"都匀":[26.26,107.51],"兴义":[24.95,104.90],
+        "昆明":[24.88,102.83],"曲靖":[25.49,103.80],"玉溪":[24.35,102.55],"大理":[25.61,100.27],
+        "丽江":[26.87,100.23],"昭通":[27.34,103.72],"保山":[25.11,99.17],"普洱":[22.79,100.97],
+        "临沧":[23.88,100.09],"楚雄":[25.04,101.55],"红河":[23.37,102.40],"文山":[23.37,104.24],
+        "西双版纳":[22.01,100.79],"德宏":[24.44,98.58],
+        "拉萨":[29.65,91.13],"日喀则":[29.27,88.88],"林芝":[29.65,94.36],"昌都":[31.14,97.17],"那曲":[31.48,92.07],
+        // 西北
+        "西安":[34.34,108.94],"宝鸡":[34.38,107.24],"咸阳":[34.33,108.71],"渭南":[34.50,109.51],
+        "汉中":[33.07,107.03],"安康":[32.69,109.03],"商洛":[33.87,109.95],"延安":[36.59,109.49],
+        "榆林":[38.29,109.73],"铜川":[34.90,108.95],
+        "兰州":[36.06,103.83],"天水":[34.58,105.72],"白银":[36.54,104.14],"武威":[37.93,102.63],
+        "张掖":[38.93,100.45],"酒泉":[39.73,98.51],"平凉":[35.22,106.67],"庆阳":[35.71,107.64],
+        "定西":[35.58,104.63],"陇南":[33.39,104.92],"嘉峪关":[39.77,98.28],"金昌":[38.52,102.19],
+        "西宁":[36.62,101.78],"海东":[36.50,102.10],"格尔木":[36.40,94.91],"德令哈":[37.37,97.37],
+        "银川":[38.49,106.23],"石嘴山":[38.98,106.38],"吴忠":[37.99,106.20],"中卫":[37.50,105.20],"固原":[36.02,106.29],
+        "乌鲁木齐":[43.83,87.62],"克拉玛依":[45.59,84.87],"吐鲁番":[42.96,89.19],"哈密":[42.83,93.51],
+        "伊宁":[43.91,81.32],"库尔勒":[41.73,86.12],"阿克苏":[41.17,80.26],"喀什":[39.47,75.99],
+        "和田":[37.11,79.91],"阿勒泰":[47.85,88.14],"塔城":[46.75,82.99],"石河子":[44.30,86.03],
+        // 港澳
+        "香港":[22.32,114.17],"澳门":[22.20,113.55]
+    };
+    const aliasToCity = {
+        "虹桥":"上海","浦东":"上海","汉口":"武汉","武昌":"武汉",
+        "南京南":"南京","南京北":"南京","南京东":"南京",
+        "长安":"东莞","长安西":"东莞","虎门":"东莞","虎门北":"东莞","常平":"东莞","东莞东":"东莞","东莞西":"东莞","松山湖":"东莞"
+    };
+    function resolve(name) {
+        const s = (name||'').trim();
+        if (!s) return null;
+        if (cityCoords[s]) { const [lat,lng] = cityCoords[s]; return [lng, lat]; } // ECharts = [lng,lat]
+        const hit = Object.keys(cityCoords).filter(k => s.startsWith(k)).sort((a,b)=>b.length-a.length)[0];
+        if (!hit) return null;
+        const [lat,lng] = cityCoords[hit];
+        return [lng, lat];
+    }
+    function resolveCity(name) {
+        const s = (name||'').trim();
+        if (!s) return null;
+        if (aliasToCity[s]) return aliasToCity[s];
+        if (cityCoords[s]) return s;
+        const hit = Object.keys(cityCoords).filter(k => s.startsWith(k)).sort((a,b)=>b.length-a.length)[0];
+        if (!hit) return null;
+        return aliasToCity[hit] || hit;
+    }
+    return { resolve, resolveCity };
+})();
+
+// ========== 我的足迹渲染 ==========
+let __footprintChart = null;
+async function renderTripFootprint() {
+    const view = $('#view');
+    const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    console.log('👣 Footprint: tickets=', tickets.length);
+    console.log('👣 Sample type/from:', tickets.slice(0,3).map(t=>({type:t.type, from:t.from_name, to:t.to_name, rf:t.refund_fee_percent})));
+
+    // 只保留 TRAIN / PLANE / CAR 的交通足迹
+    const transport = tickets.filter(t => !isRefundedOrRebooked(t) && (t.type === 'TRAIN' || t.type === 'PLANE' || t.type === 'CAR'));
+    console.log('👣 transport after filter:', transport.length, 'types:', [...new Set(transport.map(t=>t.type))]);
+
+    // 城市 → 省份映射（用于省份高亮）
+    const cityToProvince = {
+        "北京":"北京","天津":"天津","上海":"上海","重庆":"重庆","香港":"香港","澳门":"澳门",
+        // 河北
+        "石家庄":"河北","唐山":"河北","秦皇岛":"河北","邯郸":"河北","保定":"河北","张家口":"河北","承德":"河北","沧州":"河北","廊坊":"河北","衡水":"河北",
+        // 山西
+        "太原":"山西","大同":"山西","临汾":"山西","运城":"山西","阳泉":"山西","长治":"山西","晋城":"山西",
+        // 内蒙古
+        "呼和浩特":"内蒙古","包头":"内蒙古","鄂尔多斯":"内蒙古","赤峰":"内蒙古","通辽":"内蒙古","乌兰察布":"内蒙古",
+        // 辽宁
+        "沈阳":"辽宁","大连":"辽宁","鞍山":"辽宁","抚顺":"辽宁","本溪":"辽宁","丹东":"辽宁","锦州":"辽宁","营口":"辽宁","盘锦":"辽宁","葫芦岛":"辽宁","朝阳":"辽宁",
+        // 吉林
+        "长春":"吉林","吉林":"吉林","四平":"吉林","辽源":"吉林","通化":"吉林","白山":"吉林","白城":"吉林","松原":"吉林","延吉":"吉林",
+        // 黑龙江
+        "哈尔滨":"黑龙江","齐齐哈尔":"黑龙江","牡丹江":"黑龙江","佳木斯":"黑龙江","大庆":"黑龙江","绥化":"黑龙江","鸡西":"黑龙江","鹤岗":"黑龙江","双鸭山":"黑龙江","伊春":"黑龙江","七台河":"黑龙江",
+        // 江苏
+        "南京":"江苏","无锡":"江苏","徐州":"江苏","常州":"江苏","苏州":"江苏","南通":"江苏","连云港":"江苏","淮安":"江苏","盐城":"江苏","扬州":"江苏","镇江":"江苏","泰州":"江苏","宿迁":"江苏",
+        // 浙江
+        "杭州":"浙江","宁波":"浙江","温州":"浙江","嘉兴":"浙江","湖州":"浙江","绍兴":"浙江","金华":"浙江","衢州":"浙江","舟山":"浙江","台州":"浙江","丽水":"浙江",
+        // 安徽
+        "合肥":"安徽","芜湖":"安徽","蚌埠":"安徽","淮南":"安徽","马鞍山":"安徽","淮北":"安徽","铜陵":"安徽","安庆":"安徽","黄山":"安徽","滁州":"安徽","阜阳":"安徽","宿州":"安徽","六安":"安徽","亳州":"安徽","池州":"安徽","宣城":"安徽",
+        // 福建
+        "福州":"福建","厦门":"福建","莆田":"福建","三明":"福建","泉州":"福建","漳州":"福建","南平":"福建","龙岩":"福建","宁德":"福建",
+        // 江西
+        "南昌":"江西","景德镇":"江西","萍乡":"江西","九江":"江西","新余":"江西","鹰潭":"江西","赣州":"江西","吉安":"江西","宜春":"江西","抚州":"江西","上饶":"江西",
+        // 山东
+        "济南":"山东","青岛":"山东","淄博":"山东","枣庄":"山东","东营":"山东","烟台":"山东","潍坊":"山东","济宁":"山东","泰安":"山东","威海":"山东","日照":"山东","临沂":"山东","德州":"山东","聊城":"山东","滨州":"山东","菏泽":"山东",
+        // 河南
+        "郑州":"河南","开封":"河南","洛阳":"河南","平顶山":"河南","安阳":"河南","鹤壁":"河南","新乡":"河南","焦作":"河南","濮阳":"河南","许昌":"河南","漯河":"河南","三门峡":"河南","南阳":"河南","商丘":"河南","信阳":"河南","周口":"河南","驻马店":"河南",
+        // 湖北
+        "武汉":"湖北","黄石":"湖北","十堰":"湖北","宜昌":"湖北","襄阳":"湖北","鄂州":"湖北","荆门":"湖北","孝感":"湖北","云梦":"湖北","荆州":"湖北","黄冈":"湖北","咸宁":"湖北","随州":"湖北",
+        // 湖南
+        "长沙":"湖南","株洲":"湖南","湘潭":"湖南","衡阳":"湖南","邵阳":"湖南","岳阳":"湖南","常德":"湖南","张家界":"湖南","益阳":"湖南","郴州":"湖南","永州":"湖南","怀化":"湖南","娄底":"湖南","湘西":"湖南",
+        // 广东
+        "广州":"广东","韶关":"广东","深圳":"广东","珠海":"广东","汕头":"广东","佛山":"广东","江门":"广东","湛江":"广东","茂名":"广东","肇庆":"广东","惠州":"广东","梅州":"广东","汕尾":"广东","河源":"广东","阳江":"广东","清远":"广东","东莞":"广东","中山":"广东","潮州":"广东","揭阳":"广东","云浮":"广东",
+        // 广西
+        "南宁":"广西","柳州":"广西","桂林":"广西","梧州":"广西","北海":"广西","防城港":"广西","钦州":"广西","贵港":"广西","玉林":"广西","百色":"广西","贺州":"广西","河池":"广西","来宾":"广西","崇左":"广西",
+        // 海南
+        "海口":"海南","三亚":"海南","三沙":"海南","儋州":"海南","琼海":"海南","文昌":"海南","万宁":"海南","五指山":"海南",
+        // 四川
+        "成都":"四川","绵阳":"四川","德阳":"四川","广元":"四川","南充":"四川","广安":"四川","达州":"四川","巴中":"四川","遂宁":"四川","内江":"四川","乐山":"四川","资阳":"四川","宜宾":"四川","自贡":"四川","泸州":"四川","攀枝花":"四川","雅安":"四川","眉山":"四川","西昌":"四川",
+        // 贵州
+        "贵阳":"贵州","遵义":"贵州","六盘水":"贵州","安顺":"贵州","毕节":"贵州","铜仁":"贵州","凯里":"贵州","都匀":"贵州","兴义":"贵州",
+        // 云南
+        "昆明":"云南","曲靖":"云南","玉溪":"云南","大理":"云南","丽江":"云南","昭通":"云南","保山":"云南","普洱":"云南","临沧":"云南","楚雄":"云南","红河":"云南","文山":"云南","西双版纳":"云南","德宏":"云南",
+        // 西藏
+        "拉萨":"西藏","日喀则":"西藏","林芝":"西藏","昌都":"西藏","那曲":"西藏",
+        // 陕西
+        "西安":"陕西","宝鸡":"陕西","咸阳":"陕西","渭南":"陕西","汉中":"陕西","安康":"陕西","商洛":"陕西","延安":"陕西","榆林":"陕西","铜川":"陕西",
+        // 甘肃
+        "兰州":"甘肃","天水":"甘肃","白银":"甘肃","武威":"甘肃","张掖":"甘肃","酒泉":"甘肃","平凉":"甘肃","庆阳":"甘肃","定西":"甘肃","陇南":"甘肃","嘉峪关":"甘肃","金昌":"甘肃",
+        // 青海
+        "西宁":"青海","海东":"青海","格尔木":"青海","德令哈":"青海",
+        // 宁夏
+        "银川":"宁夏","石嘴山":"宁夏","吴忠":"宁夏","中卫":"宁夏","固原":"宁夏",
+        // 新疆
+        "乌鲁木齐":"新疆","克拉玛依":"新疆","吐鲁番":"新疆","哈密":"新疆","伊宁":"新疆","库尔勒":"新疆","阿克苏":"新疆","喀什":"新疆","和田":"新疆","阿勒泰":"新疆","塔城":"新疆","石河子":"新疆"
+    };
+    // ECharts 中国地图省份名（GeoJSON 用的是"新疆"、"内蒙古"等）
+    const provinceNameMap = {
+        "北京":"北京市","天津":"天津市","上海":"上海市","重庆":"重庆市",
+        "河北":"河北省","山西":"山西省","内蒙古":"内蒙古自治区",
+        "辽宁":"辽宁省","吉林":"吉林省","黑龙江":"黑龙江省",
+        "江苏":"江苏省","浙江":"浙江省","安徽":"安徽省","福建":"福建省","江西":"江西省","山东":"山东省",
+        "河南":"河南省","湖北":"湖北省","湖南":"湖南省",
+        "广东":"广东省","广西":"广西壮族自治区","海南":"海南省",
+        "四川":"四川省","贵州":"贵州省","云南":"云南省","西藏":"西藏自治区",
+        "陕西":"陕西省","甘肃":"甘肃省","青海":"青海省","宁夏":"宁夏回族自治区","新疆":"新疆维吾尔自治区",
+        "香港":"香港特别行政区","澳门":"澳门特别行政区"
+    };
+
+    // 处理筛选：飞机 / 火车 / 汽车
+    let showPlane = true, showTrain = true, showCar = true;
+    let __filterState = { showPlane, showTrain, showCar };
+
+    function filterTickets(list, f) {
+        return list.filter(t => {
+            if (t.type === 'PLANE') return f.showPlane;
+            if (t.type === 'TRAIN') return f.showTrain;
+            if (t.type === 'CAR') return f.showCar;
+            return true;
+        });
+    }
+
+    // 基础统计（不依赖筛选）
+    const allCities = new Set();
+    const allProvinces = new Set();
+    tickets.forEach(t => {
+        ['from_name','to_name'].forEach(k => {
+            const city = STATION_GEO.resolveCity(t[k]);
+            if (city) {
+                allCities.add(city);
+                const prov = cityToProvince[city];
+                if (prov) allProvinces.add(prov);
+            }
+        });
+    });
+    console.log('👣 allCities:', allCities.size, [...allCities]);
+    console.log('👣 allProvinces:', allProvinces.size, [...allProvinces]);
+    console.log('👣 resolveCity 测试:', {
+        '上海虹桥': STATION_GEO.resolveCity('上海虹桥'),
+        '云梦东': STATION_GEO.resolveCity('云梦东'),
+        '汉口': STATION_GEO.resolveCity('汉口'),
+        '长安西': STATION_GEO.resolveCity('长安西'),
+        '深圳宝安': STATION_GEO.resolveCity('深圳宝安'),
+        '乌鲁木齐': STATION_GEO.resolveCity('乌鲁木齐'),
+        '武汉': STATION_GEO.resolveCity('武汉'),
+    });
+
+    const totalKm = transport.reduce((s,t) => s + (+t.distance_km || 0), 0);
+    const years = [...new Set(tickets.map(t => t.travel_date?.slice(0,4)).filter(Boolean))].sort();
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🗺️ 我的足迹</h1>
+            <p class="text-gray-400 text-sm mt-1">${allCities.size} 个城市 · ${allProvinces.size} 个省份 · 总里程 ${formatKm(totalKm)} km</p>
+        </div>
+        <div class="flex gap-2 text-sm">
+            <button id="fpPlaneBtn" class="fp-filter px-3 py-1.5 rounded-full border border-teal-200 text-teal-700 bg-teal-50 font-medium" data-type="plane">✈️ 飞机</button>
+            <button id="fpTrainBtn" class="fp-filter px-3 py-1.5 rounded-full border border-blue-200 text-blue-700 bg-blue-50 font-medium" data-type="train">🚄 火车</button>
+            <button id="fpCarBtn" class="fp-filter px-3 py-1.5 rounded-full border border-amber-200 text-amber-700 bg-amber-50 font-medium" data-type="car">🚗 汽车</button>
+        </div>
+    </div>
+
+    <!-- 地图主区（全宽） -->
+    <div class="bg-white rounded-2xl border border-gray-100 p-4 mb-4">
+        <div id="footprintMap" style="width:100%;height:680px;"></div>
+    </div>
+
+    <!-- 统计面板（三栏横排） -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <!-- 省份统计 -->
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <div class="text-xs text-gray-400 font-semibold mb-3">🗺️ 已点亮省份 (${allProvinces.size}/34)</div>
+            <div class="flex flex-wrap gap-1.5">
+                ${[...allProvinces].sort().map(p => `<span class="text-[11px] px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded border border-emerald-200">${p}</span>`).join('')}
+            </div>
+        </div>
+        <!-- 热门城市 TOP -->
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <div class="text-xs text-gray-400 font-semibold mb-3">🏙️ 热门到访 TOP10</div>
+            ${renderTopCities(tickets)}
+        </div>
+        <!-- 年份范围 -->
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <div class="text-xs text-gray-400 font-semibold mb-3">⏱️ 行程跨度</div>
+            <div class="text-sm font-semibold text-gray-800">${years.length ? years[0]+' — '+years[years.length-1] : '—'}</div>
+            <div class="text-xs text-gray-400 mt-1">共 ${years.length} 个年份 · ${transport.length} 段交通 · ${allCities.size} 个城市</div>
+        </div>
+    </div>
+    `;
+
+    // 初始化 ECharts 地图
+    if (!window.echarts) {
+        view.innerHTML += '<div class="text-center py-20 text-gray-400">地图库加载中，请稍候刷新...</div>';
+        return;
+    }
+
+    // 先异步加载中国 GeoJSON 并注册（必须在 init 之前）
+    try {
+        const geoJson = await fetch('https://geo.datav.aliyun.com/areas_v3/bound/100000_full.json').then(r => r.json());
+        echarts.registerMap('china', geoJson);
+    } catch(err) {
+        view.innerHTML += '<div class="text-center py-20 text-gray-400">地图数据加载失败，请检查网络连接</div>';
+        return;
+    }
+
+    const chartDom = $('#footprintMap');
+    __footprintChart = echarts.init(chartDom);
+
+    function buildOption() {
+        const filtered = filterTickets(transport, __filterState);
+
+        // 收集弧线轨迹
+        const linesData = [];
+        const fromToPairs = new Set(); // 去重
+        filtered.forEach(t => {
+            const from = STATION_GEO.resolve(t.from_name);
+            const to = STATION_GEO.resolve(t.to_name);
+            if (!from || !to) return;
+            const pairKey = `${t.from_name}→${t.to_name}`;
+            if (fromToPairs.has(pairKey)) return;
+            fromToPairs.add(pairKey);
+            const lineColor = t.type === 'PLANE' ? '#0d9488' : t.type === 'TRAIN' ? '#1d4ed8' : '#f59e0b';
+            const pathData = buildCurvePath(from[0], from[1], to[0], to[1]);
+            linesData.push({
+                coords: [[from[0], from[1]], [to[0], to[1]]],
+                lineStyle: { color: lineColor, opacity: 0.45 },
+                type: t.type,
+                pathData: pathData,
+                pairKey
+            });
+        });
+
+        // 收集城市点
+        const cityMap = new Map(); // city -> { name, value:[lng,lat], count }
+        filtered.forEach(t => {
+            ['from_name','to_name'].forEach(k => {
+                const name = t[k];
+                const city = STATION_GEO.resolveCity(name);
+                const coords = STATION_GEO.resolve(name);
+                if (!city || !coords) return;
+                if (!cityMap.has(city)) cityMap.set(city, { name: city, value: coords, count: 0 });
+                cityMap.get(city).count++;
+            });
+        });
+        const scatterData = [...cityMap.values()];
+
+        // 收集省份数据
+        const provCount = new Map();
+        scatterData.forEach(c => {
+            const prov = cityToProvince[c.name];
+            if (prov) provCount.set(prov, (provCount.get(prov) || 0) + 1);
+        });
+        const mapData = [...provCount.entries()].map(([p, c]) => ({
+            name: provinceNameMap[p] || p,
+            value: c
+        }));
+
+        return {
+            backgroundColor: 'transparent',
+            tooltip: {
+                trigger: 'item',
+                backgroundColor: 'rgba(255,255,255,0.95)',
+                borderColor: '#e5e7eb',
+                textStyle: { color: '#111827', fontSize: 13 },
+                formatter: function(p) {
+                    if (p.seriesType === 'map') return `<b>${p.name}</b><br/>到访城市：${p.value || 0} 个`;
+                    if (p.seriesType === 'effectScatter') return `<b>📍 ${p.data.name}</b><br/>经过 ${p.data.count} 次`;
+                    if (p.seriesType === 'lines') {
+                        const t = p.data.type;
+                        const label = t === 'PLANE' ? '✈️ 飞机' : t === 'TRAIN' ? '🚄 火车' : '🚗 汽车';
+                        return `<b>${label}</b><br/>${p.data.pairKey}`;
+                    }
+                    return p.name;
+                }
+            },
+            visualMap: {
+                show: false,
+                min: 0,
+                max: 5,
+                inRange: { color: ['#f0fdf4', '#bbf7d0', '#86efac', '#4ade80', '#22c55e'] }
+            },
+            geo: {
+                map: 'china',
+                roam: true,
+                layoutCenter: ['50%', '52%'],
+                layoutSize: '100%',
+                zoom: 1.2,
+                label: { show: false },
+                itemStyle: {
+                    areaColor: '#f3f4f6',
+                    borderColor: '#e5e7eb',
+                    borderWidth: 1
+                },
+                emphasis: {
+                    label: { show: true, color: '#059669', fontSize: 12 },
+                    itemStyle: { areaColor: '#d1fae5' }
+                },
+                regions: mapData.map(d => ({
+                    name: d.name,
+                    itemStyle: { areaColor: pickProvinceColor(d.value) }
+                }))
+            },
+            series: [
+                // 弧线轨迹
+                {
+                    name: '轨迹',
+                    type: 'lines',
+                    coordinateSystem: 'geo',
+                    zlevel: 2,
+                    effect: {
+                        show: true,
+                        period: 5,
+                        trailLength: 0.12,
+                        symbol: 'arrow',
+                        symbolSize: 5
+                    },
+                    lineStyle: {
+                        width: 1.2,
+                        curveness: 0.25
+                    },
+                    data: linesData.map(d => ({ coords: d.coords, lineStyle: d.lineStyle, type: d.type, pairKey: d.pairKey }))
+                },
+                // 城市气泡
+                {
+                    name: '城市',
+                    type: 'effectScatter',
+                    coordinateSystem: 'geo',
+                    zlevel: 1,
+                    rippleEffect: { brushType: 'stroke', scale: 3 },
+                    symbolSize: function(val) { return Math.max(6, Math.min(18, 6 + val[2] * 1.5)); },
+                    itemStyle: { color: '#ef4444', shadowBlur: 8, shadowColor: 'rgba(239,68,68,0.4)' },
+                    label: {
+                        show: true,
+                        position: 'right',
+                        formatter: function(p) { return p.data.name; },
+                        fontSize: 11,
+                        color: '#374151',
+                        textBorderColor: '#ffffff',
+                        textBorderWidth: 2
+                    },
+                    data: scatterData.map(c => ({ name: c.name, value: [...c.value, c.count], count: c.count }))
+                }
+            ]
+        };
+    }
+
+    function pickProvinceColor(count) {
+        if (!count || count === 0) return '#f3f4f6';
+        if (count === 1) return '#dcfce7';
+        if (count === 2) return '#bbf7d0';
+        if (count <= 4) return '#86efac';
+        return '#22c55e';
+    }
+
+    // 简单弧线：用贝塞尔曲线控制点
+    function buildCurvePath(lon1, lat1, lon2, lat2) {
+        const dLon = lon2 - lon1;
+        const dLat = lat2 - lat1;
+        const midLon = (lon1 + lon2) / 2;
+        const midLat = (lat1 + lat2) / 2;
+        // 垂直方向偏移（北半球向上凸）
+        const offset = Math.sqrt(dLon*dLon + dLat*dLat) * 0.22;
+        const cLon = midLon - dLat * 0.05;
+        const cLat = midLat + offset;
+        return `M ${lon1} ${lat1} Q ${cLon} ${cLat} ${lon2} ${lat2}`;
+    }
+
+    __footprintChart.setOption(buildOption(), true);
+
+    // 筛选按钮事件
+    $('#fpPlaneBtn').addEventListener('click', () => {
+        __filterState.showPlane = !__filterState.showPlane;
+        $('#fpPlaneBtn').className = 'fp-filter px-3 py-1.5 rounded-full border ' + (__filterState.showPlane ? 'border-teal-200 text-teal-700 bg-teal-50 font-medium' : 'border-gray-200 text-gray-400 bg-white');
+        __footprintChart.setOption(buildOption(), true);
+    });
+    $('#fpTrainBtn').addEventListener('click', () => {
+        __filterState.showTrain = !__filterState.showTrain;
+        $('#fpTrainBtn').className = 'fp-filter px-3 py-1.5 rounded-full border ' + (__filterState.showTrain ? 'border-blue-200 text-blue-700 bg-blue-50 font-medium' : 'border-gray-200 text-gray-400 bg-white');
+        __footprintChart.setOption(buildOption(), true);
+    });
+    $('#fpCarBtn').addEventListener('click', () => {
+        __filterState.showCar = !__filterState.showCar;
+        $('#fpCarBtn').className = 'fp-filter px-3 py-1.5 rounded-full border ' + (__filterState.showCar ? 'border-amber-200 text-amber-700 bg-amber-50 font-medium' : 'border-gray-200 text-gray-400 bg-white');
+        __footprintChart.setOption(buildOption(), true);
+    });
+
+    window.addEventListener('resize', () => __footprintChart && __footprintChart.resize());
+}
+
+function renderTopCities(tickets) {
+    const cityCount = new Map();
+    tickets.forEach(t => {
+        ['from_name','to_name'].forEach(k => {
+            const city = STATION_GEO.resolveCity(t[k]);
+            if (city) cityCount.set(city, (cityCount.get(city) || 0) + 1);
+        });
+    });
+    const top = [...cityCount.entries()].sort((a,b)=>b[1]-a[1]).slice(0, 10);
+    if (!top.length) return '<div class="text-xs text-gray-400">暂无数据</div>';
+    const max = top[0][1];
+    return top.map(([city, cnt]) => {
+        const pct = Math.round(cnt / max * 100);
+        return `<div class="flex items-center gap-2 mb-1.5">
+            <span class="text-xs text-gray-700 w-12 shrink-0">${city}</span>
+            <div class="flex-1 h-2 bg-gray-100 rounded overflow-hidden">
+                <div class="h-full bg-gradient-to-r from-emerald-400 to-teal-500 rounded" style="width:${pct}%"></div>
+            </div>
+            <span class="text-xs text-gray-500 w-6 text-right">${cnt}</span>
+        </div>`;
+    }).join('');
+}
+
+// ========== EMR 健康档案 ==========
+
+function relIcon(rel) {
+    return ({'Self':'🧑','Father':'👨','Mother':'👩','Spouse':'💑','Child':'🧒'})[rel] || '👤';
+}
+function relLabel(rel) {
+    return ({'Self':'本人','Father':'父亲','Mother':'母亲','Spouse':'配偶','Child':'子女'})[rel] || rel;
+}
+function fmtMoney(v) { return v == null ? '0' : Number(v).toFixed(2); }
+function fmtDateEmr(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+
+async function renderEmrPatients() {
+    const view = $('#view');
+    const [patients, stats] = await Promise.all([
+        api('GET','/api/emr/patients').catch(() => []),
+        api('GET','/api/emr/stats').catch(() => ({})),
+    ]);
+
+    if (!patients.length) {
+        view.innerHTML = `
+        <div class="mb-5">
+            <h1 class="text-2xl font-bold text-gray-800">👨‍⚕️ 健康档案</h1>
+            <p class="text-gray-400 text-sm mt-1">管理本人及家属的就诊记录、化验单、诊断报告</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center">
+            <div class="text-6xl mb-4">📋</div>
+            <h2 class="text-lg font-semibold text-gray-700 mb-2">还没有健康档案</h2>
+            <p class="text-gray-400 text-sm mb-6">在手机端健康档案模块添加患者档案和就诊记录后，网页端会自动同步显示</p>
+            <a href="#/emr/stats" class="inline-block px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">先看看健康统计 →</a>
+        </div>`;
+        return;
+    }
+
+    view.innerHTML = `
+    <div class="mb-5">
+        <h1 class="text-2xl font-bold text-gray-800">👨‍⚕️ 健康档案</h1>
+        <p class="text-gray-400 text-sm mt-1">${stats.patients || patients.length} 位档案 · ${stats.records || 0} 条就诊记录 · 总费用 ¥${fmtMoney(stats.total_cost || 0)}</p>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        ${patients.map(p => {
+            const lastDate = p.last_date ? fmtDateEmr(p.last_date) : '—';
+            return `
+            <a href="#/emr/patient/${p.id}" class="bg-white rounded-2xl border border-gray-100 p-5 hover:shadow-md hover:border-blue-200 transition">
+                <div class="flex items-start gap-3">
+                    <div class="w-12 h-12 rounded-full bg-gradient-to-br from-rose-400 to-pink-500 flex items-center justify-center text-white text-2xl shrink-0">${relIcon(p.relationship)}</div>
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-center gap-2">
+                            <h3 class="font-semibold text-gray-800">${p.name}</h3>
+                            <span class="text-[10px] px-2 py-0.5 bg-gray-100 text-gray-500 rounded">${relLabel(p.relationship)}</span>
+                            ${p.is_hidden ? '<span class="text-[10px] text-gray-400">🔒</span>' : ''}
+                        </div>
+                        <div class="text-xs text-gray-400 mt-1">最近就诊：${lastDate}</div>
+                        <div class="flex items-center gap-3 mt-3 text-xs">
+                            <span class="text-gray-600">📋 <b class="text-gray-800">${p.record_count}</b> 条记录</span>
+                        </div>
+                    </div>
+                </div>
+            </a>`;
+        }).join('')}
+    </div>`;
+}
+
+async function renderEmrPatientRecords(id) {
+    const view = $('#view');
+    const [records, patient] = await Promise.all([
+        api('GET',`/api/emr/records?patient_id=${id}`).catch(() => []),
+        api('GET',`/api/emr/patients/${id}`).catch(() => null),
+    ]);
+
+    const pname = patient?.name || '患者';
+    const rel = patient ? relLabel(patient.relationship) : '';
+    const totalCost = records.reduce((s,r) => s + (+r.total_cost || 0), 0);
+
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <a href="#/emr" class="text-xs text-blue-500 hover:underline">← 返回档案列表</a>
+            <h1 class="text-2xl font-bold text-gray-800 mt-1">${relIcon(patient?.relationship || 'Self')} ${pname}</h1>
+            <p class="text-gray-400 text-sm mt-1">${rel} · ${records.length} 条就诊记录 · 累计花费 ¥${fmtMoney(totalCost)}</p>
+        </div>
+    </div>
+
+    ${records.length ? `
+    <div class="space-y-3">
+        ${records.map(r => `
+        <a href="#/emr/detail/${r.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow hover:border-blue-200 transition block">
+            <div class="flex items-start justify-between gap-3">
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-2 mb-1">
+                        <span class="text-sm font-semibold text-gray-800">${r.hospital_name || '未填医院'}</span>
+                        ${r.department ? `<span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded">${r.department}</span>` : ''}
+                    </div>
+                    <div class="text-xs text-gray-500">${fmtDateEmr(r.date)}</div>
+                    ${r.diagnosis ? `<div class="text-xs text-gray-700 mt-2 truncate">诊断：${r.diagnosis}</div>` : ''}
+                    ${r.symptoms ? `<div class="text-xs text-gray-400 mt-0.5 truncate">症状：${r.symptoms}</div>` : ''}
+                    ${r.tags ? `<div class="flex flex-wrap gap-1 mt-2">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-[10px] px-1.5 py-0.5 bg-gray-100 text-gray-500 rounded">#${t.trim()}</span>`).join('')}</div>` : ''}
+                </div>
+                <div class="text-right shrink-0">
+                    ${r.total_cost > 0 ? `
+                    <div class="text-sm font-semibold text-gray-800">¥${fmtMoney(r.total_cost)}</div>
+                    ${r.insurance_paid > 0 ? `<div class="text-[10px] text-gray-400">医保 ¥${fmtMoney(r.insurance_paid)} · 自付 ¥${fmtMoney(r.self_paid)}</div>` : ''}
+                    ` : '<div class="text-xs text-gray-400">未记录费用</div>'}
+                </div>
+            </div>
+        </a>`).join('')}
+    </div>` : `
+    <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400 text-sm">
+        暂无就诊记录
+    </div>`}`;
+}
+
+async function renderEmrRecordDetail(id) {
+    const view = $('#view');
+    const r = await api('GET',`/api/emr/records/${id}`).catch(() => null);
+    if (!r) { view.innerHTML = '<div class="text-center py-20 text-gray-400">记录不存在</div>'; return; }
+
+    view.innerHTML = `
+    <div class="mb-5">
+        <a href="#/emr/patient/${r.patient_id}" class="text-xs text-blue-500 hover:underline">← 返回 ${r.patient_name || '患者'} 的记录</a>
+    </div>
+
+    <div class="bg-white rounded-2xl border border-gray-100 overflow-hidden">
+        <div class="bg-gradient-to-r from-rose-50 to-pink-50 border-b border-rose-100 p-6">
+            <div class="flex items-start justify-between">
+                <div>
+                    <h2 class="text-xl font-bold text-gray-800">${r.hospital_name || '未填医院'}</h2>
+                    <div class="flex items-center gap-2 mt-2 text-sm text-gray-600">
+                        <span>${fmtDateEmr(r.date)}</span>
+                        ${r.department ? `<span class="text-gray-300">·</span><span>${r.department}</span>` : ''}
+                        <span class="text-gray-300">·</span>
+                        <span>${r.patient_name || '—'}</span>
+                    </div>
+                </div>
+                ${r.total_cost > 0 ? `<div class="text-right"><div class="text-2xl font-bold text-rose-600">¥${fmtMoney(r.total_cost)}</div>
+                    ${r.insurance_paid > 0 ? `<div class="text-xs text-gray-500 mt-1">医保 ¥${fmtMoney(r.insurance_paid)}  自付 ¥${fmtMoney(r.self_paid)}</div>` : ''}</div>` : ''}
+            </div>
+        </div>
+
+        <div class="p-6 space-y-5">
+            ${r.diagnosis ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🩺 诊断</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.diagnosis}</div></div>` : ''}
+            ${r.symptoms ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">😷 症状</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.symptoms}</div></div>` : ''}
+            ${r.notes ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">📝 备注</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.notes}</div></div>` : ''}
+            ${r.tags ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-xs px-2 py-1 bg-gray-100 text-gray-600 rounded">#${t.trim()}</span>`).join('')}</div></div>` : ''}
+            ${!r.diagnosis && !r.symptoms && !r.notes && !r.tags ? '<div class="text-center text-gray-400 text-sm py-8">这条记录还没有详细内容</div>' : ''}
+        </div>
+    </div>`;
+}
+
+async function renderEmrStats() {
+    const view = $('#view');
+    const [patients, records, stats] = await Promise.all([
+        api('GET','/api/emr/patients').catch(() => []),
+        api('GET','/api/emr/records').catch(() => []),
+        api('GET','/api/emr/stats').catch(() => ({})),
+    ]);
+
+    if (!stats.records) {
+        view.innerHTML = `
+        <div class="mb-5">
+            <h1 class="text-2xl font-bold text-gray-800">📊 健康统计</h1>
+            <p class="text-gray-400 text-sm mt-1">基于手机端 EMR 健康档案数据汇总</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center">
+            <div class="text-6xl mb-4">📊</div>
+            <h2 class="text-lg font-semibold text-gray-700 mb-2">暂无健康档案数据</h2>
+            <p class="text-gray-400 text-sm">先在手机端添加患者档案和就诊记录吧</p>
+        </div>`;
+        return;
+    }
+
+    const byHospital = {};
+    records.forEach(r => { const h = r.hospital_name || '未填'; byHospital[h] = (byHospital[h] || 0) + 1; });
+    const topHospitals = Object.entries(byHospital).sort((a,b)=>b[1]-a[1]).slice(0, 8);
+    const maxH = topHospitals[0]?.[1] || 1;
+
+    const byDept = {};
+    records.forEach(r => { if (r.department) byDept[r.department] = (byDept[r.department] || 0) + 1; });
+    const topDepts = Object.entries(byDept).sort((a,b)=>b[1]-a[1]).slice(0, 8);
+    const maxD = topDepts[0]?.[1] || 1;
+
+    const byYear = {};
+    records.forEach(r => { const y = new Date(r.date).getFullYear(); byYear[y] = (byYear[y] || 0) + 1; });
+    const years = Object.entries(byYear).sort((a,b)=>a[0]-b[0]);
+    const maxY = Math.max(...years.map(y=>y[1]), 1);
+
+    const byPatient = {};
+    records.forEach(r => { const pname = r.patient_name || `#${r.patient_id}`; byPatient[pname] = (byPatient[pname] || 0) + 1; });
+
+    view.innerHTML = `
+    <div class="mb-5">
+        <h1 class="text-2xl font-bold text-gray-800">📊 健康统计</h1>
+        <p class="text-gray-400 text-sm mt-1">基于 EMR 健康档案的就诊数据汇总</p>
+    </div>
+
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
+        <div class="bg-gradient-to-br from-rose-500 to-pink-500 rounded-2xl p-5 text-white">
+            <div class="text-xs opacity-80">档案人数</div>
+            <div class="text-3xl font-bold mt-1">${stats.patients}</div>
+        </div>
+        <div class="bg-gradient-to-br from-blue-500 to-indigo-500 rounded-2xl p-5 text-white">
+            <div class="text-xs opacity-80">就诊次数</div>
+            <div class="text-3xl font-bold mt-1">${stats.records}</div>
+        </div>
+        <div class="bg-gradient-to-br from-emerald-500 to-teal-500 rounded-2xl p-5 text-white">
+            <div class="text-xs opacity-80">累计花费</div>
+            <div class="text-3xl font-bold mt-1">¥${fmtMoney(stats.total_cost)}</div>
+        </div>
+        <div class="bg-gradient-to-br from-amber-500 to-orange-500 rounded-2xl p-5 text-white">
+            <div class="text-xs opacity-80">涉及医院</div>
+            <div class="text-3xl font-bold mt-1">${Object.keys(byHospital).length}</div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <h3 class="text-sm font-semibold text-gray-700 mb-3">🏥 热门医院 TOP</h3>
+            ${topHospitals.map(([h, c]) => `
+            <div class="flex items-center gap-2 mb-2">
+                <div class="flex-1 text-xs text-gray-700 truncate">${h}</div>
+                <div class="w-24 h-2 bg-gray-100 rounded overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-rose-400 to-pink-500 rounded" style="width:${Math.round(c/maxH*100)}%"></div>
+                </div>
+                <div class="text-xs text-gray-500 w-6 text-right">${c}</div>
+            </div>`).join('')}
+        </div>
+
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <h3 class="text-sm font-semibold text-gray-700 mb-3">🏥 就诊科室 TOP</h3>
+            ${topDepts.length ? topDepts.map(([d, c]) => `
+            <div class="flex items-center gap-2 mb-2">
+                <div class="flex-1 text-xs text-gray-700 truncate">${d}</div>
+                <div class="w-24 h-2 bg-gray-100 rounded overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-blue-400 to-indigo-500 rounded" style="width:${Math.round(c/maxD*100)}%"></div>
+                </div>
+                <div class="text-xs text-gray-500 w-6 text-right">${c}</div>
+            </div>`).join('') : '<div class="text-xs text-gray-400">暂无科室数据</div>'}
+        </div>
+
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <h3 class="text-sm font-semibold text-gray-700 mb-3">📅 年度就诊趋势</h3>
+            ${years.length ? years.map(([y, c]) => `
+            <div class="flex items-center gap-2 mb-2">
+                <div class="w-12 text-xs text-gray-700">${y}</div>
+                <div class="flex-1 h-2 bg-gray-100 rounded overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-emerald-400 to-teal-500 rounded" style="width:${Math.round(c/maxY*100)}%"></div>
+                </div>
+                <div class="text-xs text-gray-500 w-6 text-right">${c}</div>
+            </div>`).join('') : '<div class="text-xs text-gray-400">暂无数据</div>'}
+        </div>
+
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <h3 class="text-sm font-semibold text-gray-700 mb-3">👨‍⚕️ 各档案就诊次数</h3>
+            ${Object.entries(byPatient).sort((a,b)=>b[1]-a[1]).map(([p, c]) => {
+                const rec = records.find(r => r.patient_name === p);
+                const pid = rec?.patient_id || '';
+                return `<a href="#/emr/patient/${pid}" class="flex items-center gap-2 mb-2 hover:bg-gray-50 rounded px-1 -mx-1 py-1 transition">
+                    <div class="flex-1 text-xs text-gray-700 truncate">${p}</div>
+                    <div class="text-xs text-rose-600 font-semibold">${c} 次</div>
+                </a>`;
+            }).join('')}
+        </div>
+    </div>`;
+}
+
+// ========== 版本更新记录 ==========
+const CHANGELOG = [
+    { date: '2026-12-03', title: '🧬 EMR 健康档案', items: [
+        '📋 新增健康档案模块 — 患者卡片、就诊记录列表、详情页、健康统计',
+        '🔧 后端新增 emr.db + 4 张表（patients / medical_records / tags / medical_images）',
+        '📱 Android myTrip / TennisLog HTTP 明文修复（INTERNET 权限 + usesCleartextTraffic + networkSecurityConfig）',
+    ]},
+    { date: '2026-12-03', title: '✈️ 旅行出行 + 仪表盘升级', items: [
+        '🗺️ 新增我的足迹 — ECharts 中国地图 + 省份热力 + 城市气泡 + 类型筛选',
+        '📊 旅行统计升级 — 渐变大卡 + 趋势图 + 退票改签页 + 5 类型可点击',
+        '🎫 Go Scan NULL 修复 — CheckOutDate 改为 *string，恢复 84 条票根',
+        '🏠 仪表盘 +✈️ 最近出行卡（飞机/火车/汽车各一条 + 时间/起终点）',
+    ]},
+    { date: '2026-12-03', title: '🖼️ 饮食照片墙', items: [
+        '📷 后端新增 /api/diet/photos 从 image_uris 聚合',
+        '🖼️ 前端按年月分组瀑布流 + 灯箱预览',
+        '📱 Android DietPhotosScreen — 3 列网格 + 长按隐藏 + 大图缩放',
+    ]},
+    { date: '2026-12-03', title: '🎾 仪表盘修复 + UI 优化', items: [
+        '🎯 约球日历缩小（aspect-square → h-9）',
+        '📍 即将开始约球加时间 + 地点（courts API 映射）',
+        '📱 TennisLog 照片墙修复 — content:// + 路径处理 + 加载状态',
+        '📋 侧边栏去"新增记录"入口（保留列表顶部按钮）',
+        '🔧 侧边栏可滚动（overflow-y-auto 修复展开过多）',
+    ]},
+    { date: '2026-12-02', title: '🏗️ myTrip 后端模块', items: [
+        '✈️ 新建 internal/trip/trip.go + data.go',
+        '📋 5 个 API：/api/trip/tickets / stats / snapshot / snapshot/latest',
+        '📦 ImportSnapshotZip 解析 myTrip v3 BackupPayload',
+    ]},
+    { date: '2026-12-02', title: '🎨 侧边栏可折叠 + 3 大分组', items: [
+        '🥗 健康饮食 / 🎾 网球 / ✈️ 旅行 三组独立折叠',
+        '💾 localStorage 持久化展开/收起状态',
+    ]},
+    { date: '2026-12-01', title: '📅 TennisLog TennisMatchWatch + 仪表盘天气', items: [
+        '🏀 新增观赛记录模块（列表/详情/AI总结）',
+        '⛅ 仪表盘集成和风天气 API + 3 层缓存',
+    ]},
+    { date: '2026-11-30', title: '🚀 HomeServer v0.2.0 发布', items: [
+        '🏠 后端 Go Fiber + SQLite（diet.db / tennis.db）',
+        '🖥️ 前端 SPA（Hash 路由 + Tailwind CDN）',
+        '📱 TennisLog Android 同步（ServerSync + Multipart zip 导入）',
+        '📱 HealthyDietLog Android 同步',
+    ]},
+];
+
+function renderChangelogPage() {
+    const view = $('#view');
+    view.innerHTML = `
+    <div class="mb-6">
+        <h1 class="text-2xl font-bold text-gray-800">📦 更新记录</h1>
+        <p class="text-gray-400 text-sm mt-1">HomeServer v0.2.0 · 个人数据中心 · 持续迭代中</p>
+    </div>
+    <div class="space-y-5">
+        ${CHANGELOG.map((v, idx) => `
+        <div class="bg-white rounded-xl border border-gray-100 p-5">
+            <div class="flex items-center gap-3 mb-3">
+                <span class="w-2 h-2 rounded-full ${idx === 0 ? 'bg-green-500 animate-pulse' : 'bg-gray-300'}"></span>
+                <span class="text-xs text-gray-400">${v.date}</span>
+                ${idx === 0 ? '<span class="bg-green-100 text-green-700 text-[10px] px-2 py-0.5 rounded-full font-medium">今日</span>' : ''}
+                <span class="text-base font-semibold text-gray-800 ml-auto">${v.title}</span>
+            </div>
+            <ul class="space-y-1.5 pl-5 border-l-2 border-gray-100">
+                ${v.items.map(i => `<li class="text-sm text-gray-600 leading-relaxed">${i}</li>`).join('')}
+            </ul>
+        </div>`).join('')}
+    </div>`;
+}
+
 // ========== 启动 ==========
-route();
+try { route(); } catch(e) { console.error('route init error:', e); }
 // 健康检查
 api('GET','/api/health').then(d => {
     const root = $('#statusBar');

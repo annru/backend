@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"homeserver/internal/emr"
 	"homeserver/internal/util"
 )
 
@@ -21,6 +22,7 @@ const MAX_BACKUPS = 5
 // Register 注册所有 /api/diet/* 路由。
 func Register(mux *http.ServeMux, db *sql.DB, storageDir string) {
 	InitSchema(db)
+	emr.InitSchema(db)
 
 	// ---- 快照 ----
 	mux.HandleFunc("/api/diet/snapshot", snapshotUpload(db, storageDir))
@@ -47,6 +49,7 @@ func Register(mux *http.ServeMux, db *sql.DB, storageDir string) {
 	// ---- Recipes ----
 	mux.HandleFunc("/api/diet/recipes", recipesList(db))
 	mux.HandleFunc("/api/diet/recipes/", recipeOne(db))
+	mux.HandleFunc("/api/diet/photos", photosList(db, storageDir))
 }
 
 // ===================== 快照 =====================
@@ -637,4 +640,80 @@ func strVal(v any, defs ...string) string {
 		return s
 	}
 	return def
+}
+
+// ===================== 照片墙 =====================
+
+type dietPhotoItem struct {
+	Path      string `json:"path"`
+	URL       string `json:"url"`
+	SourceID  int64  `json:"source_id"`
+	Timestamp int64  `json:"timestamp"`
+	Caption   string `json:"caption"`
+	MealType  string `json:"meal_type"`
+}
+
+func photosList(db *sql.DB, storageDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		var all []dietPhotoItem
+
+		rows, err := db.Query(`SELECT id,timestamp,title,meal_type,shop_name,image_uris FROM diet_records WHERE image_uris<>'' AND image_uris IS NOT NULL ORDER BY timestamp DESC`)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, ts int64
+			var title, mealType, shopName, imageUris string
+			if err := rows.Scan(&id, &ts, &title, &mealType, &shopName, &imageUris); err != nil {
+				continue
+			}
+			caption := title
+			if caption == "" {
+				caption = shopName
+			}
+			for _, p := range splitPhotoPaths(imageUris) {
+				if p == "" {
+					continue
+				}
+				all = append(all, dietPhotoItem{
+					Path:      p,
+					URL:       "/api/diet/media/" + p,
+					SourceID:  id,
+					Timestamp: ts,
+					Caption:   caption,
+					MealType:  mealType,
+				})
+			}
+		}
+
+		if all == nil {
+			all = []dietPhotoItem{}
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(all)
+	}
+}
+
+func splitPhotoPaths(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var parts []string
+	for _, seg := range strings.Split(raw, "\n") {
+		for _, s := range strings.Split(seg, ",") {
+			s = strings.TrimSpace(s)
+			s = strings.Trim(s, "\"[]")
+			if s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	return parts
 }

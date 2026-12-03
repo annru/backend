@@ -1,13 +1,19 @@
 # Binary build
 homeserver.exe
+homeserver.exe~
+*.exe
+*.test
+*.out
 
 # Runtime data
 storage/
 
-# Go
-*.exe
-*.test
-*.out
+# Logs
+*.log
+*.err
+
+# Config (contains API keys / tokens)
+config.json
 
 # IDE
 .idea/
