@@ -947,26 +947,60 @@ function renderTennisMonthCard(records, year, month, courts) {
         </div>`;
     }
 
+    const weekCN = ['周日','周一','周二','周三','周四','周五','周六'];
     const upcoming = valid.filter(r => new Date(r.timestamp) >= new Date(today.toDateString()))
-        .sort((a,b) => a.timestamp - b.timestamp).slice(0,3);
-    const upcomingHtml = upcoming.length ? upcoming.map(r => {
+        .sort((a,b) => a.timestamp - b.timestamp).slice(0,6);
+    // 计算本周周一（ISO 周，周一起始）
+    const todayDow = today.getDay();
+    const offsetToMonday = todayDow === 0 ? -6 : 1 - todayDow;
+    const mondayThisWeek = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offsetToMonday);
+    const mondayNextWeek = new Date(mondayThisWeek.getFullYear(), mondayThisWeek.getMonth(), mondayThisWeek.getDate() + 7);
+    const mondayNextNext = new Date(mondayNextWeek.getFullYear(), mondayNextWeek.getMonth(), mondayNextWeek.getDate() + 7);
+
+    const groupByDate = {};
+    upcoming.forEach(r => {
         const d = new Date(r.timestamp);
-        const hhmm = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
-        const custom = r.court_name_custom || '';
-        const court = courtById[r.court_id] || {};
-        const courtName = custom || court.name || '';
-        const loc = court.location || '';
-        const venue = [courtName, loc].filter(Boolean).join(' · ') || '未知地点';
-        const atCls = r.appoint_type === '陪练' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
-        return `<div class="py-1.5 border-b border-gray-50 last:border-0">
-            <div class="flex items-center gap-2 text-sm">
-                <span class="text-xs text-gray-400">${d.getMonth()+1}/${d.getDate()}</span>
-                <span class="text-xs font-semibold text-gray-700">${hhmm}</span>
-                <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded">${r.appoint_type}</span>
-                <span class="truncate text-gray-700">${r.partner || '自由活动'}</span>
-            </div>
-            <div class="text-xs text-gray-400 mt-0.5 pl-1">📍 ${venue}</div>
-        </div>`;
+        const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+        if (!groupByDate[key]) groupByDate[key] = { d, items: [] };
+        groupByDate[key].items.push(r);
+    });
+    const upcomingHtml = upcoming.length ? Object.values(groupByDate).map(({d, items}) => {
+        const d0 = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+        const dTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        const diffDay = Math.round((dTarget - d0) / 86400000);
+        const wd = weekCN[d.getDay()];
+        const dateLabel = d.getMonth()+1 + '/' + d.getDate();
+        // 中文友好标签（以周一为界判断"本周/下周"）
+        let cnLabel;
+        if (diffDay === 0) cnLabel = '📅 今天';
+        else if (diffDay === 1) cnLabel = '明天 ' + wd;
+        else if (diffDay === 2) cnLabel = '后天 ' + wd;
+        else if (dTarget >= mondayThisWeek && dTarget < mondayNextWeek) cnLabel = '本周' + wd + '（' + dateLabel + '）';
+        else if (dTarget >= mondayNextWeek && dTarget < mondayNextNext) cnLabel = '下周' + wd + '（' + dateLabel + '）';
+        else cnLabel = dateLabel + ' ' + wd;
+        // 紧急度颜色
+        let dayCls;
+        if (diffDay === 0) dayCls = 'bg-red-50 text-red-600 font-bold';
+        else if (diffDay === 1) dayCls = 'bg-orange-50 text-orange-600';
+        else if (diffDay === 2) dayCls = 'bg-amber-50 text-amber-600';
+        else if (dTarget >= mondayThisWeek && dTarget < mondayNextWeek) dayCls = 'bg-emerald-50 text-emerald-600';
+        else if (dTarget >= mondayNextWeek && dTarget < mondayNextNext) dayCls = 'text-gray-500';
+        else dayCls = 'text-gray-400';
+        const header = `<div class="text-[11px] font-semibold ${dayCls} px-1 pt-1.5 pb-0.5 flex items-center gap-1.5">${cnLabel} <span class="opacity-50 text-[10px]">· ${items.length} 场</span></div>`;
+        const rows = items.map(r => {
+            const rd = new Date(r.timestamp);
+            const rhhmm = `${String(rd.getHours()).padStart(2,'0')}:${String(rd.getMinutes()).padStart(2,'0')}`;
+            const court = courtById[r.court_id] || {};
+            const venue = [r.court_name_custom || court.name, court.location].filter(Boolean).join(' · ') || '未知地点';
+            const atCls = r.appoint_type === '陪练' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
+            return `<div class="flex items-start gap-2 text-sm py-1">
+                <span class="text-base font-bold text-gray-800 w-14 shrink-0 tabular-nums">${rhhmm}</span>
+                <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
+                <span class="truncate text-gray-700 flex-1 min-w-0">${r.partner || '自由活动'}</span>
+                <span class="truncate text-xs text-gray-400 shrink-0 max-w-[120px]">📍 ${venue.split(' · ')[0]}</span>
+            </div>`;
+        }).join('');
+        return header + rows;
     }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
 
     return `
