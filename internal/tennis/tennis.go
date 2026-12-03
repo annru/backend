@@ -109,6 +109,9 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 			http.Error(w, "method not allowed", 405)
 		}
 	})
+
+	// === 标签聚合（从 records.type + records.tags 提取） ===
+	mux.HandleFunc("/api/tennis/tags", tennisTagsList(db))
 }
 
 func initTables(db *sql.DB) {
@@ -707,4 +710,78 @@ func sendFile(w http.ResponseWriter, r *http.Request, absPath, fileName string) 
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
 	http.ServeFile(w, r, absPath)
+}
+
+// tennisTagsList 从 records 的 type + tags 字段聚合出所有标签及使用次数。
+func tennisTagsList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query(`SELECT id, type, tags, is_cancelled FROM tennis_records`)
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+
+		type info struct {
+			Count int   `json:"count"`
+			IDs   []int `json:"ids"`
+		}
+		agg := map[string]*info{}
+
+		for rows.Next() {
+			var id int64
+			var tp, tgs sql.NullString
+			var cancelled int
+			if rows.Scan(&id, &tp, &tgs, &cancelled) != nil {
+				continue
+			}
+			if cancelled == 1 {
+				continue
+			}
+			// 从 type 和 tags 两个字段都提取
+			sources := []string{}
+			if tp.Valid && strings.TrimSpace(tp.String) != "" {
+				sources = append(sources, tp.String)
+			}
+			if tgs.Valid && strings.TrimSpace(tgs.String) != "" {
+				sources = append(sources, tgs.String)
+			}
+			for _, src := range sources {
+				for _, tag := range splitTags(src) {
+					tag = strings.TrimSpace(tag)
+					if tag == "" {
+						continue
+					}
+					if _, ok := agg[tag]; !ok {
+						agg[tag] = &info{IDs: []int{}}
+					}
+					agg[tag].Count++
+					agg[tag].IDs = append(agg[tag].IDs, int(id))
+				}
+			}
+		}
+
+		// 排序：count DESC
+		type row struct {
+			Name  string `json:"name"`
+			Count int    `json:"count"`
+		}
+		list := []row{}
+		for k, v := range agg {
+			list = append(list, row{Name: k, Count: v.Count})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].Count > list[j].Count })
+
+		util.WriteJSON(w, 200, list)
+	}
+}
+
+// splitTags 按逗号、顿号、分号拆分标签字符串。
+func splitTags(s string) []string {
+	replacer := strings.NewReplacer("，", ",", "、", ",", "；", ";", "；", ";", "\n", ",")
+	normalized := replacer.Replace(s)
+	raw := strings.FieldsFunc(normalized, func(r rune) bool {
+		return r == ',' || r == ';' || r == '|'
+	})
+	return raw
 }

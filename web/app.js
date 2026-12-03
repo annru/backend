@@ -82,6 +82,7 @@ function route() {
         if (page === 'tennis') {
             if (sub === 'courts') return renderTennisCourts();
             if (sub === 'partners') return renderTennisPartners();
+            if (sub === 'tags') return renderTennisTags();
             if (sub === 'storage') return renderTennisStorage();
             if (sub === 'detail') return renderTennisDetail(id);
             return renderTennisRecords();
@@ -599,18 +600,46 @@ async function renderDietSnapshots() {
 
 // ========== Tennis 页面 ==========
 
-// 比赛列表（按日期分组）
+// 约球记录列表（按日期分组 + 搜索 + 筛选）
 async function renderTennisRecords() {
     const view = $('#view');
     const records = await api('GET','/api/tennis/records').catch(() => []);
     const courts = await api('GET','/api/tennis/courts').catch(() => []);
     const courtMap = Object.fromEntries(courts.map(c => [c.id, c.name]));
 
-    // 默认和手机端一致：排除已取消的
-    let showCancelled = (window.__tennis_showCancelled || false);
+    // 状态持久化
+    const state = window.__tennisRecordsState || (window.__tennisRecordsState = {
+        keyword: '',           // 搜索关键词
+        appoint_type: '全部',  // 全部 / 约球 / 陪练
+        showCancelled: false,
+    });
+
+    // 计算统计数字（基于全部记录，不受搜索筛选影响）
     const activeRecs = records.filter(r => !r.is_cancelled);
     const cancelledCount = records.length - activeRecs.length;
-    const displayRecs = showCancelled ? records : activeRecs;
+
+    // 先过滤已取消
+    let pool = state.showCancelled ? records : activeRecs;
+
+    // 关键词搜索（匹配 partner、场地名、notes）
+    const kw = state.keyword.trim().toLowerCase();
+    if (kw) {
+        pool = pool.filter(r => {
+            const partnerStr = (r.partner || '').toLowerCase();
+            const courtStr = (r.court_name_custom || courtMap[r.court_id] || '').toLowerCase();
+            const notesStr = (r.notes || '').toLowerCase();
+            const scoreStr = (r.score || '').toLowerCase();
+            return partnerStr.includes(kw) || courtStr.includes(kw)
+                || notesStr.includes(kw) || scoreStr.includes(kw);
+        });
+    }
+
+    // 类型筛选
+    if (state.appoint_type !== '全部') {
+        pool = pool.filter(r => r.appoint_type === state.appoint_type);
+    }
+
+    const displayRecs = pool;
 
     // 按日期分组
     const groups = {};
@@ -621,21 +650,61 @@ async function renderTennisRecords() {
     });
     const sortedDates = Object.keys(groups).sort().reverse();
 
+    // 类型下拉选项 & 球友下拉
+    const typeOptions = ['全部', '约球', '陪练'];
+
     view.innerHTML = `
-    <div class="flex items-center justify-between mb-6">
-        <div>
-            <h1 class="text-2xl font-bold">🎾 比赛记录</h1>
-            <div class="text-sm text-gray-500 mt-1">
-                共 ${activeRecs.length} 场活跃${cancelledCount > 0 ? ` · <span class="text-gray-400">已取消 ${cancelledCount} 场</span>` : ''}
+    <div class="mb-6">
+        <div class="flex items-center justify-between mb-4">
+            <div>
+                <h1 class="text-2xl font-bold">🎾 约球记录</h1>
+                <div class="text-sm text-gray-500 mt-1">
+                    ${displayRecs.length} / ${activeRecs.length} 场活跃${cancelledCount > 0 ? ` · <span class="text-gray-400">已取消 ${cancelledCount} 场</span>` : ''}
+                </div>
             </div>
         </div>
-        ${cancelledCount > 0 ? `
-        <label class="flex items-center gap-2 text-sm text-gray-600 cursor-pointer select-none">
-            <input type="checkbox" id="toggleCancelled" ${showCancelled ? 'checked' : ''} class="rounded border-gray-300">
-            显示已取消
-        </label>` : ''}
+
+        <!-- 筛选工具栏 -->
+        <div class="bg-white rounded-xl border border-gray-100 p-4">
+            <div class="flex flex-wrap gap-4 items-end">
+                <!-- 搜索框 -->
+                <div class="flex-1 min-w-[260px]">
+                    <div class="text-xs text-gray-500 mb-1.5">搜索</div>
+                    <div class="relative">
+                        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">🔍</span>
+                        <input id="recSearch" type="text" value="${state.keyword}" placeholder="搜索球友、场地、备注、比分..."
+                            class="w-full pl-9 pr-9 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-200">
+                        ${state.keyword ? '<button id="recClear" class="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-gray-200 hover:bg-gray-300 text-gray-500 text-xs flex items-center justify-center transition">✕</button>' : ''}
+                    </div>
+                </div>
+                <!-- 类型筛选 -->
+                <div>
+                    <div class="text-xs text-gray-500 mb-1.5">类型</div>
+                    <select id="recType" class="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-200 min-w-[100px]">
+                        ${typeOptions.map(t => `<option value="${t}" ${state.appoint_type === t ? 'selected' : ''}>${t}</option>`).join('')}
+                    </select>
+                </div>
+                <!-- 显示已取消 -->
+                ${cancelledCount > 0 ? `
+                <label class="flex items-center gap-2 text-sm text-gray-600 cursor-pointer select-none pb-1">
+                    <input type="checkbox" id="toggleCancelled" ${state.showCancelled ? 'checked' : ''} class="rounded border-gray-300">
+                    包含已取消
+                </label>` : ''}
+                <!-- 重置 -->
+                ${(state.keyword || state.appoint_type !== '全部' || state.showCancelled) ? `
+                <button id="recReset" class="text-sm text-gray-400 hover:text-gray-600 transition pb-1">
+                    清除筛选
+                </button>` : ''}
+            </div>
+        </div>
     </div>
-    ${displayRecs.length === 0 ? '<div class="text-center text-gray-400 py-20">暂无比赛记录</div>' : sortedDates.map(date => `
+
+    ${displayRecs.length === 0 ? `
+    <div class="text-center text-gray-400 py-20">
+        <div class="text-5xl mb-3">🎾</div>
+        <div>${kw || state.appoint_type !== '全部' ? '没有匹配的约球记录' : '暂无约球记录'}</div>
+        ${kw || state.appoint_type !== '全部' ? '<button id="recReset2" class="mt-3 text-sm text-gray-500 hover:text-gray-700 underline">清除筛选条件</button>' : ''}
+    </div>` : sortedDates.map(date => `
     <div class="mb-6">
         <div class="text-sm font-semibold text-gray-500 mb-3">${date} <span class="text-gray-300 font-normal">· ${groups[date].length}场</span></div>
         <div class="space-y-2">
@@ -648,19 +717,70 @@ async function renderTennisRecords() {
         e.preventDefault();
         location.hash = '#/tennis/detail/' + a.dataset.trid;
     });
-    // 切换显示已取消
-    const cb = $('#toggleCancelled');
-    if (cb) cb.onchange = e => {
-        window.__tennis_showCancelled = e.target.checked;
+
+    // 搜索框（实时 + 回车）
+    const searchInput = $('#recSearch');
+    if (searchInput) {
+        let debounce;
+        searchInput.addEventListener('input', e => {
+            clearTimeout(debounce);
+            debounce = setTimeout(() => {
+                state.keyword = e.target.value;
+                renderTennisRecords();
+            }, 250);
+        });
+        searchInput.addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+                clearTimeout(debounce);
+                state.keyword = e.target.value;
+                renderTennisRecords();
+            }
+        });
+    }
+
+    // 清除搜索
+    const clearBtn = $('#recClear');
+    if (clearBtn) clearBtn.onclick = () => {
+        state.keyword = '';
         renderTennisRecords();
     };
+
+    // 类型筛选
+    const typeSel = $('#recType');
+    if (typeSel) typeSel.onchange = e => {
+        state.appoint_type = e.target.value;
+        renderTennisRecords();
+    };
+
+    // 显示已取消
+    const cb = $('#toggleCancelled');
+    if (cb) cb.onchange = e => {
+        state.showCancelled = e.target.checked;
+        renderTennisRecords();
+    };
+
+    // 重置按钮
+    const doReset = () => {
+        state.keyword = '';
+        state.appoint_type = '全部';
+        state.showCancelled = false;
+        renderTennisRecords();
+    };
+    ['recReset', 'recReset2'].forEach(id => {
+        const b = $('#' + id);
+        if (b) b.onclick = doReset;
+    });
 }
 
 function tennisRecordCard(r, courtMap) {
     const t = new Date(r.timestamp);
     const timeStr = String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
     const courtName = r.court_name_custom || courtMap[r.court_id] || '未知球场';
-    const typeBadge = r.type ? `<span class="text-xs rounded px-1.5 py-0.5 bg-blue-50 text-blue-600">${r.type.split(',')[0]}</span>` : '';
+    // 约球类型（appoint_type）badge：陪练=琥珀 约球=翠绿
+    const atCls = r.appoint_type === '陪练'
+        ? 'bg-amber-50 text-amber-600'
+        : 'bg-emerald-50 text-emerald-600';
+    const atBadge = r.appoint_type ? `<span class="text-xs rounded px-1.5 py-0.5 ${atCls}">${r.appoint_type}</span>` : '';
     const score = r.score || '';
     const fee = r.fee ? `¥${r.fee.toFixed(0)}` : '';
     const scoreParts = score.split(',').map(s => s.trim()).filter(s => s.includes('-'));
@@ -677,8 +797,8 @@ function tennisRecordCard(r, courtMap) {
             </div>
             <div class="flex-1 min-w-0 ${cancelled ? 'opacity-60' : ''}">
                 <div class="flex items-center gap-2 mb-1">
-                    ${typeBadge}
-                    <span class="text-sm font-medium truncate ${cancelled ? 'line-through text-gray-400' : 'text-gray-700'}">${r.partner || courtName + ' 比赛'}</span>
+                    ${atBadge}
+                    <span class="text-sm font-medium truncate ${cancelled ? 'line-through text-gray-400' : 'text-gray-700'}">${r.partner || courtName + ' 约球'}</span>
                     ${cancelled ? '<span class="text-xs bg-red-50 text-red-500 px-1.5 rounded">已取消</span>' : ''}
                 </div>
                 <div class="text-sm ${cancelled ? 'text-gray-400' : 'text-gray-500'} truncate">
@@ -691,7 +811,7 @@ function tennisRecordCard(r, courtMap) {
     </a>`;
 }
 
-// 比赛详情
+// 约球记录详情
 async function renderTennisDetail(id) {
     const view = $('#view');
     const records = await api('GET','/api/tennis/records').catch(() => []);
@@ -722,7 +842,7 @@ async function renderTennisDetail(id) {
             <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">时长</div><div>${r.duration_minutes || 0} 分钟</div></div>
             <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">费用</div><div>¥${(r.fee||0).toFixed(2)}</div></div>
             ${r.appoint_type ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球类型</div><div>${r.appoint_type}</div></div>` : ''}
-            ${r.match_result ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">比赛成绩</div><div>${r.match_result}</div></div>` : ''}
+            ${r.match_result ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球结果</div><div>${r.match_result}</div></div>` : ''}
         </div>
 
         ${scoreParts.length ? `
@@ -749,6 +869,99 @@ async function renderTennisDetail(id) {
     if (imgs.length) {
         $$('[data-pv]').forEach(img => img.onclick = () => openImagePreview(imgs, parseInt(img.dataset.pv)));
     }
+}
+
+// ========== 网球标签管理（从 records 聚合） ==========
+async function renderTennisTags() {
+    const view = $('#view');
+    const [tags, records] = await Promise.all([
+        api('GET','/api/tennis/tags').catch(() => []),
+        api('GET','/api/tennis/records').catch(() => []),
+    ]);
+    const activeCount = records.filter(r => !r.is_cancelled).length;
+
+    // 按频率分组（高频/中频/低频）
+    const maxCount = tags.length ? tags[0].count : 1;
+    const minCount = tags.length ? tags[tags.length - 1].count : 1;
+    const freqGroup = c => {
+        if (c >= maxCount * 0.6) return 'hot';
+        if (c >= minCount * 2) return 'warm';
+        return 'cool';
+    };
+    const tagStyle = (c) => {
+        const g = freqGroup(c);
+        if (g === 'hot') return { bg: 'bg-gradient-to-br from-amber-400 to-orange-500', text: 'text-white', ring: 'ring-amber-200', size: 'text-base font-semibold', emoji: '🔥' };
+        if (g === 'warm') return { bg: 'bg-gradient-to-br from-emerald-400 to-teal-500', text: 'text-white', ring: 'ring-emerald-200', size: 'text-sm font-medium', emoji: '✨' };
+        return { bg: 'bg-gradient-to-br from-sky-100 to-sky-200', text: 'text-sky-700', ring: 'ring-sky-200', size: 'text-sm', emoji: '🏷️' };
+    };
+
+    // 标签云按钮
+    const cloudHtml = tags.map(t => {
+        const s = tagStyle(t.count);
+        const badgeCls = s.text === 'text-white' ? 'text-white/90' : 'text-sky-600';
+        return `<button data-tname="${t.name}"
+            class="group flex items-center gap-2 px-4 py-2.5 rounded-2xl ${s.bg} ${s.text} ${s.size} ring-1 ring-offset-1 ${s.ring} hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200">
+            <span class="opacity-70 group-hover:opacity-100 transition">${s.emoji}</span>
+            <span>${t.name}</span>
+            <span class="px-1.5 py-0.5 rounded-full bg-black/10 ${badgeCls} text-xs font-bold leading-none">${t.count}</span>
+        </button>`;
+    }).join('');
+
+    // 统计表行
+    const statsHtml = tags.map((t, i) => {
+        const pct = Math.round(t.count / maxCount * 100);
+        return `<div class="flex items-center gap-4 px-4 py-2.5 hover:bg-gray-50 transition cursor-pointer" data-tname2="${t.name}">
+            <div class="w-8 text-xs text-gray-400 shrink-0">#${i + 1}</div>
+            <div class="w-24 text-sm font-medium text-gray-700">${t.name}</div>
+            <div class="flex-1 h-2 bg-gray-100 rounded-full overflow-hidden">
+                <div class="h-full bg-gradient-to-r from-sky-400 to-indigo-500 rounded-full transition-all" style="width:${pct}%"></div>
+            </div>
+            <div class="w-16 text-right text-sm text-gray-500 shrink-0">${t.count} 场</div>
+        </div>`;
+    }).join('');
+
+    // 空状态 HTML
+    const emptyHtml = `<div class="text-center text-gray-400 py-20">
+        <div class="text-5xl mb-3">🏷️</div>
+        <div>暂无标签</div>
+        <div class="text-xs text-gray-300 mt-1">开始记录约球后，这里会自动显示类型标签</div>
+    </div>`;
+
+    // 完整页面（拼接而非嵌套模板字符串）
+    const html = `
+    <div class="mb-6">
+        <h1 class="text-2xl font-bold mb-1">🏷️ 标签管理</h1>
+        <div class="text-sm text-gray-500">
+            从 <span class="font-semibold text-gray-700">${activeCount}</span> 场约球记录自动聚合
+            · 共 <span class="font-semibold text-gray-700">${tags.length}</span> 个标签
+        </div>
+    </div>
+    ` + (tags.length === 0 ? emptyHtml : `
+    <div class="flex items-center gap-4 mb-5 text-xs text-gray-500">
+        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-gradient-to-br from-amber-400 to-orange-500"></span>高频使用</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-gradient-to-br from-emerald-400 to-teal-500"></span>中频</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-gradient-to-br from-sky-100 to-sky-200"></span>低频</span>
+    </div>
+    <div class="flex flex-wrap gap-3">${cloudHtml}</div>
+    <div class="mt-8 bg-white rounded-xl border border-gray-100 overflow-hidden">
+        <div class="px-4 py-3 border-b border-gray-100 text-sm font-semibold text-gray-700 flex items-center gap-2">📊 标签使用统计</div>
+        <div class="divide-y divide-gray-50">${statsHtml}</div>
+    </div>
+    <div class="mt-6 text-xs text-gray-400 bg-gray-50 rounded-lg p-3">
+        💡 标签自动从约球记录的类型字段提取（单打、双打、比赛、畅打、晨练、星联赛等）。点击任一标签可跳转到对应的约球记录。
+    </div>
+    `);
+
+    view.innerHTML = html;
+
+    // 绑定点击 → 跳转到约球记录并自动搜索该标签
+    const goSearch = name => {
+        window.__tennisRecordsState = window.__tennisRecordsState || {};
+        window.__tennisRecordsState.keyword = name;
+        location.hash = '#/tennis';
+    };
+    $$('[data-tname]').forEach(b => b.onclick = () => goSearch(b.dataset.tname));
+    $$('[data-tname2]').forEach(b => b.onclick = () => goSearch(b.dataset.tname2));
 }
 
 // 场地管理
@@ -959,7 +1172,7 @@ async function renderTennisPartners() {
         btn.onclick = e => {
             e.preventDefault(); e.stopPropagation();
             const id = btn.dataset.pdel;
-            if (confirm('确认删除这个球友？（不会影响历史比赛记录）')) {
+            if (confirm('确认删除这个球友？（不会影响历史约球记录）')) {
                 api('DELETE', `/api/tennis/partners/${id}`).then(() => renderTennisPartners());
             }
         };
@@ -979,7 +1192,7 @@ async function renderTennisPartners() {
     });
 }
 
-// ========== 球友比赛记录抽屉 ==========
+// ========== 球友约球记录抽屉 ==========
 function showPartnerDrawer(partner, allRecords) {
     const norm = s => (s || '').trim().replace(/['"`]+$/, '').replace(/^['"`]+/, '').trim().toLowerCase();
     const pname = norm(partner.name);
