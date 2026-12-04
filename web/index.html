@@ -49,12 +49,21 @@
                 <a href="#/diet/tags" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="diet-tags"><span>🏷️</span><span>标签管理</span></a>
                 <a href="#/diet/shops" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="diet-shops"><span>🏪</span><span>商家管理</span></a>
                 <a href="#/diet/recipes" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="diet-recipes"><span>🍳</span><span>菜谱管理</span></a>
+                <a href="#/diet/ingredients" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="diet-ingredients"><span>🥬</span><span>食材管理</span></a>
                 <a href="#/diet/snapshots" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="diet-snapshots"><span>💾</span><span>快照管理</span></a>
+            </nav>
+        </div>
 
-                <div class="pt-2 mt-1 border-t border-gray-50/50">
-                    <a href="#/emr" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="emr"><span>👨‍⚕️</span><span>健康档案</span></a>
-                    <a href="#/emr/stats" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="emr-stats"><span>📊</span><span>健康统计</span></a>
-                </div>
+        <!-- 可折叠分组：🏠 健康档案 -->
+        <div class="mt-3">
+            <button class="group-toggle w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wider hover:text-gray-700" data-group="emr">
+                <span class="flex items-center gap-1.5">🏠 健康档案</span>
+                <span class="chevron transition-transform">▾</span>
+            </button>
+            <nav class="group-items px-3 space-y-1 mt-1" data-group-items="emr">
+                <a href="#/emr" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="emr"><span>👨‍⚕️</span><span>就诊档案</span></a>
+                <a href="#/emr/tags" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="emr-tags"><span>🏷️</span><span>标签管理</span></a>
+                <a href="#/emr/stats" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="emr-stats"><span>📊</span><span>健康统计</span></a>
             </nav>
         </div>
 

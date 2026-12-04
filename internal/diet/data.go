@@ -86,7 +86,8 @@ func InitSchema(db *sql.DB) {
 			total_price REAL NOT NULL DEFAULT 0,
 			purchase_date INTEGER NOT NULL DEFAULT 0,
 			expires_date INTEGER,
-			place TEXT NOT NULL DEFAULT ''
+			place TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT ''
 		);`,
 
 		`CREATE TABLE IF NOT EXISTS snapshots (
@@ -103,6 +104,26 @@ func InitSchema(db *sql.DB) {
 			log.Printf("[diet] init schema error: %v", err)
 		}
 	}
+	// 增量迁移：purchase_records.note 列（2026-12-04 新增）
+	db.Exec("ALTER TABLE purchase_records ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+	// 增量迁移：ingredients.image_uris + purchase_records.image_uris（2026-12-04 图片功能）
+	db.Exec("ALTER TABLE ingredients ADD COLUMN image_uris TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE purchase_records ADD COLUMN image_uris TEXT NOT NULL DEFAULT ''")
+	// 增量迁移：shops 加 branch / address / image_uris（2026-12-04 商家扩展）
+	db.Exec("ALTER TABLE shops ADD COLUMN branch TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE shops ADD COLUMN address TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE shops ADD COLUMN image_uris TEXT NOT NULL DEFAULT ''")
+	// 历史迁移：旧 shops.note 非空的内容其实是分店名 → 移到 branch，note 清空
+	db.Exec("UPDATE shops SET branch = note, note = '' WHERE note != '' AND branch = ''")
+	// 级联修正：shops.name 作为 diet_records.shop_name 的权威源
+	db.Exec(`UPDATE diet_records SET shop_name = (SELECT name FROM shops WHERE shops.id = diet_records.shop_id)
+		WHERE shop_id IS NOT NULL AND shop_id != 0 AND (SELECT name FROM shops WHERE shops.id = diet_records.shop_id) IS NOT NULL`)
+	// 兜底：shop_id=0 的旧记录，用 LIKE 模糊匹配 shops.name（简称 ↔ 完整名）
+	db.Exec(`UPDATE diet_records SET shop_name = (SELECT name FROM shops
+		WHERE shops.name LIKE '%' || diet_records.shop_name || '%'
+		   OR diet_records.shop_name LIKE '%' || shops.name || '%'
+		LIMIT 1)
+		WHERE (shop_id IS NULL OR shop_id = 0) AND shop_name != ''`)
 }
 
 // ImportSnapshotZip 解析快照 zip，解压媒体文件到 mediaRoot，并把 data.json 的数据写入 SQLite。
@@ -185,7 +206,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 	defer tx.Rollback()
 
-	tx.Exec("DELETE FROM diet_records")
 	if arr, ok := doc["records"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO diet_records
 			(id,timestamp,title,meal_type,meal_scene,shop_id,shop_name,tags,image_uris,video_uris,description,notes,recipe_id,dishes)
@@ -220,7 +240,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
-	tx.Exec("DELETE FROM diet_tags")
 	if arr, ok := doc["tags"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO diet_tags (id,name,color_hex,category_id) VALUES(?,?,?,?)`)
 		defer stmt.Close()
@@ -233,21 +252,22 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
-	tx.Exec("DELETE FROM shops")
 	if arr, ok := doc["shops"].([]any); ok {
-		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO shops (id,name,note,visit_count,last_visit_at,created_at) VALUES(?,?,?,?,?,?)`)
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO shops
+			(id,name,branch,address,note,image_uris,visit_count,last_visit_at,created_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			stmt.Exec(int64d(o["id"]), strd(o["name"]), strd(o["note"]),
+			stmt.Exec(int64d(o["id"]), strd(o["name"]), strd(o["branch"]), strd(o["address"]),
+				strd(o["note"]), strd(o["imageUris"]),
 				int64d(o["visitCount"]), int64d(o["lastVisitAt"]), int64d(o["createdAt"]))
 		}
 	}
 
-	tx.Exec("DELETE FROM diet_recipes")
 	if arr, ok := doc["recipes"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO diet_recipes
 			(id,name,description,image_uris,video_uris,steps,notes,created_at,updated_at)
@@ -266,7 +286,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
-	tx.Exec("DELETE FROM tag_categories")
 	if arr, ok := doc["categories"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tag_categories (id,name,sort_order) VALUES(?,?,?)`)
 		defer stmt.Close()
@@ -279,9 +298,53 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
+	// ---- Ingredients ----
+	if arr, ok := doc["ingredients"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO ingredients (id,name,category,default_unit,note,image_uris) VALUES(?,?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]), strd(o["name"]),
+				strd(o["category"], "其他"), strd(o["defaultUnit"], "g"),
+				strd(o["note"]), strd(o["imageUris"]),
+			)
+		}
+	}
+
+	// ---- Purchase Records ----
+	if arr, ok := doc["purchases"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO purchase_records
+			(id,ingredient_id,ingredient_name,quantity,unit,price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			var expires any = nil
+			if v, ok := o["expiresDate"]; ok && v != nil {
+				ev := int64d(v)
+				if ev != 0 {
+					expires = ev
+				}
+			}
+			stmt.Exec(
+				int64d(o["id"]), int64d(o["ingredientId"]), strd(o["ingredientName"]),
+				float64d(o["quantity"]), strd(o["unit"], "份"),
+				float64d(o["pricePerUnit"]), float64d(o["totalPrice"]),
+				int64d(o["purchaseDate"]), expires,
+				strd(o["place"]), strd(o["note"]), strd(o["imageUris"]),
+			)
+		}
+	}
+
 	// ---- EMR 模块 ----
 	// patients
-	tx.Exec("DELETE FROM patients")
 	if arr, ok := doc["emrPatients"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO patients (id,name,relationship,is_hidden) VALUES(?,?,?,?)`)
 		defer stmt.Close()
@@ -299,25 +362,23 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	// tags（EMR 独立于 diet_tags，用 emrTags 字段）
-	tx.Exec("DELETE FROM tags")
 	if arr, ok := doc["emrTags"].([]any); ok {
-		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tags (id,name) VALUES(?,?)`)
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tags (id,name,color) VALUES(?,?,?)`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			stmt.Exec(int64d(o["id"]), strd(o["name"]))
+			stmt.Exec(int64d(o["id"]), strd(o["name"]), strd(o["color"], "#2196F3"))
 		}
 	}
 
 	// medical_records
-	tx.Exec("DELETE FROM medical_records")
 	if arr, ok := doc["emrRecords"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO medical_records
-			(id,patient_id,date,hospital_name,department,total_cost,insurance_paid,self_paid,symptoms,diagnosis,notes,tags)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+			(id,patient_id,date,title,hospital_name,department,total_cost,insurance_paid,self_paid,symptoms,diagnosis,notes,tags)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
@@ -328,6 +389,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 				int64d(o["id"]),
 				int64d(o["patientId"]),
 				int64d(o["date"]),
+				strd(o["title"]),
 				strd(o["hospitalName"]),
 				strd(o["department"]),
 				float64d(o["totalCost"]),
@@ -342,18 +404,46 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	// medical_images
-	tx.Exec("DELETE FROM medical_images")
 	if arr, ok := doc["emrImages"].([]any); ok {
-		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO medical_images (id,record_id,file_name,sort_order) VALUES(?,?,?,?)`)
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO medical_images
+			(id,patient_id,record_id,file_name,sort_order,timestamp,type)
+			VALUES(?,?,?,?,?,?,?)`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
-			stmt.Exec(int64d(o["id"]), int64d(o["recordId"]), emrImageFileName(o), int64d(o["sortOrder"]))
+			var patientID, recordID sql.NullInt64
+			if v, ok := o["patientId"].(float64); ok && v != 0 {
+				patientID = sql.NullInt64{Int64: int64(v), Valid: true}
+			}
+			if v, ok := o["recordId"].(float64); ok && v != 0 {
+				recordID = sql.NullInt64{Int64: int64(v), Valid: true}
+			}
+			fileName := emrImageFileName(o)
+			ts := int64d(o["timestamp"])
+			if ts == 0 {
+				ts = int64(time.Now().Unix())
+			}
+			typ, _ := o["type"].(string)
+			if typ == "" {
+				typ = "Report"
+			}
+			stmt.Exec(int64d(o["id"]), patientID, recordID, fileName, int64d(o["sortOrder"]), ts, typ)
 		}
 	}
+
+	// ===== 级联修正：shops 导入顺序可能后于 diet_records，
+	// 用最新 shops.name 统一覆盖 diet_records.shop_name，避免双向同步时旧名反向覆盖新名 =====
+	tx.Exec(`UPDATE diet_records SET shop_name = (SELECT name FROM shops WHERE shops.id = diet_records.shop_id)
+		WHERE shop_id IS NOT NULL AND shop_id != 0 AND (SELECT name FROM shops WHERE shops.id = diet_records.shop_id) IS NOT NULL`)
+	// 兜底：shop_id=0 的旧记录，用 LIKE 模糊匹配
+	tx.Exec(`UPDATE diet_records SET shop_name = (SELECT name FROM shops
+		WHERE shops.name LIKE '%' || diet_records.shop_name || '%'
+		   OR diet_records.shop_name LIKE '%' || shops.name || '%'
+		LIMIT 1)
+		WHERE (shop_id IS NULL OR shop_id = 0) AND shop_name != ''`)
 
 	return tx.Commit()
 }
@@ -734,19 +824,20 @@ func mergeDietData(db *sql.DB, doc map[string]any, mediaPrefix string) error {
 	rows.Close()
 	doc["categories"] = cats
 
-	rows, err = db.Query(`SELECT id,name,note,visit_count,last_visit_at,created_at FROM shops`)
+	rows, err = db.Query(`SELECT id,name,branch,address,note,image_uris,visit_count,last_visit_at,created_at FROM shops`)
 	if err != nil {
 		return err
 	}
 	shops := []any{}
 	for rows.Next() {
 		var id, visitCount, lastVisitAt, createdAt int64
-		var name, note string
-		if err := rows.Scan(&id, &name, &note, &visitCount, &lastVisitAt, &createdAt); err != nil {
+		var name, branch, addr, note, imgUris string
+		if err := rows.Scan(&id, &name, &branch, &addr, &note, &imgUris, &visitCount, &lastVisitAt, &createdAt); err != nil {
 			continue
 		}
 		shops = append(shops, map[string]any{
-			"id": id, "name": name, "note": note,
+			"id": id, "name": name, "branch": branch, "address": addr,
+			"note": note, "imageUris": imgUris,
 			"visitCount": visitCount, "lastVisitAt": lastVisitAt, "createdAt": createdAt,
 		})
 	}
@@ -773,6 +864,65 @@ func mergeDietData(db *sql.DB, doc map[string]any, mediaPrefix string) error {
 	}
 	rows.Close()
 	doc["recipes"] = recipes
+
+	// ---- Ingredients ----
+	rows, err = db.Query(`SELECT id,name,category,default_unit,note,image_uris FROM ingredients`)
+	if err != nil {
+		return err
+	}
+	ings := []any{}
+	for rows.Next() {
+		var id int64
+		var name, category, unit, note, imageUris string
+		if err := rows.Scan(&id, &name, &category, &unit, &note, &imageUris); err != nil {
+			continue
+		}
+		ings = append(ings, map[string]any{
+			"id":          id,
+			"name":        name,
+			"category":    category,
+			"defaultUnit": unit,
+			"note":        note,
+			"imageUris":   imageUris,
+		})
+	}
+	rows.Close()
+	doc["ingredients"] = ings
+
+	// ---- Purchase Records ----
+	rows, err = db.Query(`SELECT id,ingredient_id,ingredient_name,quantity,unit,price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris FROM purchase_records`)
+	if err != nil {
+		return err
+	}
+	purchases := []any{}
+	for rows.Next() {
+		var id, ingID, pDate int64
+		var ingName, unit, place, note, imageUris string
+		var qty, ppu, tp float64
+		var eDate sql.NullInt64
+		if err := rows.Scan(&id, &ingID, &ingName, &qty, &unit, &ppu, &tp, &pDate, &eDate, &place, &note, &imageUris); err != nil {
+			continue
+		}
+		p := map[string]any{
+			"id":            id,
+			"ingredientId":  ingID,
+			"ingredientName": ingName,
+			"quantity":      qty,
+			"unit":          unit,
+			"pricePerUnit":  ppu,
+			"totalPrice":    tp,
+			"purchaseDate":  pDate,
+			"place":         place,
+			"note":          note,
+			"imageUris":     imageUris,
+		}
+		if eDate.Valid {
+			p["expiresDate"] = eDate.Int64
+		}
+		purchases = append(purchases, p)
+	}
+	rows.Close()
+	doc["purchases"] = purchases
 	return nil
 }
 
@@ -793,36 +943,39 @@ func mergeEmrData(db *sql.DB, doc map[string]any, emrPrefix string) error {
 	rows.Close()
 	doc["emrPatients"] = patients
 
-	rows, err = db.Query(`SELECT id,name FROM tags`)
+	rows, err = db.Query(`SELECT id,name,color FROM tags`)
 	if err != nil {
 		return err
 	}
 	tags := []any{}
 	for rows.Next() {
 		var id int64
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var name, color string
+		if err := rows.Scan(&id, &name, &color); err != nil {
 			continue
 		}
-		tags = append(tags, map[string]any{"id": id, "name": name, "color": "#2196F3"})
+		if color == "" {
+			color = "#2196F3"
+		}
+		tags = append(tags, map[string]any{"id": id, "name": name, "color": color})
 	}
 	rows.Close()
 	doc["emrTags"] = tags
 
-	rows, err = db.Query(`SELECT id,patient_id,date,hospital_name,department,total_cost,insurance_paid,self_paid,symptoms,diagnosis,notes,tags FROM medical_records`)
+	rows, err = db.Query(`SELECT id,patient_id,date,title,hospital_name,department,total_cost,insurance_paid,self_paid,symptoms,diagnosis,notes,tags FROM medical_records`)
 	if err != nil {
 		return err
 	}
 	records := []any{}
 	for rows.Next() {
 		var id, patientID, date int64
-		var hospital, dept, symptoms, diagnosis, notes, tagsStr string
+		var title, hospital, dept, symptoms, diagnosis, notes, tagsStr string
 		var total, insurance, selfPaid float64
-		if err := rows.Scan(&id, &patientID, &date, &hospital, &dept, &total, &insurance, &selfPaid, &symptoms, &diagnosis, &notes, &tagsStr); err != nil {
+		if err := rows.Scan(&id, &patientID, &date, &title, &hospital, &dept, &total, &insurance, &selfPaid, &symptoms, &diagnosis, &notes, &tagsStr); err != nil {
 			continue
 		}
 		records = append(records, map[string]any{
-			"id": id, "patientId": patientID, "date": date,
+			"id": id, "patientId": patientID, "date": date, "title": title,
 			"hospitalName": hospital, "department": dept,
 			"totalCost": total, "insurancePaid": insurance, "selfPaid": selfPaid,
 			"symptoms": symptoms, "diagnosis": diagnosis, "notes": notes, "tags": tagsStr,
@@ -831,26 +984,36 @@ func mergeEmrData(db *sql.DB, doc map[string]any, emrPrefix string) error {
 	rows.Close()
 	doc["emrRecords"] = records
 
-	rows, err = db.Query(`SELECT i.id, r.patient_id, i.record_id, i.file_name, r.date
-		FROM medical_images i JOIN medical_records r ON r.id = i.record_id`)
+	rows, err = db.Query(`SELECT id,patient_id,record_id,file_name,timestamp,type FROM medical_images`)
 	if err != nil {
 		return err
 	}
 	images := []any{}
 	for rows.Next() {
-		var id, patientID, recordID, date int64
-		var fileName string
-		if err := rows.Scan(&id, &patientID, &recordID, &fileName, &date); err != nil {
+		var id int64
+		var patientID, recordID sql.NullInt64
+		var fileName, typ string
+		var ts int64
+		if err := rows.Scan(&id, &patientID, &recordID, &fileName, &ts, &typ); err != nil {
 			continue
 		}
 		if strings.TrimSpace(fileName) == "" {
 			continue
 		}
-		images = append(images, map[string]any{
-			"id": id, "patientId": patientID, "recordId": recordID,
-			"localPath": emrPrefix + filepath.Base(fileName),
-			"timestamp": date, "type": "Report",
-		})
+		if typ == "" {
+			typ = "Report"
+		}
+		imgObj := map[string]any{
+			"id": id, "localPath": emrPrefix + filepath.Base(fileName),
+			"timestamp": ts, "type": typ,
+		}
+		if patientID.Valid {
+			imgObj["patientId"] = patientID.Int64
+		}
+		if recordID.Valid {
+			imgObj["recordId"] = recordID.Int64
+		}
+		images = append(images, imgObj)
 	}
 	rows.Close()
 	doc["emrImages"] = images

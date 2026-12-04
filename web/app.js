@@ -1,6 +1,8 @@
 // ========== 工具 ==========
 const $ = (s, c = document) => c.querySelector(s);
 const $$ = (s, c = document) => [...c.querySelectorAll(s)];
+let _tennisMonthOffset = 0;  // 仪表盘网球日历翻月偏移（以当前月为基准）
+let _weatherDayOffset = 0;   // 仪表盘天气翻日偏移
 const fmtSize = b => b < 1024 ? b+'B' : b<1024*1024 ? (b/1024).toFixed(1)+'KB' : (b/1024/1024).toFixed(1)+'MB';
 const fmtTime = (u, f='YYYY-MM-DD HH:mm') => {
     if (!u) return '';
@@ -69,12 +71,13 @@ async function route() {
     const id = parts[2];
 
     try {
-        if (page === 'home' || page === '') return renderDashboard();
+        if (page === 'home' || page === '') { _tennisMonthOffset = 0; return renderDashboard(); }
         if (page === 'diet') {
             if (sub === 'photos') return renderDietPhotos();
             if (sub === 'tags') return renderTags();
             if (sub === 'shops') return renderShops();
             if (sub === 'recipes') return renderRecipes();
+            if (sub === 'ingredients') return renderIngredients();
             if (sub === 'snapshots') return renderDietSnapshots();
             if (sub === 'new') return renderRecordForm(null);
             if (sub === 'edit') return renderRecordForm(id);
@@ -108,6 +111,7 @@ async function route() {
         }
         if (page === 'emr') {
             if (sub === 'stats') return renderEmrStats();
+            if (sub === 'tags') return renderEmrTags();
             if (sub === 'patient') return renderEmrPatientRecords(id);
             if (sub === 'detail') return renderEmrRecordDetail(id);
             return renderEmrPatients();
@@ -792,7 +796,13 @@ async function refreshDashboardInBg() {
 function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, trip: tripAll }) {
 
     const today = new Date();
-    const y = today.getFullYear(), m = today.getMonth();
+    // 根据 offset 计算实际渲染的年月（允许翻到过去 24 个月 / 未来 24 个月）
+    const todayMonth = today.getFullYear() * 12 + today.getMonth();
+    const offsetMonth = Math.max(-24, Math.min(24, _tennisMonthOffset));
+    const targetMonth = todayMonth + offsetMonth;
+    const y = Math.floor(targetMonth / 12);
+    const m = targetMonth % 12;
+    const showingCurrentMonth = offsetMonth === 0;
 
     // === 卡片 1: 天气 ===
     const weatherHtml = renderWeatherCard(weather);
@@ -839,13 +849,20 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
             const d = el.dataset.day;
             if (!d) return;
             location.hash = '#/tennis';
-            // 触发搜索：等 renderTennisRecords 跑完后
             setTimeout(() => {
                 const input = $('#searchInput');
                 if (input) { input.value = `${y}-${String(m+1).padStart(2,'0')}-${d}`; input.dispatchEvent(new Event('input')); }
             }, 50);
         };
     });
+
+    // 日历翻月 ← → 回到今天
+    const prevBtn = $('[data-cal-prev]');
+    const nextBtn = $('[data-cal-next]');
+    const todayBtn = $('[data-cal-today]');
+    if (prevBtn) prevBtn.onclick = () => { _tennisMonthOffset = Math.max(-24, _tennisMonthOffset - 1); renderDashboard(); };
+    if (nextBtn) nextBtn.onclick = () => { _tennisMonthOffset = Math.min(24, _tennisMonthOffset + 1); renderDashboard(); };
+    if (todayBtn) todayBtn.onclick = () => { _tennisMonthOffset = 0; renderDashboard(); };
 }
 
 // WMO Weather code → {icon, desc, dayOnly}
@@ -911,6 +928,9 @@ function renderWeatherCard(w) {
 // 网球月历卡片
 function renderTennisMonthCard(records, year, month, courts) {
     const valid = (records || []).filter(r => r.is_cancelled === 0 && r.timestamp);
+    // 是否当前月（用于"回到今天"按钮和提示标签）
+    const _now = new Date();
+    const showingCurrentMonth = _now.getFullYear() === year && _now.getMonth() === month;
     // court_id → {name, location}
     const courtById = Object.fromEntries((courts||[]).map(c => [c.id, {name: c.name, location: c.location || ''}]));
     // 只取当月的
@@ -936,14 +956,15 @@ function renderTennisMonthCard(records, year, month, courts) {
     for (let d = 1; d <= daysInMonth; d++) {
         const list = byDay[d] || [];
         const isToday = today.getFullYear() === year && today.getMonth() === month && today.getDate() === d;
-        const eventsHtml = list.slice(0,2).map(r => {
+        const maxDots = 5;
+        const eventsHtml = list.slice(0, maxDots).map(r => {
             const atCls = r.appoint_type === '陪练' ? 'bg-amber-400' : 'bg-emerald-400';
-            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block mx-0.5"></span>`;
+            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block mx-[2px]"></span>`;
         }).join('');
         cells += `
-        <div data-day="${d}" class="h-9 rounded-md ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
+        <div data-day="${d}" class="h-11 rounded-md ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
             <span class="text-xs ${isToday?'text-blue-600 font-bold':'text-gray-600'}">${d}</span>
-            ${list.length ? `<div class="mt-0.5 flex">${eventsHtml}${list.length>2?'<span class="text-[8px] text-gray-400">+</span>':''}</div>` : ''}
+            ${list.length ? `<div class="mt-1 flex items-center">${eventsHtml}${list.length>maxDots?`<span class="text-[9px] text-gray-400 ml-0.5">+${list.length-maxDots}</span>`:''}</div>` : ''}
         </div>`;
     }
 
@@ -1006,7 +1027,12 @@ function renderTennisMonthCard(records, year, month, courts) {
     return `
     <div class="bg-white rounded-2xl border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-4">
-            <h2 class="font-bold text-gray-800 flex items-center gap-2">🎾 约球日历 · ${year}年${month+1}月</h2>
+            <div class="flex items-center gap-1">
+                <button data-cal-prev class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="上个月">‹</button>
+                <h2 class="font-bold text-gray-800 flex items-center gap-2 px-1">🎾 ${year}年${month+1}月</h2>
+                <button data-cal-next class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="下个月">›</button>
+                ${!showingCurrentMonth ? `<button data-cal-today class="ml-1 text-[11px] text-blue-500 hover:underline underline">回到今天</button>` : ''}
+            </div>
             <a href="#/tennis" class="text-xs text-blue-500 hover:underline">全部记录 →</a>
         </div>
         <div class="grid grid-cols-7 gap-1 mb-2">
@@ -1024,24 +1050,38 @@ function renderTennisMonthCard(records, year, month, courts) {
 function renderTripCard(tickets) {
     const all = tickets || [];
     const types = [
-        { key: 'PLANE', icon: '✈️', label: '飞机', bg: 'from-sky-500 to-cyan-500', dot: 'bg-sky-400' },
-        { key: 'TRAIN', icon: '🚄', label: '火车', bg: 'from-blue-500 to-indigo-500', dot: 'bg-blue-400' },
-        { key: 'CAR',   icon: '🚗', label: '汽车', bg: 'from-amber-500 to-orange-500', dot: 'bg-amber-400' },
+        { key: 'PLANE', icon: '✈️', label: '飞机', dot: 'bg-sky-400' },
+        { key: 'TRAIN', icon: '🚄', label: '火车', dot: 'bg-blue-400' },
+        { key: 'CAR',   icon: '🚗', label: '汽车', dot: 'bg-amber-400' },
     ];
 
-    // 每种取最近一条
+    // 每种取最近一条（包括已归档的——归档只是列表折叠标记，"最近出行"看的是真正的最近）
     const latestByType = {};
     all.forEach(t => {
         if (!types.find(x => x.key === t.type)) return;
-        if (t.is_archived) return;
         const cur = latestByType[t.type];
-        if (!cur || (t.travel_date || '') > (cur.travel_date || '')) {
-            latestByType[t.type] = t;
-        }
+        if (!cur || (t.travel_date || '') > (cur.travel_date || '')) latestByType[t.type] = t;
     });
 
     const hasAny = Object.keys(latestByType).length > 0;
-    const total = all.filter(t => !t.is_archived).length;
+    const total = all.length;
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
+
+    // 找全局最新/最旧
+    const allLatest = hasAny ? Object.values(latestByType).sort((a,b) => (b.travel_date||'').localeCompare(a.travel_date||'')) : [];
+    const newest = allLatest[0];  // 最近的一条
+    const oldest = allLatest[allLatest.length - 1];  // 最远的一条
+
+    // 计算距今天数
+    function daysFromNow(dateStr) {
+        if (!dateStr) return null;
+        // dateStr 可能是 "2024-10-06" 或带时间的 ISO
+        const d = new Date(dateStr.includes('T') ? dateStr : dateStr + 'T00:00:00');
+        d.setHours(0,0,0,0);
+        const t = new Date(todayStr + 'T00:00:00');
+        return Math.round((d - t) / 86400000);
+    }
 
     if (!hasAny) {
         return `
@@ -1057,12 +1097,51 @@ function renderTripCard(tickets) {
         </div>`;
     }
 
+    // 汇总条："上次出行 12 天前 / 下次出行 还有 3 天"
+    let summaryHtml = '';
+    if (newest) {
+        const diff = daysFromNow(newest.travel_date);
+        if (diff !== null) {
+            if (diff < 0) {
+                const ago = -diff;
+                const desc = newest.from_name && newest.to_name ? `${newest.from_name}→${newest.to_name}` : '';
+                summaryHtml = `<div class="mb-3 px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-50 to-sky-50 flex items-center justify-between">
+                    <div>
+                        <div class="text-[10px] text-indigo-400 uppercase tracking-wide font-semibold">上次出行</div>
+                        <div class="text-xs text-gray-500 mt-0.5">${newest.type === 'PLANE' ? '✈️' : newest.type === 'TRAIN' ? '🚄' : '🚗'} ${desc}</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="text-lg font-bold text-indigo-600 tabular-nums">${ago}<span class="text-[10px] font-normal ml-0.5">天前</span></div>
+                        <div class="text-[10px] text-gray-400">${newest.travel_date}</div>
+                    </div>
+                </div>`;
+            } else if (diff === 0) {
+                summaryHtml = `<div class="mb-3 px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 flex items-center justify-between">
+                    <div class="text-xs text-emerald-700 font-semibold">🎉 今天就要出发！</div>
+                    <div class="text-[10px] text-emerald-500">${newest.from_name} → ${newest.to_name}</div>
+                </div>`;
+            } else {
+                summaryHtml = `<div class="mb-3 px-3 py-2 rounded-xl bg-gradient-to-r from-amber-50 to-orange-50 flex items-center justify-between">
+                    <div>
+                        <div class="text-[10px] text-amber-500 uppercase tracking-wide font-semibold">下次出行</div>
+                        <div class="text-xs text-gray-500 mt-0.5">${newest.type === 'PLANE' ? '✈️' : newest.type === 'TRAIN' ? '🚄' : '🚗'} ${newest.from_name}→${newest.to_name}</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="text-lg font-bold text-amber-600 tabular-nums">${diff}<span class="text-[10px] font-normal ml-0.5">天后</span></div>
+                        <div class="text-[10px] text-gray-400">${newest.travel_date}</div>
+                    </div>
+                </div>`;
+            }
+        }
+    }
+
     return `
     <div class="bg-white rounded-2xl border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-3">
             <h3 class="text-sm font-semibold text-gray-700 flex items-center gap-1.5">✈️ 最近出行</h3>
             <a href="#/trip" class="text-[11px] text-blue-500 hover:underline">全部票根 →</a>
         </div>
+        ${summaryHtml}
         <div class="space-y-2.5">
             ${types.map(t => {
                 const tic = latestByType[t.key];
@@ -1072,18 +1151,31 @@ function renderTripCard(tickets) {
                 const to = tic.to_name || '—';
                 const dep = tic.departure_time || '';
                 const arr = tic.arrival_time || '';
+                const diff = daysFromNow(td);
+                let diffLabel = '', diffCls = '';
+                if (diff !== null) {
+                    if (diff < 0) { diffLabel = `${-diff} 天前`; diffCls = 'text-gray-500'; }
+                    else if (diff === 0) { diffLabel = '今天'; diffCls = 'text-red-500 font-bold'; }
+                    else { diffLabel = `${diff} 天后`; diffCls = 'text-amber-600 font-semibold'; }
+                }
                 return `
                 <div class="relative pl-7 pb-2 last:pb-0 border-l-2 border-gray-100 last:border-transparent">
-                    <div class="absolute -left-[5px] top-0 w-2.5 h-2.5 rounded-full ${t.dot} ring-2 ring-white"></div>
-                    <div class="flex items-center justify-between">
-                        <div class="flex items-center gap-2">
-                            <span class="text-lg">${t.icon}</span>
-                            <div>
-                                <div class="text-sm font-semibold text-gray-800">${from} <span class="text-gray-400 font-normal mx-1">→</span> ${to}</div>
-                                <div class="text-[11px] text-gray-400 mt-0.5">${td}${dep && arr ? ` · ${dep} → ${arr}` : ''}</div>
+                    <div class="absolute -left-[5px] top-1 w-2.5 h-2.5 rounded-full ${t.dot} ring-2 ring-white"></div>
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-start gap-2 min-w-0">
+                            <span class="text-lg leading-none pt-0.5">${t.icon}</span>
+                            <div class="min-w-0">
+                                <div class="text-sm font-semibold text-gray-800 truncate">${from} <span class="text-gray-400 font-normal mx-1">→</span> ${to}</div>
+                                <div class="mt-0.5 flex items-center gap-2 text-[11px]">
+                                    <span class="font-bold text-gray-700 tabular-nums">${td}</span>
+                                    ${dep && arr ? `<span class="text-gray-400">· ${dep} → ${arr}</span>` : ''}
+                                </div>
                             </div>
                         </div>
-                        ${tic.price > 0 ? `<div class="text-[11px] text-gray-500">¥${Number(tic.price).toFixed(0)}</div>` : ''}
+                        <div class="text-right shrink-0">
+                            ${diffLabel ? `<div class="text-[11px] ${diffCls} font-semibold">${diffLabel}</div>` : ''}
+                            ${tic.price > 0 ? `<div class="text-[11px] text-gray-400 mt-0.5">¥${Number(tic.price).toFixed(0)}</div>` : ''}
+                        </div>
                     </div>
                 </div>`;
             }).join('')}
@@ -1363,6 +1455,9 @@ async function renderRecordForm(id) {
     const isEdit = !!id;
     let r = null;
     if (isEdit) r = await api('GET','/api/diet/records/'+id);
+    // 图片路径列表（保留旧值或从编辑记录读取）
+    const imagePaths = String(r?.imageUris || '').split('\n').filter(s=>s.trim());
+    const videoPaths = String(r?.videoUris || '').split('\n').filter(s=>s.trim());
 
     view.innerHTML = `
     <div class="mb-4 flex items-center gap-2">
@@ -1395,6 +1490,19 @@ async function renderRecordForm(id) {
                 <label class="text-xs text-gray-500">商家名称（可选）</label>
                 <input id="f_shopName" value="${(r?.shopName||'').replace(/"/g,'&quot;')}" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="例如：肯德基 · 朝阳店">
             </div>
+
+            <!-- 图片上传 -->
+            <div>
+                <label class="text-xs text-gray-500">图片（可选，支持多张）</label>
+                <div class="mt-1 flex items-center gap-3">
+                    <label class="px-3 py-1.5 bg-gray-100 rounded-lg text-sm cursor-pointer hover:bg-gray-200">+ 选择图片
+                        <input id="f_file" type="file" accept="image/*" multiple class="hidden">
+                    </label>
+                    <span id="f_uploading" class="text-xs text-gray-400 hidden">上传中…</span>
+                </div>
+                <div id="f_imgs" class="mt-2 flex flex-wrap gap-2"></div>
+            </div>
+
             <div>
                 <label class="text-xs text-gray-500">标签（换行分隔）</label>
                 <textarea id="f_tags" rows="2" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="高蛋白&#10;低碳水">${r?.tags||''}</textarea>
@@ -1415,6 +1523,28 @@ async function renderRecordForm(id) {
         </div>
     </div>`;
 
+    // 渲染图片预览
+    const renderImgs = () => {
+        $('#f_imgs').innerHTML = imagePaths.map((p,idx) => `
+            <div class="relative group" style="width:72px;height:72px;">
+                <img src="${mediaUrl(p)}" class="w-full h-full object-cover rounded-lg border" loading="lazy">
+                <button data-idx="${idx}" class="_fdel absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100">×</button>
+            </div>`).join('');
+        document.querySelectorAll('#f_imgs ._fdel').forEach(btn => {
+            btn.onclick = () => { imagePaths.splice(Number(btn.dataset.idx),1); renderImgs(); };
+        });
+    };
+    renderImgs();
+
+    $('#f_file').onchange = async (e) => {
+        $('#f_uploading').classList.remove('hidden');
+        const paths = await uploadMediaFiles(e.target.files);
+        imagePaths.push(...paths);
+        e.target.value = '';
+        $('#f_uploading').classList.add('hidden');
+        renderImgs();
+    };
+
     $('#f_save').onclick = async () => {
         const title = $('#f_title').value.trim();
         const body = {
@@ -1424,6 +1554,9 @@ async function renderRecordForm(id) {
             shopName: $('#f_shopName').value.trim(),
             tags: $('#f_tags').value.trim(),
             description: $('#f_desc').value.trim(), notes: $('#f_notes').value.trim(),
+            imageUris: imagePaths.join('\n'),
+            videoUris: r?.videoUris || '',  // 视频暂不做前端编辑，保留旧值
+            dishes: r?.dishes || '',        // dishes 暂不做前端编辑，保留旧值
         };
         await api(isEdit?'PUT':'POST', '/api/diet/records/'+body.id, body);
         location.hash = '#/diet/detail/'+body.id;
@@ -1569,36 +1702,117 @@ async function renderShops() {
     </div>
     <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
         ${shops.length === 0 ? '<div class="text-center text-gray-400 py-10">暂无商家</div>' : `
-        <table class="w-full text-sm">
-            <thead class="text-gray-400 border-b border-gray-100">
-                <tr><th class="text-left py-2">名称</th><th class="text-left py-2">备注</th><th class="text-right py-2">到访</th><th class="py-2"></th></tr>
-            </thead>
-            <tbody>
-                ${shops.map(s => `
-                <tr class="border-b border-gray-50">
-                    <td class="py-3 font-medium">${s.name}</td>
-                    <td class="py-3 text-gray-500">${s.note||''}</td>
-                    <td class="py-3 text-right">
-                        <span class="badge bg-primary/10 text-primary">${s.visitCount}</span>
-                    </td>
-                    <td class="py-3 text-right">
-                        <button data-sdel="${s.id}" class="text-xs text-red-400 hover:text-red-600">删除</button>
-                    </td>
-                </tr>`).join('')}
-            </tbody>
-        </table>`}
+        <div class="space-y-3">
+            ${shops.map(s => `
+            <div class="shop-card flex items-center gap-3 p-3 border border-gray-100 rounded-xl hover:border-emerald-300 transition" data-id="${s.id}">
+                ${imageThumbHtml(s.imageUris||'', 'shrink-0', 56)}
+                <div class="flex-1 min-w-0">
+                    <div class="font-medium text-gray-800">${s.name}${s.branch ? ` · <span class="text-gray-400 text-sm">${s.branch}</span>` : ''}</div>
+                    <div class="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
+                        <span class="badge bg-primary/10 text-primary">去过 ${s.visitCount} 次</span>
+                        ${s.address ? `<span class="text-gray-400 truncate">📍 ${s.address}</span>` : ''}
+                    </div>
+                </div>
+                <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
+                    <button data-sedit="${s.id}" class="text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
+                    <button data-sdel="${s.id}" class="text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
+                </div>
+            </div>`).join('')}
+        </div>`}
     </div>`;
-    $('#_addShop').onclick = async () => {
-        const name = prompt('商家名称');
-        if (!name) return;
-        await api('POST','/api/diet/shops/'+Date.now(), { id: Date.now(), name, createdAt: Math.floor(Date.now()/1000) });
-        route();
-    };
+    $('#_addShop').onclick = () => openShopForm(null, renderShops);
+    $$('[data-sedit]').forEach(b => b.onclick = async () => {
+        const s = shops.find(x => String(x.id) === String(b.dataset.sedit));
+        if (s) openShopForm(s, renderShops);
+    });
     $$('[data-sdel]').forEach(b => b.onclick = async () => {
         if (!(await confirmDialog('删除此商家？','删除',true))) return;
         await api('DELETE','/api/diet/shops/'+b.dataset.sdel);
-        route();
+        renderShops();
     });
+}
+
+// ========== 商家表单 ==========
+function openShopForm(existing, refresh) {
+    const isEdit = !!existing;
+    const s = existing || { name:'', branch:'', address:'', note:'', imageUris:'', visitCount:0 };
+    const imagePaths = String(s.imageUris || '').split('\n').filter(p=>p.trim());
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" id="_sf">
+        <div class="bg-white rounded-2xl w-full max-w-md p-5">
+            <h3 class="text-lg font-bold mb-4">${isEdit ? '编辑商家' : '新增商家'}</h3>
+            <div class="space-y-3">
+                <div>
+                    <label class="text-xs text-gray-500">商家名称 *</label>
+                    <input id="_sf_name" value="${s.name||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm focus:border-emerald-500 focus:outline-none" placeholder="如：老王面馆">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">分店（可选）</label>
+                    <input id="_sf_branch" value="${s.branch||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm focus:border-emerald-500 focus:outline-none" placeholder="如：朝阳店、望京店">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">备注（可选）</label>
+                    <input id="_sf_note" value="${s.note||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="招牌菜、偏好…">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">地址（可选）</label>
+                    <input id="_sf_addr" value="${s.address||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="详细地址">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">图片（门头 / 小票，可多张）</label>
+                    <div class="mt-1 flex items-center gap-3">
+                        <label class="px-3 py-1.5 bg-gray-100 rounded-lg text-sm cursor-pointer hover:bg-gray-200">+ 选择图片
+                            <input id="_sf_file" type="file" accept="image/*" multiple class="hidden">
+                        </label>
+                        <span id="_sf_uploading" class="text-xs text-gray-400 hidden">上传中…</span>
+                    </div>
+                    <div id="_sf_imgs" class="mt-2 flex flex-wrap gap-2"></div>
+                </div>
+            </div>
+            <div class="flex gap-2 mt-5">
+                <button id="_sf_cancel" class="flex-1 px-4 py-2 border rounded-lg text-sm">取消</button>
+                <button id="_sf_save" class="flex-1 px-4 py-2 bg-emerald-500 text-white rounded-lg text-sm font-medium">保存</button>
+            </div>
+        </div>
+    </div>`;
+    const close = () => root.innerHTML = '';
+    const renderImgs = () => {
+        $('#_sf_imgs').innerHTML = imagePaths.map((p,idx) => `
+            <div class="relative group" style="width:72px;height:72px;">
+                <img src="${mediaUrl(p)}" class="w-full h-full object-cover rounded-lg border" loading="lazy">
+                <button data-idx="${idx}" class="_sf_del absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100">×</button>
+            </div>`).join('');
+        document.querySelectorAll('#_sf_imgs ._sf_del').forEach(btn => {
+            btn.onclick = () => { imagePaths.splice(Number(btn.dataset.idx),1); renderImgs(); };
+        });
+    };
+    renderImgs();
+    $('#_sf_file').onchange = async (e) => {
+        $('#_sf_uploading').classList.remove('hidden');
+        const paths = await uploadMediaFiles(e.target.files);
+        imagePaths.push(...paths);
+        e.target.value = '';
+        $('#_sf_uploading').classList.add('hidden');
+        renderImgs();
+    };
+    $('#_sf_cancel').onclick = close;
+    $('#_sf_save').onclick = async () => {
+        const name = $('#_sf_name').value.trim();
+        if (!name) { alert('请输入名称'); return; }
+        const body = {
+            id: isEdit ? s.id : Date.now(),
+            name,
+            branch: $('#_sf_branch').value.trim(),
+            address: $('#_sf_addr').value.trim(),
+            note: $('#_sf_note').value.trim(),
+            imageUris: imagePaths.join('\n'),
+            visitCount: s.visitCount || 0,
+            createdAt: s.createdAt || Math.floor(Date.now()/1000),
+        };
+        await api(isEdit ? 'PUT' : 'POST', '/api/diet/shops/'+body.id, body);
+        close(); refresh();
+    };
 }
 
 // ========== 菜谱管理 ==========
@@ -1627,6 +1841,386 @@ async function renderRecipes() {
         const r = await api('GET','/api/diet/recipes/'+id);
         alert(`【${r.name}】\n\n${r.description||''}\n\n步骤:\n${r.steps||''}\n\n备注:\n${r.notes||''}`);
     });
+}
+
+// ========== 食材管理 ==========
+const INGREDIENT_CATEGORIES = ['蔬菜','肉类','蛋奶','主食','调料','水产','水果','零食','饮料','日用','其他'];
+const INGREDIENT_UNITS = ['g','kg','个','份','ml','L','包','瓶','袋','盒','只'];
+
+// ========== 图片相关 Helper ==========
+function mediaUrl(path) {
+    if (!path) return '';
+    return `/api/media/stored/${path}`;
+}
+function primaryImage(uris) {
+    if (!uris) return '';
+    const first = String(uris).split('\n').find(s => s.trim());
+    return first ? mediaUrl(first) : '';
+}
+async function uploadMediaFiles(fileList) {
+    const results = [];
+    for (const f of fileList) {
+        const fd = new FormData();
+        fd.append('file', f);
+        try {
+            const res = await fetch('/api/diet/media/upload', { method: 'POST', body: fd });
+            if (res.ok) {
+                const arr = await res.json();
+                arr.forEach(r => results.push(r.path));
+            }
+        } catch (_) {}
+    }
+    return results;
+}
+function imageThumbHtml(uris, className='', size=60) {
+    const url = primaryImage(uris);
+    if (!url) return '';
+    return `<img src="${url}" class="${className}" style="width:${size}px;height:${size}px;object-fit:cover;border-radius:8px;" loading="lazy">`;
+}
+function imagePreviewList(uris, namePrefix) {
+    if (!uris) return '';
+    return String(uris).split('\n').filter(s=>s.trim()).map((p,i) => `
+        <div class="relative group" style="width:72px;height:72px;">
+            <img src="${mediaUrl(p)}" class="w-full h-full object-cover rounded-lg border" loading="lazy">
+            <button data-del="${namePrefix}_img_${i}" class="absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 hover:opacity-100">×</button>
+        </div>`).join('');
+}
+
+async function renderIngredients() {
+    const view = $('#view');
+    const [ingredients, purchases] = await Promise.all([
+        api('GET','/api/diet/ingredients').catch(() => []),
+        api('GET','/api/diet/purchases').catch(() => []),
+    ]);
+    view.innerHTML = `
+    <div class="mb-5 flex items-center justify-between">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🥬 食材管理</h1>
+            <p class="text-sm text-gray-500 mt-1">食材库 · 采购记录（${ingredients.length} 种食材 · ${purchases.length} 条购买）</p>
+        </div>
+        <button id="add-ingredient-btn" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium">+ 新增食材</button>
+    </div>
+
+    <!-- Tab 切换 -->
+    <div class="flex gap-1 mb-4 bg-gray-100 p-1 rounded-lg w-fit">
+        <button id="tab-ing" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm">食材库</button>
+        <button id="tab-pur" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">采购记录</button>
+    </div>
+
+    <div id="pane-ing">
+        ${ingredients.length ? `
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+            ${groupBy(ingredients, 'category').map(([cat, list]) => `
+            <div class="col-span-full">
+                <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2 mt-2">${cat} · ${list.length}</h3>
+            </div>
+            ${list.map(ing => `
+            <div class="ing-card bg-white rounded-xl border border-gray-100 p-3 hover:border-emerald-300 transition flex gap-3" data-id="${ing.id}">
+                ${imageThumbHtml(ing.imageUris||'', 'shrink-0', 60)}
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-start justify-between">
+                        <div class="font-medium text-gray-800 truncate">${ing.name}</div>
+                        <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
+                            <button class="ing-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
+                            <button class="ing-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
+                        </div>
+                    </div>
+                    <div class="text-xs text-gray-400 mt-0.5">默认 ${ing.defaultUnit}</div>
+                    ${ing.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">${ing.note}</div>` : ''}
+                </div>
+            </div>
+            `).join('')}
+            `).join('')}
+        </div>
+        ` : '<div class="text-center text-gray-400 py-16">还没有食材，点右上角 + 新增吧</div>'}
+    </div>
+
+    <div id="pane-pur" hidden>
+        <div class="mb-3 flex justify-end">
+            <button id="add-pur-btn" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium">+ 新增采购</button>
+        </div>
+        ${purchases.length ? `
+        <div class="space-y-2">
+            ${purchases.map(p => {
+                const d = new Date(p.purchaseDate);
+                const dateStr = d.toLocaleDateString('zh-CN', {month:'2-digit',day:'2-digit'});
+                const weekday = ['日','一','二','三','四','五','六'][d.getDay()];
+                return `
+                <div class="pur-card bg-white rounded-xl border border-gray-100 p-4 flex items-center gap-3 hover:border-emerald-300 transition" data-id="${p.id}">
+                    ${imageThumbHtml(p.imageUris||'', 'shrink-0', 50)}
+                    <div class="shrink-0 w-14 text-center">
+                        <div class="text-lg font-bold text-gray-700">${dateStr}</div>
+                        <div class="text-xs text-gray-400">周${weekday}</div>
+                    </div>
+                    <div class="flex-1 min-w-0">
+                        <div class="font-medium text-gray-800 truncate">${p.ingredientName}</div>
+                        <div class="text-xs text-gray-500 mt-0.5">
+                            ${p.quantity} ${p.unit}
+                            ${p.pricePerUnit > 0 ? ` · ¥${p.pricePerUnit}/${p.unit}` : ''}
+                            ${p.place ? ` · ${p.place}` : ''}
+                        </div>
+                        ${p.note ? `<div class="text-xs text-gray-400 mt-1 truncate">${p.note}</div>` : ''}
+                    </div>
+                    <div class="shrink-0 text-right">
+                        <div class="font-bold text-emerald-600">¥${Number(p.totalPrice).toFixed(2)}</div>
+                        ${p.expiresDate ? `<div class="text-xs text-amber-500 mt-0.5">保质期 ${new Date(p.expiresDate).toLocaleDateString('zh-CN')}</div>` : ''}
+                    </div>
+                    <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
+                        <button class="pur-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
+                        <button class="pur-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>
+        ` : '<div class="text-center text-gray-400 py-16">还没有采购记录</div>'}
+    </div>`;
+
+    // Tab 切换
+    $('#tab-ing').onclick = () => {
+        $('#pane-ing').hidden = false; $('#pane-pur').hidden = true;
+        $('#tab-ing').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm';
+        $('#tab-pur').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700';
+    };
+    $('#tab-pur').onclick = () => {
+        $('#pane-ing').hidden = true; $('#pane-pur').hidden = false;
+        $('#tab-pur').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm';
+        $('#tab-ing').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700';
+    };
+
+    // 食材 CRUD
+    $('#add-ingredient-btn').onclick = () => openIngredientForm(null, ingredients);
+    $$('.ing-edit-btn').forEach(b => b.onclick = async () => {
+        const id = b.closest('.ing-card').dataset.id;
+        openIngredientForm(ingredients.find(i => String(i.id) === id), ingredients);
+    });
+    $$('.ing-del-btn').forEach(b => b.onclick = async () => {
+        const id = b.closest('.ing-card').dataset.id;
+        if (!confirm('确定删除这个食材？')) return;
+        await api('DELETE', `/api/diet/ingredients/${id}`);
+        renderIngredients();
+    });
+
+    // 采购 CRUD
+    $('#add-pur-btn').onclick = () => openPurchaseForm(null, ingredients);
+    $$('.pur-edit-btn').forEach(b => b.onclick = async () => {
+        const id = b.closest('.pur-card').dataset.id;
+        openPurchaseForm(purchases.find(p => String(p.id) === id), ingredients);
+    });
+    $$('.pur-del-btn').forEach(b => b.onclick = async () => {
+        const id = b.closest('.pur-card').dataset.id;
+        if (!confirm('确定删除这条采购记录？')) return;
+        await api('DELETE', `/api/diet/purchases/${id}`);
+        renderIngredients();
+    });
+}
+
+// ========== 食材表单 ==========
+function openIngredientForm(existing, allIngredients) {
+    const isEdit = !!existing;
+    const i = existing || { name:'', category:'其他', defaultUnit:'g', note:'', imageUris:'' };
+    const imagePaths = String(i.imageUris || '').split('\n').filter(s=>s.trim());
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" id="_if">
+        <div class="bg-white rounded-2xl w-full max-w-md p-5">
+            <h3 class="text-lg font-bold mb-4">${isEdit ? '编辑食材' : '新增食材'}</h3>
+            <div class="space-y-3">
+                <div>
+                    <label class="text-xs text-gray-500">名称 *</label>
+                    <input id="_if_name" value="${i.name}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm focus:border-emerald-500 focus:outline-none" placeholder="如：五花肉">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs text-gray-500">分类</label>
+                        <select id="_if_cat" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                            ${INGREDIENT_CATEGORIES.map(c => `<option ${c===i.category?'selected':''}>${c}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500">默认单位</label>
+                        <select id="_if_unit" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                            ${INGREDIENT_UNITS.map(u => `<option ${u===i.defaultUnit?'selected':''}>${u}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">备注</label>
+                    <input id="_if_note" value="${i.note||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="可选">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">图片（可选，支持多张）</label>
+                    <div class="mt-1 flex items-center gap-3">
+                        <label class="px-3 py-1.5 bg-gray-100 rounded-lg text-sm cursor-pointer hover:bg-gray-200">+ 选择图片
+                            <input id="_if_file" type="file" accept="image/*" multiple class="hidden">
+                        </label>
+                        <span id="_if_uploading" class="text-xs text-gray-400 hidden">上传中…</span>
+                    </div>
+                    <div id="_if_imgs" class="mt-2 flex flex-wrap gap-2"></div>
+                </div>
+            </div>
+            <div class="flex gap-2 mt-5">
+                <button id="_if_cancel" class="flex-1 px-4 py-2 border rounded-lg text-sm">取消</button>
+                <button id="_if_save" class="flex-1 px-4 py-2 bg-emerald-500 text-white rounded-lg text-sm font-medium">保存</button>
+            </div>
+        </div>
+    </div>`;
+    const close = () => root.innerHTML = '';
+    const renderImgs = () => {
+        $('#_if_imgs').innerHTML = imagePaths.map((p,idx) => `
+            <div class="relative group" style="width:72px;height:72px;">
+                <img src="${mediaUrl(p)}" class="w-full h-full object-cover rounded-lg border" loading="lazy">
+                <button data-idx="${idx}" class="_if_del absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100">×</button>
+            </div>`).join('');
+        document.querySelectorAll('#_if_imgs ._if_del').forEach(btn => {
+            btn.onclick = () => { imagePaths.splice(Number(btn.dataset.idx),1); renderImgs(); };
+        });
+    };
+    renderImgs();
+    $('#_if_file').onchange = async (e) => {
+        $('#_if_uploading').classList.remove('hidden');
+        const paths = await uploadMediaFiles(e.target.files);
+        imagePaths.push(...paths);
+        e.target.value = '';
+        $('#_if_uploading').classList.add('hidden');
+        renderImgs();
+    };
+    $('#_if_cancel').onclick = close;
+    $('#_if_save').onclick = async () => {
+        const name = $('#_if_name').value.trim();
+        if (!name) { alert('请输入名称'); return; }
+        const body = {
+            id: isEdit ? i.id : undefined,
+            name,
+            category: $('#_if_cat').value,
+            defaultUnit: $('#_if_unit').value,
+            note: $('#_if_note').value,
+            imageUris: imagePaths.join('\n'),
+        };
+        const url = isEdit ? `/api/diet/ingredients/${i.id}` : '/api/diet/ingredients';
+        await api(isEdit ? 'PUT' : 'POST', url, body);
+        close(); renderIngredients();
+    };
+}
+
+// ========== 采购表单 ==========
+function openPurchaseForm(existing, ingredients) {
+    const isEdit = !!existing;
+    const p = existing || { ingredientId:0, ingredientName:'', quantity:0, unit:'份', pricePerUnit:0, totalPrice:0, purchaseDate: Date.now(), expiresDate:null, place:'', note:'', imageUris:'' };
+    const imagePaths = String(p.imageUris || '').split('\n').filter(s=>s.trim());
+    const d = new Date(p.purchaseDate || Date.now());
+    const dateStr = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    const ed = p.expiresDate ? new Date(p.expiresDate) : null;
+    const expStr = ed ? `${ed.getFullYear()}-${String(ed.getMonth()+1).padStart(2,'0')}-${String(ed.getDate()).padStart(2,'0')}` : '';
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" id="_pf">
+        <div class="bg-white rounded-2xl w-full max-w-lg p-5 max-h-[90vh] overflow-y-auto">
+            <h3 class="text-lg font-bold mb-4">${isEdit ? '编辑采购记录' : '新增采购'}</h3>
+            <div class="space-y-3">
+                <div>
+                    <label class="text-xs text-gray-500">食材 *</label>
+                    <input id="_pf_name" value="${p.ingredientName}" list="_pf_ing_list" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm focus:border-emerald-500 focus:outline-none" placeholder="输入名称或从下拉选择">
+                    <datalist id="_pf_ing_list">${ingredients.map(i => `<option value="${i.name}">`).join('')}</datalist>
+                </div>
+                <div class="grid grid-cols-3 gap-3">
+                    <div>
+                        <label class="text-xs text-gray-500">数量</label>
+                        <input id="_pf_qty" type="number" step="0.01" value="${p.quantity}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500">单位</label>
+                        <select id="_pf_unit" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                            ${INGREDIENT_UNITS.map(u => `<option ${u===p.unit?'selected':''}>${u}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500">单价(¥)</label>
+                        <input id="_pf_ppu" type="number" step="0.01" value="${p.pricePerUnit}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs text-gray-500">总价(¥) *</label>
+                        <input id="_pf_tp" type="number" step="0.01" value="${p.totalPrice}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm font-bold text-emerald-600">
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500">购买日期</label>
+                        <input id="_pf_date" type="date" value="${dateStr}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs text-gray-500">购买地点</label>
+                        <input id="_pf_place" value="${p.place||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="超市 / 菜市场 / 线上">
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500">保质期到期</label>
+                        <input id="_pf_exp" type="date" value="${expStr}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                    </div>
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">备注</label>
+                    <input id="_pf_note" value="${p.note||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="可选">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500">图片（可选，小票 / 实物照片）</label>
+                    <div class="mt-1 flex items-center gap-3">
+                        <label class="px-3 py-1.5 bg-gray-100 rounded-lg text-sm cursor-pointer hover:bg-gray-200">+ 选择图片
+                            <input id="_pf_file" type="file" accept="image/*" multiple class="hidden">
+                        </label>
+                        <span id="_pf_uploading" class="text-xs text-gray-400 hidden">上传中…</span>
+                    </div>
+                    <div id="_pf_imgs" class="mt-2 flex flex-wrap gap-2"></div>
+                </div>
+            </div>
+            <div class="flex gap-2 mt-5">
+                <button id="_pf_cancel" class="flex-1 px-4 py-2 border rounded-lg text-sm">取消</button>
+                <button id="_pf_save" class="flex-1 px-4 py-2 bg-emerald-500 text-white rounded-lg text-sm font-medium">保存</button>
+            </div>
+        </div>
+    </div>`;
+    const close = () => root.innerHTML = '';
+    const renderImgs = () => {
+        $('#_pf_imgs').innerHTML = imagePaths.map((p,idx) => `
+            <div class="relative group" style="width:72px;height:72px;">
+                <img src="${mediaUrl(p)}" class="w-full h-full object-cover rounded-lg border" loading="lazy">
+                <button data-idx="${idx}" class="_pf_del absolute -top-1 -right-1 w-5 h-5 bg-red-500 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100">×</button>
+            </div>`).join('');
+        document.querySelectorAll('#_pf_imgs ._pf_del').forEach(btn => {
+            btn.onclick = () => { imagePaths.splice(Number(btn.dataset.idx),1); renderImgs(); };
+        });
+    };
+    renderImgs();
+    $('#_pf_file').onchange = async (e) => {
+        $('#_pf_uploading').classList.remove('hidden');
+        const paths = await uploadMediaFiles(e.target.files);
+        imagePaths.push(...paths);
+        e.target.value = '';
+        $('#_pf_uploading').classList.add('hidden');
+        renderImgs();
+    };
+    $('#_pf_cancel').onclick = close;
+    $('#_pf_save').onclick = async () => {
+        const name = $('#_pf_name').value.trim();
+        if (!name) { alert('请输入食材名称'); return; }
+        const body = {
+            id: isEdit ? p.id : undefined,
+            ingredientId: isEdit ? p.ingredientId : 0,
+            ingredientName: name,
+            quantity: Number($('#_pf_qty').value) || 0,
+            unit: $('#_pf_unit').value,
+            pricePerUnit: Number($('#_pf_ppu').value) || 0,
+            totalPrice: Number($('#_pf_tp').value) || 0,
+            purchaseDate: new Date($('#_pf_date').value).getTime(),
+            expiresDate: $('#_pf_exp').value ? new Date($('#_pf_exp').value).getTime() : null,
+            place: $('#_pf_place').value,
+            note: $('#_pf_note').value,
+            imageUris: imagePaths.join('\n'),
+        };
+        const url = isEdit ? `/api/diet/purchases/${p.id}` : '/api/diet/purchases';
+        await api(isEdit ? 'PUT' : 'POST', url, body);
+        close(); renderIngredients();
+    };
 }
 
 // ========== 快照管理 ==========
@@ -3698,9 +4292,10 @@ async function renderEmrPatients() {
 
 async function renderEmrPatientRecords(id) {
     const view = $('#view');
-    const [records, patient] = await Promise.all([
+    const [records, patient, generalImages] = await Promise.all([
         api('GET',`/api/emr/records?patient_id=${id}`).catch(() => []),
         api('GET',`/api/emr/patients/${id}`).catch(() => null),
+        api('GET',`/api/emr/images?patient_id=${id}`).catch(() => []),
     ]);
 
     const pname = patient?.name || '患者';
@@ -3717,17 +4312,32 @@ async function renderEmrPatientRecords(id) {
         <button id="emr-new-btn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建记录</button>
     </div>
 
+    ${generalImages.length ? `
+    <div class="mb-6">
+        <div class="flex items-center gap-2 mb-3">
+            <span class="text-lg">📁</span>
+            <h2 class="text-sm font-semibold text-gray-700">家属资料档案</h2>
+            <span class="text-xs text-gray-400">${generalImages.length} 张</span>
+        </div>
+        <div class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-2">
+            ${generalImages.map(img => `
+            <img src="${img.url}" data-emr-gi="${img.url}" loading="lazy" class="aspect-square w-full object-cover rounded-lg bg-gray-100 cursor-zoom-in hover:ring-2 hover:ring-blue-400 transition" onerror="this.style.display='none'">
+            `).join('')}
+        </div>
+    </div>` : ''}
+
     ${records.length ? `
     <div class="space-y-3">
         ${records.map(r => `
         <a href="#/emr/detail/${r.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow hover:border-blue-200 transition block">
             <div class="flex items-start justify-between gap-3">
                 <div class="flex-1 min-w-0">
+                    <div class="text-sm font-semibold text-gray-800 mb-1">${r.title || r.hospital_name || '未填医院'}</div>
                     <div class="flex items-center gap-2 mb-1">
-                        <span class="text-sm font-semibold text-gray-800">${r.hospital_name || '未填医院'}</span>
-                        ${r.department ? `<span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded">${r.department}</span>` : ''}
+                        <span class="text-xs text-gray-400">${fmtDateEmr(r.date)}</span>
+                        ${r.hospital_name && r.title ? `<span class="text-xs text-gray-500">${r.hospital_name}${r.department ? ' · ' + r.department : ''}</span>` : ''}
+                        ${r.department && !r.title ? `<span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded">${r.department}</span>` : ''}
                     </div>
-                    <div class="text-xs text-gray-500">${fmtDateEmr(r.date)}</div>
                     ${r.diagnosis ? `<div class="text-xs text-gray-700 mt-2 truncate">诊断：${r.diagnosis}</div>` : ''}
                     ${r.symptoms ? `<div class="text-xs text-gray-400 mt-0.5 truncate">症状：${r.symptoms}</div>` : ''}
                     ${r.tags ? `<div class="flex flex-wrap gap-1 mt-2">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-[10px] px-1.5 py-0.5 bg-gray-100 text-gray-500 rounded">#${t.trim()}</span>`).join('')}</div>` : ''}
@@ -3746,6 +4356,9 @@ async function renderEmrPatientRecords(id) {
     </div>`}`;
 
     $('#emr-new-btn').onclick = () => openEmrRecordForm(patient?.id);
+    // 家属档案图灯箱（跟就诊记录详情页的 openImagePreview 复用）
+    const giUrls = generalImages.map(i => i.url);
+    $$('[data-emr-gi]').forEach((el, idx) => { el.onclick = () => openImagePreview(giUrls, idx); });
 }
 
 // 新建/编辑就诊记录表单（字段与手机端 AddRecordScreen 保持一致）
@@ -3792,9 +4405,14 @@ async function openEmrRecordForm(presetPatientId, existing) {
                         <input type="date" id="emr-f-date" value="${dateInit}" class="${inputCls}">
                     </div>
                     <div class="md:col-span-2">
-                        <label class="${labelCls}">医院名称</label>
-                        <input type="text" id="emr-f-hospital" value="${escHtml(isEdit ? existing.hospital_name : '')}" class="${inputCls}" placeholder="如：上海市第一人民医院">
+                        <label class="${labelCls}">标题（可选）</label>
+                        <input type="text" id="emr-f-title" value="${escHtml(isEdit ? existing.title : '')}" class="${inputCls}" placeholder="如：感冒发烧、年度体检">
                     </div>
+                </div>
+
+                <div>
+                    <label class="${labelCls}">医院名称</label>
+                    <input type="text" id="emr-f-hospital" value="${escHtml(isEdit ? existing.hospital_name : '')}" class="${inputCls}" placeholder="如：上海市第一人民医院">
                 </div>
 
                 <div>
@@ -3939,6 +4557,7 @@ async function openEmrRecordForm(presetPatientId, existing) {
         const body = {
             patient_id: Number($('#emr-f-patient').value),
             date: new Date(dateStr + 'T00:00:00').getTime(),
+            title: $('#emr-f-title').value.trim(),
             hospital_name: $('#emr-f-hospital').value.trim(),
             department: $('#emr-f-dept').value.trim(),
             total_cost: Number($('#emr-f-total').value) || 0,
@@ -4003,9 +4622,10 @@ async function renderEmrRecordDetail(id) {
         <div class="bg-gradient-to-r from-rose-50 to-pink-50 border-b border-rose-100 p-6">
             <div class="flex items-start justify-between">
                 <div>
-                    <h2 class="text-xl font-bold text-gray-800">${r.hospital_name || '未填医院'}</h2>
+                    <h2 class="text-xl font-bold text-gray-800">${r.title || r.hospital_name || '未填医院'}</h2>
                     <div class="flex items-center gap-2 mt-2 text-sm text-gray-600">
                         <span>${fmtDateEmr(r.date)}</span>
+                        ${r.hospital_name && r.title ? `<span class="text-gray-300">·</span><span>${r.hospital_name}</span>` : ''}
                         ${r.department ? `<span class="text-gray-300">·</span><span>${r.department}</span>` : ''}
                         <span class="text-gray-300">·</span>
                         <span>${r.patient_name || '—'}</span>
@@ -4068,6 +4688,151 @@ async function renderEmrRecordDetail(id) {
     });
 }
 
+async function renderEmrTags() {
+    const view = $('#view');
+    const COLOR_PRESETS = [
+        '#EF4444','#F97316','#F59E0B','#EAB308',
+        '#84CC16','#22C55E','#10B981','#14B8A6',
+        '#06B6D4','#0EA5E9','#3B82F6','#6366F1',
+        '#8B5CF6','#A855F7','#D946EF','#EC4899',
+        '#6B7280','#374151',
+    ];
+    let tags = await api('GET','/api/emr/tags').catch(() => []);
+    // 顺便看看就诊记录里哪些标签名被引用了
+    const records = await api('GET','/api/emr/records').catch(() => []);
+    const tagUsage = {};
+    records.forEach(r => {
+        (r.tags || '').split(',').map(s => s.trim()).filter(Boolean).forEach(t => {
+            tagUsage[t] = (tagUsage[t] || 0) + 1;
+        });
+    });
+
+    const renderList = () => `
+    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+        ${tags.map(t => {
+            const used = tagUsage[t.name] || 0;
+            return `<div class="bg-white rounded-xl border border-gray-200 p-3 hover:shadow-md transition group" data-tag="${t.id}">
+                <div class="flex items-center gap-2">
+                    <span class="w-3 h-3 rounded-full border border-white shadow shrink-0" style="background:${t.color || '#2196F3'}"></span>
+                    <span class="font-medium text-gray-800 truncate flex-1" title="${t.name}">${t.name}</span>
+                </div>
+                <div class="flex items-center justify-between mt-2">
+                    <span class="text-[11px] text-gray-400">${used ? `用于 ${used} 条记录` : '未使用'}</span>
+                    <div class="opacity-0 group-hover:opacity-100 transition flex gap-1">
+                        <button onclick="editTag(${t.id})" class="text-xs px-2 py-1 text-blue-600 hover:bg-blue-50 rounded">编辑</button>
+                        <button onclick="deleteTag(${t.id})" class="text-xs px-2 py-1 text-red-500 hover:bg-red-50 rounded">删除</button>
+                    </div>
+                </div>
+            </div>`;
+        }).join('')}
+        ${tags.length === 0 ? `<div class="col-span-full text-center py-10 text-gray-400 text-sm">
+            <div class="text-5xl mb-3">🏷️</div>
+            <div>还没有标签，点右上角"添加标签"开始吧</div>
+        </div>` : ''}
+    </div>`;
+
+    view.innerHTML = `
+    <div class="flex items-center justify-between mb-5">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🏷️ 标签管理</h1>
+            <p class="text-gray-400 text-sm mt-1">为就诊记录分类标记，与手机端数据同步</p>
+        </div>
+        <button onclick="showTagEditor()" class="bg-blue-500 text-white px-5 py-2 rounded-lg hover:bg-blue-600 text-sm font-medium shadow-sm">
+            + 添加标签
+        </button>
+    </div>
+
+    <div id="tagList">${renderList()}</div>
+
+    <!-- 编辑器 Modal -->
+    <div id="tagModal" class="hidden fixed inset-0 z-50 flex items-center justify-center modal-backdrop">
+        <div class="bg-white rounded-2xl shadow-2xl w-96 max-w-[92vw]">
+            <div class="px-5 py-4 border-b border-gray-100">
+                <h3 id="tagModalTitle" class="font-semibold text-gray-800">添加标签</h3>
+            </div>
+            <div class="p-5 space-y-4">
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">标签名称</label>
+                    <input id="tagInputName" type="text" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none" placeholder="如：体检 / 复诊 / 急诊">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500 mb-2 block">标签颜色</label>
+                    <div class="flex flex-wrap gap-2">
+                        ${COLOR_PRESETS.map((c,i) => `<button type="button" onclick="selectTagColor('${c}')" class="tag-color-swatch w-7 h-7 rounded-full border-2 border-white shadow hover:scale-110 transition" style="background:${c}"></button>`).join('')}
+                    </div>
+                    <div class="mt-2 flex items-center gap-2">
+                        <input id="tagInputColor" type="color" value="#2196F3" class="w-10 h-8 rounded cursor-pointer border border-gray-200">
+                        <span id="tagColorPreview" class="text-xs text-gray-500">#2196F3</span>
+                    </div>
+                </div>
+            </div>
+            <div class="px-5 py-4 border-t border-gray-100 flex gap-2 justify-end">
+                <button onclick="closeTagEditor()" class="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
+                <button onclick="saveTag()" class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">保存</button>
+            </div>
+        </div>
+    </div>`;
+
+    let editingId = null;
+    let selectedColor = '#2196F3';
+
+    window.showTagEditor = function(id) {
+        editingId = id || null;
+        document.getElementById('tagModalTitle').textContent = id ? '编辑标签' : '添加标签';
+        const nameInput = document.getElementById('tagInputName');
+        const colorInput = document.getElementById('tagInputColor');
+        if (id) {
+            const t = tags.find(x => x.id === id);
+            nameInput.value = t?.name || '';
+            selectedColor = t?.color || '#2196F3';
+        } else {
+            nameInput.value = '';
+            selectedColor = '#2196F3';
+        }
+        colorInput.value = selectedColor;
+        document.getElementById('tagColorPreview').textContent = selectedColor;
+        document.getElementById('tagModal').classList.remove('hidden');
+        setTimeout(() => nameInput.focus(), 50);
+    };
+    window.closeTagEditor = function() {
+        document.getElementById('tagModal').classList.add('hidden');
+    };
+    window.selectTagColor = function(c) {
+        selectedColor = c;
+        document.getElementById('tagInputColor').value = c;
+        document.getElementById('tagColorPreview').textContent = c;
+    };
+    window.saveTag = async function() {
+        const name = document.getElementById('tagInputName').value.trim();
+        if (!name) { alert('请输入标签名称'); return; }
+        const body = { name, color: selectedColor };
+        try {
+            if (editingId) {
+                await api('PUT', `/api/emr/tags/${editingId}`, body);
+            } else {
+                await api('POST', '/api/emr/tags', body);
+            }
+            tags = await api('GET','/api/emr/tags').catch(() => []);
+            document.getElementById('tagList').innerHTML = renderList();
+            closeTagEditor();
+        } catch(e) { alert('保存失败: ' + e.message); }
+    };
+    window.editTag = function(id) { showTagEditor(id); };
+    window.deleteTag = async function(id) {
+        const t = tags.find(x => x.id === id);
+        const used = tagUsage[t.name] || 0;
+        const msg = used
+            ? `标签"${t.name}"在 ${used} 条就诊记录中使用中，删除后这些记录的标签字段仍会保留名字。确定删除？`
+            : `确定删除标签"${t.name}"？`;
+        if (!confirm(msg)) return;
+        try {
+            await api('DELETE', `/api/emr/tags/${id}`);
+            tags = await api('GET','/api/emr/tags').catch(() => []);
+            document.getElementById('tagList').innerHTML = renderList();
+        } catch(e) { alert('删除失败: ' + e.message); }
+    };
+}
+
 async function renderEmrStats() {
     const view = $('#view');
     const [patients, records, stats] = await Promise.all([
@@ -4115,21 +4880,21 @@ async function renderEmrStats() {
     </div>
 
     <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
-        <div class="bg-gradient-to-br from-rose-500 to-pink-500 rounded-2xl p-5 text-white">
-            <div class="text-xs opacity-80">档案人数</div>
-            <div class="text-3xl font-bold mt-1">${stats.patients}</div>
+        <div class="bg-rose-100 border border-rose-200 rounded-2xl p-5">
+            <div class="text-xs text-rose-500 font-medium">档案人数</div>
+            <div class="text-3xl font-extrabold mt-1 text-rose-700">${stats.patients}</div>
         </div>
-        <div class="bg-gradient-to-br from-blue-500 to-indigo-500 rounded-2xl p-5 text-white">
-            <div class="text-xs opacity-80">就诊次数</div>
-            <div class="text-3xl font-bold mt-1">${stats.records}</div>
+        <div class="bg-blue-100 border border-blue-200 rounded-2xl p-5">
+            <div class="text-xs text-blue-500 font-medium">就诊次数</div>
+            <div class="text-3xl font-extrabold mt-1 text-blue-700">${stats.records}</div>
         </div>
-        <div class="bg-gradient-to-br from-emerald-500 to-teal-500 rounded-2xl p-5 text-white">
-            <div class="text-xs opacity-80">累计花费</div>
-            <div class="text-3xl font-bold mt-1">¥${fmtMoney(stats.total_cost)}</div>
+        <div class="bg-emerald-100 border border-emerald-200 rounded-2xl p-5">
+            <div class="text-xs text-emerald-600 font-medium">累计花费</div>
+            <div class="text-3xl font-extrabold mt-1 text-emerald-700">¥${fmtMoney(stats.total_cost)}</div>
         </div>
-        <div class="bg-gradient-to-br from-amber-500 to-orange-500 rounded-2xl p-5 text-white">
-            <div class="text-xs opacity-80">涉及医院</div>
-            <div class="text-3xl font-bold mt-1">${Object.keys(byHospital).length}</div>
+        <div class="bg-amber-100 border border-amber-200 rounded-2xl p-5">
+            <div class="text-xs text-amber-600 font-medium">涉及医院</div>
+            <div class="text-3xl font-extrabold mt-1 text-amber-700">${Object.keys(byHospital).length}</div>
         </div>
     </div>
 

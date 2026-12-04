@@ -8,9 +8,11 @@ import (
 	_ "modernc.org/sqlite" // 纯 Go 实现，无需 CGO
 )
 
-// Open 打开（或创建）一个 SQLite 文件，自动启用 WAL 模式提升并发读。
+// Open 打开（或创建）一个 SQLite 文件。
+// 用 DELETE 模式（传统 rollback journal）而非 WAL：单机低并发场景下 DELETE 更稳，
+// 不会因为异常退出留下孤儿 WAL/SHM 文件导致下次打开报 disk I/O error。
 func Open(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}

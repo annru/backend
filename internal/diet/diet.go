@@ -50,6 +50,17 @@ func Register(mux *http.ServeMux, db *sql.DB, storageDir string) {
 	mux.HandleFunc("/api/diet/recipes", recipesList(db))
 	mux.HandleFunc("/api/diet/recipes/", recipeOne(db))
 	mux.HandleFunc("/api/diet/photos", photosList(db, storageDir))
+
+	// ---- Ingredients ----
+	mux.HandleFunc("/api/diet/ingredients", ingredientsList(db))
+	mux.HandleFunc("/api/diet/ingredients/", ingredientOne(db))
+
+	// ---- Purchase Records ----
+	mux.HandleFunc("/api/diet/purchases", purchasesList(db))
+	mux.HandleFunc("/api/diet/purchases/", purchaseOne(db))
+
+	// ---- Media Upload（网页端食材/采购图片上传） ----
+	mux.HandleFunc("/api/diet/media/upload", mediaUploadHandler(db, storageDir))
 }
 
 // ===================== 快照 =====================
@@ -73,6 +84,10 @@ func snapshotUpload(db *sql.DB, storageDir string) http.HandlerFunc {
 			http.Error(w, "only .zip", 400)
 			return
 		}
+		// 给每次上传加唯一后缀，避免 cleanupOld 把所有同名记录的物理文件都删掉
+		ext := filepath.Ext(fileName)
+		base := strings.TrimSuffix(fileName, ext)
+		fileName = fmt.Sprintf("%s_%d%s", base, time.Now().UnixNano(), ext)
 		tmpPath := filepath.Join(storageDir, fileName+".part")
 		dst, err := os.Create(tmpPath)
 		if err != nil {
@@ -448,7 +463,8 @@ func categoryOne(db *sql.DB) http.HandlerFunc {
 
 func shopsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query("SELECT id,name,note,visit_count,last_visit_at,created_at FROM shops ORDER BY visit_count DESC, id DESC")
+		rows, err := db.Query(`SELECT id,name,branch,address,note,image_uris,visit_count,last_visit_at,created_at
+			FROM shops ORDER BY visit_count DESC, id DESC`)
 		if err != nil {
 			http.Error(w, "db error", 500)
 			return
@@ -457,10 +473,11 @@ func shopsList(db *sql.DB) http.HandlerFunc {
 		list := []map[string]any{}
 		for rows.Next() {
 			var id, visit, lastVisit, created int64
-			var name, note string
-			if rows.Scan(&id, &name, &note, &visit, &lastVisit, &created) == nil {
+			var name, branch, addr, note, imgUris string
+			if rows.Scan(&id, &name, &branch, &addr, &note, &imgUris, &visit, &lastVisit, &created) == nil {
 				list = append(list, map[string]any{
-					"id": id, "name": name, "note": note,
+					"id": id, "name": name, "branch": branch, "address": addr,
+					"note": note, "imageUris": imgUris,
 					"visitCount": visit, "lastVisitAt": lastVisit, "createdAt": created,
 				})
 			}
@@ -478,15 +495,34 @@ func shopOne(db *sql.DB) http.HandlerFunc {
 		case http.MethodPut, http.MethodPost:
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
-			q := `INSERT OR REPLACE INTO shops (id,name,note,visit_count,last_visit_at,created_at) VALUES(?,?,?,?,?,?)`
+			newID := idVal(body["id"], id)
+			newName := strVal(body["name"])
+			// 取出旧 name，用于判断是否需要同步 diet_records.shop_name
+			var oldName string
+			db.QueryRow("SELECT name FROM shops WHERE id=?", newID).Scan(&oldName)
+
+			q := `INSERT OR REPLACE INTO shops
+				(id,name,branch,address,note,image_uris,visit_count,last_visit_at,created_at)
+				VALUES(?,?,?,?,?,?,?,?,?)`
 			_, err := db.Exec(q,
-				idVal(body["id"], id), strVal(body["name"]), strVal(body["note"]),
-				numVal(body["visitCount"], 0), numVal(body["lastVisitAt"], 0),
+				newID,
+				newName,
+				strVal(body["branch"]),
+				strVal(body["address"]),
+				strVal(body["note"]),
+				strVal(body["imageUris"]),
+				numVal(body["visitCount"], 0),
+				numVal(body["lastVisitAt"], 0),
 				numVal(body["createdAt"], time.Now().Unix()),
 			)
 			if err != nil {
 				http.Error(w, "db: "+err.Error(), 500)
 				return
+			}
+			// 如果商家名改了，把所有关联的 diet_records.shop_name 同步更新
+			if oldName != "" && oldName != newName {
+				db.Exec("UPDATE diet_records SET shop_name=? WHERE shop_id=? OR shop_name=?",
+					newName, newID, oldName)
 			}
 			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
 		case http.MethodDelete:
@@ -724,4 +760,224 @@ func splitPhotoPaths(raw string) []string {
 		}
 	}
 	return parts
+}
+
+// ===================== Ingredients =====================
+
+func ingredientsList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query("SELECT id,name,category,default_unit,note,image_uris FROM ingredients ORDER BY category, name")
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		list := []map[string]any{}
+		for rows.Next() {
+			var id int64
+			var name, category, unit, note, imageUris string
+			if rows.Scan(&id, &name, &category, &unit, &note, &imageUris) == nil {
+				list = append(list, map[string]any{
+					"id":          id,
+					"name":        name,
+					"category":    category,
+					"defaultUnit": unit,
+					"note":        note,
+					"imageUris":   imageUris,
+				})
+			}
+		}
+		util.WriteJSON(w, 200, list)
+	}
+}
+
+func ingredientOne(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimPrefix(r.URL.Path, "/api/diet/ingredients/")
+		idStr = strings.TrimSuffix(idStr, "/")
+		id, _ := strconv.ParseInt(idStr, 10, 64)
+		switch r.Method {
+		case http.MethodPut, http.MethodPost:
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			q := `INSERT OR REPLACE INTO ingredients (id,name,category,default_unit,note,image_uris) VALUES(?,?,?,?,?,?)`
+			_, err := db.Exec(q,
+				idVal(body["id"], id),
+				strVal(body["name"]),
+				strVal(body["category"], "其他"),
+				strVal(body["defaultUnit"], "g"),
+				strVal(body["note"]),
+				strVal(body["imageUris"]),
+			)
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+		case http.MethodDelete:
+			db.Exec("DELETE FROM ingredients WHERE id=?", id)
+			db.Exec("UPDATE purchase_records SET ingredient_id=0 WHERE ingredient_id=?", id)
+			util.WriteJSON(w, 200, map[string]string{"status": "deleted"})
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	}
+}
+
+// ===================== Purchase Records =====================
+
+func purchasesList(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := db.Query(`SELECT id,ingredient_id,ingredient_name,quantity,unit,
+			price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris
+			FROM purchase_records ORDER BY purchase_date DESC, id DESC`)
+		if err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+		defer rows.Close()
+		list := []map[string]any{}
+		for rows.Next() {
+			var id, ingID int64
+			var ingName, unit, place, note, imageUris string
+			var qty, ppu, tp float64
+			var pDate int64
+			var eDate sql.NullInt64
+			if rows.Scan(&id, &ingID, &ingName, &qty, &unit, &ppu, &tp, &pDate, &eDate, &place, &note, &imageUris) == nil {
+				item := map[string]any{
+					"id":            id,
+					"ingredientId":  ingID,
+					"ingredientName": ingName,
+					"quantity":      qty,
+					"unit":          unit,
+					"pricePerUnit":  ppu,
+					"totalPrice":    tp,
+					"purchaseDate":  pDate,
+					"place":         place,
+					"note":          note,
+					"imageUris":     imageUris,
+				}
+				if eDate.Valid {
+					item["expiresDate"] = eDate.Int64
+				}
+				list = append(list, item)
+			}
+		}
+		util.WriteJSON(w, 200, list)
+	}
+}
+
+func purchaseOne(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimPrefix(r.URL.Path, "/api/diet/purchases/")
+		idStr = strings.TrimSuffix(idStr, "/")
+		id, _ := strconv.ParseInt(idStr, 10, 64)
+		switch r.Method {
+		case http.MethodPut, http.MethodPost:
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			q := `INSERT OR REPLACE INTO purchase_records
+				(id,ingredient_id,ingredient_name,quantity,unit,price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`
+			var expires any = nil
+			if v, ok := body["expiresDate"]; ok && v != nil {
+				expires = numVal(v, 0)
+				if expires == int64(0) {
+					expires = nil
+				}
+			}
+			_, err := db.Exec(q,
+				idVal(body["id"], id),
+				numVal(body["ingredientId"], 0),
+				strVal(body["ingredientName"]),
+				numVal(body["quantity"], 0),
+				strVal(body["unit"], "份"),
+				numVal(body["pricePerUnit"], 0),
+				numVal(body["totalPrice"], 0),
+				numVal(body["purchaseDate"], 0),
+				expires,
+				strVal(body["place"]),
+				strVal(body["note"]),
+				strVal(body["imageUris"]),
+			)
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+		case http.MethodDelete:
+			db.Exec("DELETE FROM purchase_records WHERE id=?", id)
+			util.WriteJSON(w, 200, map[string]string{"status": "deleted"})
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	}
+}
+
+// ===================== 通用图片上传（网页端） =====================
+
+var dietImageExts = map[string]bool{
+	".jpg": true, ".jpeg": true, ".png": true, ".gif": true,
+	".webp": true, ".bmp": true, ".heic": true,
+}
+
+// mediaUploadHandler 接收 multipart file 上传，存到 storage/media/，
+// 返回重写后的相对路径（healthydietlog/media/xxx.jpg），供前端直接存入 image_uris 字段。
+func mediaUploadHandler(db *sql.DB, storageDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		if err := r.ParseMultipartForm(20 << 20); err != nil {
+			http.Error(w, "bad multipart: "+err.Error(), 400)
+			return
+		}
+		files := r.MultipartForm.File["file"]
+		if len(files) == 0 {
+			http.Error(w, "missing 'file'", 400)
+			return
+		}
+		mediaDir := filepath.Join(storageDir, "media")
+		if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+			http.Error(w, "mkdir: "+err.Error(), 500)
+			return
+		}
+
+		out := []map[string]any{}
+		for _, fh := range files {
+			ext := strings.ToLower(filepath.Ext(fh.Filename))
+			if !dietImageExts[ext] {
+				continue
+			}
+			name := fmt.Sprintf("diet_%d_%d%s", time.Now().UnixNano(), int64(len(out)), ext)
+			dstPath := filepath.Join(mediaDir, name)
+			src, err := fh.Open()
+			if err != nil {
+				continue
+			}
+			dst, err := os.Create(dstPath)
+			if err != nil {
+				src.Close()
+				continue
+			}
+			_, copyErr := io.Copy(dst, src)
+			dst.Close()
+			src.Close()
+			if copyErr != nil {
+				os.Remove(dstPath)
+				continue
+			}
+			rel := filepath.ToSlash(filepath.Join("healthydietlog", "media", name))
+			out = append(out, map[string]any{
+				"path": rel,
+				"url":  "/api/media/stored/" + rel,
+			})
+		}
+		if len(out) == 0 {
+			http.Error(w, "no valid image", 400)
+			return
+		}
+		util.WriteJSON(w, 201, out)
+	}
 }
