@@ -140,7 +140,7 @@ func main() {
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
 	tennis.Register(mux, tennisDB, filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), filepath.Join(cfg.StorageRoot, "tennislog"))
 	trip.Register(mux, tennisDB, cfg.StorageRoot)
-	emr.Register(mux, dietDB)
+	emr.Register(mux, dietDB, cfg.StorageRoot)
 
 	// === 前端静态文件 ===
 	// 去掉 embed 根目录前缀 "web/"

@@ -127,14 +127,22 @@ func snapshotDownloadLatest(db *sql.DB, storageDir string) http.HandlerFunc {
 			return
 		}
 		row := db.QueryRow(
-			"SELECT file_name FROM snapshots WHERE project='diet' ORDER BY created_at DESC LIMIT 1",
-		)
-		var name string
-		if err := row.Scan(&name); err != nil {
-			http.Error(w, "no snapshots", 404)
-			return
-		}
+		"SELECT file_name FROM snapshots WHERE project='diet' ORDER BY created_at DESC LIMIT 1",
+	)
+	var name string
+	if err := row.Scan(&name); err != nil {
+		http.Error(w, "no snapshots", 404)
+		return
+	}
+	// 以最新快照为底，合并服务器当前数据（含网页端新增/修改），让手机能恢复完整数据
+	merged, err := ExportMergedSnapshot(db, storageDir)
+	if err != nil {
+		log.Printf("[diet] export merged snapshot failed: %v, fallback to raw snapshot", err)
 		sendFile(w, r, filepath.Join(storageDir, name), name)
+		return
+	}
+	defer os.Remove(merged)
+	sendFile(w, r, merged, "diet_backup_server.zip")
 	}
 }
 

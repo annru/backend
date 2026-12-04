@@ -32,7 +32,7 @@ function renderThumb(url) {
 }
 
 async function api(m, p, body=null) {
-    const o = {m, headers: {}};
+    const o = {method: m, headers: {}};
     if (body !== null) { o.headers['Content-Type']='application/json'; o.body=JSON.stringify(body); }
     const r = await fetch(p, o);
     const t = await r.text();
@@ -2886,26 +2886,35 @@ async function renderTennisStorage() {
     });
 }
 
-// 图片预览（和 diet 页面共用）
+// 图片预览（和 diet 页面共用），支持 ◀ ▶ 按钮和 ← → 方向键切换、Esc 关闭
 function openImagePreview(urls, startIdx=0) {
     let cur = startIdx;
     const root = $('#modalRoot');
+    const close = () => { document.removeEventListener('keydown', onKey); root.innerHTML = ''; };
+    const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+        else if (e.key === 'ArrowLeft' && urls.length > 1) { e.preventDefault(); cur = (cur-1+urls.length) % urls.length; render(); }
+        else if (e.key === 'ArrowRight' && urls.length > 1) { e.preventDefault(); cur = (cur+1) % urls.length; render(); }
+    };
     const render = () => {
         root.innerHTML = `
-        <div class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center" onclick="if(event.target===this)this.remove()">
-            <div class="relative max-w-[95vw] max-h-[95vh]" onclick="event.stopPropagation()">
+        <div id="_pp_backdrop" class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center">
+            <div class="relative max-w-[95vw] max-h-[95vh]">
                 <img src="${urls[cur]}" class="max-w-[95vw] max-h-[90vh] object-contain" style="background:#000">
                 <div class="absolute bottom-0 left-0 right-0 flex items-center justify-center gap-3 py-3">
                     ${urls.length > 1 ? `<button id="_pp_prev" class="px-4 py-1.5 bg-white/90 rounded-lg">◀</button>` : ''}
                     <span class="text-white/80 text-sm bg-black/40 px-3 py-1 rounded">${cur+1} / ${urls.length}</span>
                     ${urls.length > 1 ? `<button id="_pp_next" class="px-4 py-1.5 bg-white/90 rounded-lg">▶</button>` : ''}
                 </div>
-                <button onclick="this.closest('.modal-backdrop').remove()" class="absolute top-2 right-2 w-9 h-9 rounded-full bg-white/90 text-gray-700 text-lg">✕</button>
+                <button id="_pp_close" class="absolute top-2 right-2 w-9 h-9 rounded-full bg-white/90 text-gray-700 text-lg">✕</button>
             </div>
         </div>`;
+        $('#_pp_backdrop').onclick = (e) => { if (e.target.id === '_pp_backdrop') close(); };
+        $('#_pp_close').onclick = close;
         if ($('#_pp_prev')) $('#_pp_prev').onclick = () => { cur = (cur-1+urls.length) % urls.length; render(); };
         if ($('#_pp_next')) $('#_pp_next').onclick = () => { cur = (cur+1) % urls.length; render(); };
     };
+    document.addEventListener('keydown', onKey);
     render();
 }
 
@@ -3435,6 +3444,201 @@ function fmtDateEmr(ts) {
     return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
+// ========== EMR 图片「姓名：xxx」自动马赛克 ==========
+let _emrOcrWorkerPromise = null;
+
+function emrOcrStatus(text) {
+    let el = document.getElementById('emr-ocr-toast');
+    if (!text) { if (el) el.remove(); return; }
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'emr-ocr-toast';
+        el.className = 'fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] bg-gray-900/85 text-white text-xs px-4 py-2 rounded-lg shadow-lg';
+        document.body.appendChild(el);
+    }
+    el.textContent = text;
+}
+
+function emrLoadScript(src) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('OCR 引擎下载失败，请检查网络'));
+        document.head.appendChild(s);
+    });
+}
+
+async function getEmrOcrWorker() {
+    if (!_emrOcrWorkerPromise) {
+        _emrOcrWorkerPromise = (async () => {
+            if (!window.Tesseract) {
+                emrOcrStatus('正在加载 OCR 引擎...');
+                await emrLoadScript('/ocr/tesseract.min.js');
+            }
+            return Tesseract.createWorker('chi_sim', 1, {
+                workerPath: '/ocr/worker.min.js',
+                corePath: '/ocr',
+                langPath: '/ocr',
+                logger: (m) => {
+                    if (m.status === 'loading language traineddata') {
+                        emrOcrStatus(`加载中文识别模型 ${Math.round((m.progress || 0) * 100)}%`);
+                    } else if (m.status === 'recognizing text') {
+                        emrOcrStatus(`识别文字 ${Math.round((m.progress || 0) * 100)}%`);
+                    }
+                },
+            });
+        })().catch(err => { _emrOcrWorkerPromise = null; throw err; });
+    }
+    return _emrOcrWorkerPromise;
+}
+
+// 编辑表单内的图片预览（独立挂载，避免覆盖 modalRoot 中的表单），支持多图、方向键和 Esc
+function openEmrImagePreview(urls, startIdx = 0) {
+    const list = Array.isArray(urls) ? urls : [urls];
+    let cur = startIdx;
+    const overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[100] bg-black/85 flex items-center justify-center p-4';
+    const close = () => { document.removeEventListener('keydown', onKey); overlay.remove(); };
+    const onKey = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+        else if (e.key === 'ArrowLeft' && list.length > 1) { e.preventDefault(); cur = (cur-1+list.length) % list.length; render(); }
+        else if (e.key === 'ArrowRight' && list.length > 1) { e.preventDefault(); cur = (cur+1) % list.length; render(); }
+    };
+    const render = () => {
+        overlay.innerHTML = `
+            <button data-act="close" class="absolute top-4 right-5 text-white text-3xl leading-none" title="关闭">✕</button>
+            <img src="${list[cur]}" class="max-w-full max-h-full object-contain rounded">
+            ${list.length > 1 ? `
+            <button data-act="prev" class="absolute left-4 top-1/2 -translate-y-1/2 px-4 py-2 bg-white/90 rounded-lg">◀</button>
+            <button data-act="next" class="absolute right-4 top-1/2 -translate-y-1/2 px-4 py-2 bg-white/90 rounded-lg">▶</button>
+            <span class="absolute bottom-5 left-1/2 -translate-x-1/2 text-white/80 text-sm bg-black/40 px-3 py-1 rounded">${cur+1} / ${list.length}</span>` : ''}`;
+    };
+    overlay.onclick = (e) => {
+        const act = e.target.dataset && e.target.dataset.act;
+        if (e.target === overlay || act === 'close') { close(); return; }
+        if (act === 'prev') { cur = (cur-1+list.length) % list.length; render(); }
+        if (act === 'next') { cur = (cur+1) % list.length; render(); }
+    };
+    document.addEventListener('keydown', onKey);
+    render();
+    document.body.appendChild(overlay);
+}
+
+function emrLoadImage(src) {
+    return new Promise((resolve, reject) => {
+        const isBlob = typeof Blob !== 'undefined' && src instanceof Blob;
+        const url = isBlob ? URL.createObjectURL(src) : src;
+        const img = new Image();
+        img.onload = () => { if (isBlob) URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = () => { if (isBlob) URL.revokeObjectURL(url); reject(new Error('图片加载失败')); };
+        img.src = url;
+    });
+}
+
+function emrMimeForName(name, fallbackType) {
+    const n = String(name || '').toLowerCase();
+    if (n.endsWith('.png')) return 'image/png';
+    if (n.endsWith('.jpg') || n.endsWith('.jpeg')) return 'image/jpeg';
+    if (n.endsWith('.webp')) return 'image/webp';
+    if (fallbackType && fallbackType.startsWith('image/')) return fallbackType;
+    return 'image/png';
+}
+
+// 按字符区间估算 bbox（中文近似等宽；词边界按比例切分）
+function emrPickBbox(line, start, end) {
+    let pos = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    (line.words || []).forEach(w => {
+        const wt = (w.text || '').replace(/\s/g, '');
+        if (!wt) return;
+        const ws = pos, we = pos + wt.length;
+        pos = we;
+        if (we <= start || ws >= end) return;
+        const bw = w.bbox.x1 - w.bbox.x0;
+        const localStart = Math.max(start, ws) - ws;
+        const localEnd = Math.min(end, we) - ws;
+        x0 = Math.min(x0, w.bbox.x0 + bw * localStart / wt.length);
+        y0 = Math.min(y0, w.bbox.y0);
+        x1 = Math.max(x1, w.bbox.x0 + bw * localEnd / wt.length);
+        y1 = Math.max(y1, w.bbox.y1);
+    });
+    return x0 === Infinity ? null : { x0, y0, x1, y1 };
+}
+
+// 找出图片中「姓名：xxx」的 xxx 区域（坐标已换算回原图像素）
+async function emrDetectNameBoxes(source) {
+    const img = await emrLoadImage(source);
+    const scale = Math.min(1, 1600 / img.naturalWidth);
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+
+    const worker = await getEmrOcrWorker();
+    emrOcrStatus('识别文字 0%');
+    const { data } = await worker.recognize(canvas);
+    emrOcrStatus('');
+
+    const boxes = [];
+    let lines = data.lines || [];
+    if (!lines.length) {
+        (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => lines.push(l))));
+    }
+    lines.forEach(line => {
+        const text = (line.text || '').replace(/\s/g, '');
+        const idx = text.indexOf('姓名');
+        if (idx < 0) return;
+        let start = -1;
+        for (let i = idx + 2; i < Math.min(idx + 4, text.length); i++) {
+            if (text[i] === '：' || text[i] === ':') { start = i + 1; break; }
+        }
+        if (start < 0) start = idx + 2;
+        const box = emrPickBbox(line, start, text.length) || line.bbox;
+        if (box) boxes.push(box);
+    });
+
+    return {
+        img,
+        boxes: boxes.map(b => ({ x0: b.x0 / scale, y0: b.y0 / scale, x1: b.x1 / scale, y1: b.y1 / scale })),
+    };
+}
+
+function emrMosaic(ctx, x, y, w, h) {
+    const block = Math.max(8, Math.round(h / 2));
+    const sw = Math.max(1, Math.floor(w / block));
+    const sh = Math.max(1, Math.floor(h / block));
+    const tmp = document.createElement('canvas');
+    tmp.width = sw;
+    tmp.height = sh;
+    tmp.getContext('2d').drawImage(ctx.canvas, x, y, w, h, 0, 0, sw, sh);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tmp, 0, 0, sw, sh, x, y, w, h);
+    ctx.restore();
+}
+
+// 返回打码后的 Blob；未检测到「姓名」时返回 null
+async function emrBlurNameInImage(source, mime) {
+    const { img, boxes } = await emrDetectNameBoxes(source);
+    if (!boxes.length) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const pad = Math.max(4, Math.round(canvas.width / 500));
+    boxes.forEach(b => {
+        const x = Math.max(0, Math.floor(b.x0) - pad);
+        const y = Math.max(0, Math.floor(b.y0) - pad);
+        const w = Math.min(canvas.width - x, Math.ceil(b.x1 - b.x0) + pad * 2);
+        const h = Math.min(canvas.height - y, Math.ceil(b.y1 - b.y0) + pad * 2);
+        if (w > 0 && h > 0) emrMosaic(ctx, x, y, w, h);
+    });
+    return new Promise(resolve => canvas.toBlob(resolve, mime || 'image/png', 0.92));
+}
+
 async function renderEmrPatients() {
     const view = $('#view');
     const [patients, stats] = await Promise.all([
@@ -3458,9 +3662,12 @@ async function renderEmrPatients() {
     }
 
     view.innerHTML = `
-    <div class="mb-5">
-        <h1 class="text-2xl font-bold text-gray-800">👨‍⚕️ 健康档案</h1>
-        <p class="text-gray-400 text-sm mt-1">${stats.patients || patients.length} 位档案 · ${stats.records || 0} 条就诊记录 · 总费用 ¥${fmtMoney(stats.total_cost || 0)}</p>
+    <div class="mb-5 flex items-start justify-between gap-4">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">👨‍⚕️ 健康档案</h1>
+            <p class="text-gray-400 text-sm mt-1">${stats.patients || patients.length} 位档案 · ${stats.records || 0} 条就诊记录 · 总费用 ¥${fmtMoney(stats.total_cost || 0)}</p>
+        </div>
+        <button id="emr-new-btn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建记录</button>
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -3485,6 +3692,8 @@ async function renderEmrPatients() {
             </a>`;
         }).join('')}
     </div>`;
+
+    $('#emr-new-btn').onclick = () => openEmrRecordForm();
 }
 
 async function renderEmrPatientRecords(id) {
@@ -3499,12 +3708,13 @@ async function renderEmrPatientRecords(id) {
     const totalCost = records.reduce((s,r) => s + (+r.total_cost || 0), 0);
 
     view.innerHTML = `
-    <div class="mb-5 flex items-center justify-between">
+    <div class="mb-5 flex items-start justify-between gap-4">
         <div>
             <a href="#/emr" class="text-xs text-blue-500 hover:underline">← 返回档案列表</a>
             <h1 class="text-2xl font-bold text-gray-800 mt-1">${relIcon(patient?.relationship || 'Self')} ${pname}</h1>
             <p class="text-gray-400 text-sm mt-1">${rel} · ${records.length} 条就诊记录 · 累计花费 ¥${fmtMoney(totalCost)}</p>
         </div>
+        <button id="emr-new-btn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建记录</button>
     </div>
 
     ${records.length ? `
@@ -3534,16 +3744,259 @@ async function renderEmrPatientRecords(id) {
     <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400 text-sm">
         暂无就诊记录
     </div>`}`;
+
+    $('#emr-new-btn').onclick = () => openEmrRecordForm(patient?.id);
+}
+
+// 新建/编辑就诊记录表单（字段与手机端 AddRecordScreen 保持一致）
+async function openEmrRecordForm(presetPatientId, existing) {
+    const [patients, tags] = await Promise.all([
+        api('GET','/api/emr/patients').catch(() => []),
+        api('GET','/api/emr/tags').catch(() => []),
+    ]);
+    if (!patients.length) {
+        alert('还没有患者档案，请先在手机端添加');
+        return;
+    }
+
+    const isEdit = !!existing;
+    const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const selectedTags = new Set(isEdit && existing.tags ? existing.tags.split(',').map(t => t.trim()).filter(Boolean) : []);
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
+    const dateInit = isEdit ? fmtDateEmr(existing.date) : todayStr;
+    const defaultPatientId = isEdit ? existing.patient_id : (presetPatientId || (patients.find(p => p.relationship === 'Self') || patients[0]).id);
+    let existingImages = isEdit ? await api('GET', `/api/emr/records/${existing.id}/images`).catch(() => []) : [];
+
+    const inputCls = 'w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-400';
+    const labelCls = 'block text-xs font-semibold text-gray-500 mb-1';
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" id="emr-form-backdrop">
+        <div class="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+            <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                <h3 class="text-lg font-semibold text-gray-800">${isEdit ? '编辑就诊记录' : '新建就诊记录'}</h3>
+                <button id="emr-form-close" class="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+            </div>
+            <div class="px-6 py-4 space-y-4">
+                <div>
+                    <label class="${labelCls}">档案</label>
+                    <select id="emr-f-patient" class="${inputCls}">
+                        ${patients.map(p => `<option value="${p.id}" ${p.id === defaultPatientId ? 'selected' : ''}>${p.name}（${relLabel(p.relationship)}）</option>`).join('')}
+                    </select>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                        <label class="${labelCls}">就诊日期</label>
+                        <input type="date" id="emr-f-date" value="${dateInit}" class="${inputCls}">
+                    </div>
+                    <div class="md:col-span-2">
+                        <label class="${labelCls}">医院名称</label>
+                        <input type="text" id="emr-f-hospital" value="${escHtml(isEdit ? existing.hospital_name : '')}" class="${inputCls}" placeholder="如：上海市第一人民医院">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="${labelCls}">科室</label>
+                    <input type="text" id="emr-f-dept" value="${escHtml(isEdit ? existing.department : '')}" class="${inputCls}" placeholder="如：内科、骨科">
+                </div>
+
+                <div>
+                    <label class="${labelCls}">标签</label>
+                    <div id="emr-f-tags" class="flex flex-wrap gap-2">
+                        ${tags.length
+                            ? tags.map(t => { const on = selectedTags.has(t.name); return `<button type="button" data-tag="${escHtml(t.name)}" class="emr-tag px-3 py-1 rounded-full border text-xs ${on ? 'bg-blue-500 text-white border-blue-500' : 'text-gray-600 border-gray-200 hover:border-blue-300'}">${escHtml(t.name)}</button>`; }).join('')
+                            : '<span class="text-xs text-gray-400">暂无标签，可在手机端“我的 - 标签管理”中添加</span>'}
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                        <label class="${labelCls}">总费用</label>
+                        <input type="number" step="0.01" min="0" id="emr-f-total" value="${isEdit && existing.total_cost ? existing.total_cost : ''}" class="${inputCls}" placeholder="0.00">
+                    </div>
+                    <div>
+                        <label class="${labelCls}">医保支付</label>
+                        <input type="number" step="0.01" min="0" id="emr-f-insurance" value="${isEdit && existing.insurance_paid ? existing.insurance_paid : ''}" class="${inputCls}" placeholder="0.00">
+                    </div>
+                    <div>
+                        <label class="${labelCls}">自付金额</label>
+                        <input type="number" step="0.01" min="0" id="emr-f-self" value="${isEdit && existing.self_paid ? existing.self_paid : ''}" class="${inputCls}" placeholder="0.00">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="${labelCls}">诊断结果</label>
+                    <textarea id="emr-f-diagnosis" rows="2" class="${inputCls}" placeholder="医生诊断结果">${escHtml(isEdit ? existing.diagnosis : '')}</textarea>
+                </div>
+                <div>
+                    <label class="${labelCls}">症状描述</label>
+                    <textarea id="emr-f-symptoms" rows="2" class="${inputCls}" placeholder="就诊时的症状">${escHtml(isEdit ? existing.symptoms : '')}</textarea>
+                </div>
+                <div>
+                    <label class="${labelCls}">备注信息</label>
+                    <textarea id="emr-f-notes" rows="2" class="${inputCls}" placeholder="其他需要记录的内容">${escHtml(isEdit ? existing.notes : '')}</textarea>
+                </div>
+
+                <div>
+                    <label class="${labelCls}">照片</label>
+                    <input type="file" id="emr-f-images" accept="image/*" multiple class="hidden">
+                    <button type="button" id="emr-f-pick" class="px-4 py-2 border border-blue-200 text-blue-600 rounded-lg hover:bg-blue-50 text-sm">＋ 选择照片</button>
+                    <span class="text-xs text-gray-400 ml-2">支持多选，保存记录后自动上传</span>
+                    <div id="emr-f-images-preview" class="flex flex-wrap gap-2 mt-2"></div>
+                </div>
+            </div>
+            <div class="px-6 py-3 bg-gray-50 flex justify-end gap-2 rounded-b-2xl">
+                <button id="emr-form-cancel" class="px-4 py-2 border rounded-lg text-gray-600 hover:bg-white text-sm">取消</button>
+                <button id="emr-form-save" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium">保存</button>
+            </div>
+        </div>
+    </div>`;
+
+    const close = () => { root.innerHTML = ''; };
+    $('#emr-form-close').onclick = close;
+    $('#emr-form-cancel').onclick = close;
+    $('#emr-form-backdrop').onclick = (e) => { if (e.target.id === 'emr-form-backdrop') close(); };
+
+    $$('#emr-f-tags .emr-tag').forEach(btn => {
+        btn.onclick = () => {
+            const name = btn.dataset.tag;
+            const on = !selectedTags.has(name);
+            if (on) selectedTags.add(name); else selectedTags.delete(name);
+            btn.classList.toggle('bg-blue-500', on);
+            btn.classList.toggle('text-white', on);
+            btn.classList.toggle('border-blue-500', on);
+            btn.classList.toggle('text-gray-600', !on);
+            btn.classList.toggle('border-gray-200', !on);
+        };
+    });
+
+    // 照片选择与预览（支持对预览图自动给「姓名：xxx」打码）
+    let selectedFiles = [];
+    const renderImagePreviews = () => {
+        const box = $('#emr-f-images-preview');
+        box.innerHTML = '';
+        existingImages.forEach((img, imgIdx) => {
+            const wrap = document.createElement('div');
+            wrap.className = 'relative w-20 h-20';
+            wrap.innerHTML = `
+                <img src="${img.url}" class="cursor-zoom-in w-20 h-20 object-cover rounded-lg border border-gray-100">
+                <button type="button" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="删除照片">✕</button>`;
+            wrap.querySelector('img').onclick = () => openEmrImagePreview(existingImages.map(x => x.url), imgIdx);
+            wrap.querySelector('button').onclick = async () => {
+                if (!confirm('删除这张照片？')) return;
+                try {
+                    await api('DELETE', `/api/emr/images/${img.id}`);
+                    existingImages = existingImages.filter(x => x.id !== img.id);
+                    renderImagePreviews();
+                } catch (err) {
+                    alert('删除失败：' + (err.message || err));
+                }
+            };
+            box.appendChild(wrap);
+        });
+        const fileUrls = selectedFiles.map(f => URL.createObjectURL(f));
+        selectedFiles.forEach((file, idx) => {
+            const wrap = document.createElement('div');
+            wrap.className = 'relative w-20 h-20';
+            const localUrl = fileUrls[idx];
+            wrap.innerHTML = `
+                <img src="${localUrl}" class="cursor-zoom-in w-20 h-20 object-cover rounded-lg border border-gray-100">
+                <button type="button" data-act="del" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="移除">✕</button>
+                <button type="button" data-act="blur" hidden class="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[10px] py-0.5 rounded-b-lg">姓名打码</button>`;
+            wrap.querySelector('img').onclick = () => openEmrImagePreview(fileUrls, idx);
+            wrap.querySelector('[data-act="del"]').onclick = () => { selectedFiles.splice(idx, 1); renderImagePreviews(); };
+            wrap.querySelector('[data-act="blur"]').onclick = async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = '识别中...';
+                try {
+                    const blob = await emrBlurNameInImage(file, emrMimeForName(file.name, file.type));
+                    if (!blob) { alert('未检测到「姓名：...」文字'); return; }
+                    selectedFiles[idx] = new File([blob], file.name, { type: blob.type });
+                    renderImagePreviews();
+                } catch (err) {
+                    alert('打码失败：' + ((err && (err.message || String(err))) || '未知错误'));
+                    btn.disabled = false;
+                    btn.textContent = '姓名打码';
+                }
+            };
+            box.appendChild(wrap);
+        });
+    };
+    $('#emr-f-pick').onclick = () => $('#emr-f-images').click();
+    $('#emr-f-images').onchange = (e) => {
+        selectedFiles = selectedFiles.concat([...e.target.files]);
+        e.target.value = '';
+        renderImagePreviews();
+    };
+    renderImagePreviews();
+
+    $('#emr-form-save').onclick = async () => {
+        const dateStr = $('#emr-f-date').value;
+        if (!dateStr) { alert('请选择就诊日期'); return; }
+        const body = {
+            patient_id: Number($('#emr-f-patient').value),
+            date: new Date(dateStr + 'T00:00:00').getTime(),
+            hospital_name: $('#emr-f-hospital').value.trim(),
+            department: $('#emr-f-dept').value.trim(),
+            total_cost: Number($('#emr-f-total').value) || 0,
+            insurance_paid: Number($('#emr-f-insurance').value) || 0,
+            self_paid: Number($('#emr-f-self').value) || 0,
+            diagnosis: $('#emr-f-diagnosis').value.trim(),
+            symptoms: $('#emr-f-symptoms').value.trim(),
+            notes: $('#emr-f-notes').value.trim(),
+            tags: [...selectedTags].join(','),
+        };
+        const saveBtn = $('#emr-form-save');
+        saveBtn.disabled = true;
+        saveBtn.textContent = '保存中...';
+        try {
+            const saved = isEdit
+                ? await api('PUT', `/api/emr/records/${existing.id}`, body)
+                : await api('POST','/api/emr/records', body);
+            const recordId = saved.id;
+            for (let i = 0; i < selectedFiles.length; i++) {
+                saveBtn.textContent = `上传照片 ${i+1}/${selectedFiles.length}...`;
+                const fd = new FormData();
+                fd.append('file', selectedFiles[i]);
+                const resp = await fetch(`/api/emr/records/${recordId}/images`, { method: 'POST', body: fd });
+                if (!resp.ok) {
+                    const txt = await resp.text();
+                    throw new Error('照片上传失败：' + txt);
+                }
+            }
+            close();
+            if (isEdit) renderEmrRecordDetail(existing.id);
+            else if (presetPatientId) renderEmrPatientRecords(presetPatientId);
+            else renderEmrPatients();
+        } catch (e) {
+            const msg = (e instanceof TypeError || /fetch|network/i.test(e.message || ''))
+                ? '无法连接服务器，请确认后端服务正在运行后重试'
+                : e.message;
+            alert('保存失败：' + msg);
+            saveBtn.disabled = false;
+            saveBtn.textContent = '保存';
+        }
+    };
 }
 
 async function renderEmrRecordDetail(id) {
     const view = $('#view');
-    const r = await api('GET',`/api/emr/records/${id}`).catch(() => null);
+    const [r, images] = await Promise.all([
+        api('GET',`/api/emr/records/${id}`).catch(() => null),
+        api('GET',`/api/emr/records/${id}/images`).catch(() => []),
+    ]);
     if (!r) { view.innerHTML = '<div class="text-center py-20 text-gray-400">记录不存在</div>'; return; }
 
     view.innerHTML = `
-    <div class="mb-5">
+    <div class="mb-5 flex items-center justify-between">
         <a href="#/emr/patient/${r.patient_id}" class="text-xs text-blue-500 hover:underline">← 返回 ${r.patient_name || '患者'} 的记录</a>
+        <div class="flex items-center gap-2">
+            <button id="emr-edit-btn" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-xs font-medium">✏️ 编辑</button>
+            <button id="emr-del-btn" class="px-3 py-1.5 bg-red-500 text-white rounded-lg hover:bg-red-600 text-xs font-medium">🗑️ 删除</button>
+        </div>
     </div>
 
     <div class="bg-white rounded-2xl border border-gray-100 overflow-hidden">
@@ -3568,9 +4021,51 @@ async function renderEmrRecordDetail(id) {
             ${r.symptoms ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">😷 症状</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.symptoms}</div></div>` : ''}
             ${r.notes ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">📝 备注</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.notes}</div></div>` : ''}
             ${r.tags ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-xs px-2 py-1 bg-gray-100 text-gray-600 rounded">#${t.trim()}</span>`).join('')}</div></div>` : ''}
-            ${!r.diagnosis && !r.symptoms && !r.notes && !r.tags ? '<div class="text-center text-gray-400 text-sm py-8">这条记录还没有详细内容</div>' : ''}
+            ${images.length ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🖼️ 照片</div><div class="flex flex-wrap gap-2">${images.map(img => `
+                <div class="relative group">
+                    <img src="${img.url}" data-url="${img.url}" loading="lazy" class="emr-img-view cursor-zoom-in w-28 h-28 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition">
+                    <button hidden class="emr-blur-btn absolute inset-x-1 bottom-1 bg-black/60 text-white text-[10px] py-1 rounded" data-img-id="${img.id}">姓名打码</button>
+                </div>`).join('')}</div></div>` : ''}
+            ${!r.diagnosis && !r.symptoms && !r.notes && !r.tags && !images.length ? '<div class="text-center text-gray-400 text-sm py-8">这条记录还没有详细内容</div>' : ''}
         </div>
     </div>`;
+
+    $('#emr-edit-btn').onclick = () => openEmrRecordForm(null, r);
+    $('#emr-del-btn').onclick = async () => {
+        if (!confirm(`确定删除这条就诊记录？\n\n医院：${r.hospital_name || '未填医院'}\n日期：${fmtDateEmr(r.date)}\n\n关联照片将一并删除，且不可恢复。`)) return;
+        try {
+            await api('DELETE', `/api/emr/records/${r.id}`);
+            location.hash = `#/emr/patient/${r.patient_id}`;
+        } catch (e) {
+            alert('删除失败：' + (e.message || e));
+        }
+    };
+    $$('.emr-img-view').forEach((el, idx) => { el.onclick = () => openImagePreview(images.map(i => i.url), idx); });
+
+    $$('.emr-blur-btn').forEach(btn => {
+        btn.onclick = async (e) => {
+            e.preventDefault();
+            const entry = images.find(x => String(x.id) === btn.dataset.imgId);
+            if (!entry) return;
+            const oldText = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = '识别中...';
+            try {
+                const mime = emrMimeForName(entry.url.split('?')[0]);
+                const blob = await emrBlurNameInImage(entry.url, mime);
+                if (!blob) { alert('未检测到「姓名：...」文字'); return; }
+                const fd = new FormData();
+                fd.append('file', blob, 'blurred.' + (mime === 'image/png' ? 'png' : 'jpg'));
+                const resp = await fetch(`/api/emr/images/${entry.id}/replace`, { method: 'POST', body: fd });
+                if (!resp.ok) throw new Error(await resp.text());
+                await renderEmrRecordDetail(r.id);
+            } catch (err) {
+                alert('打码失败：' + ((err && (err.message || String(err))) || '未知错误'));
+                btn.disabled = false;
+                btn.textContent = oldText;
+            }
+        };
+    });
 }
 
 async function renderEmrStats() {

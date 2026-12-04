@@ -351,7 +351,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 			if !ok {
 				continue
 			}
-			stmt.Exec(int64d(o["id"]), int64d(o["recordId"]), strd(o["fileName"]), int64d(o["sortOrder"]))
+			stmt.Exec(int64d(o["id"]), int64d(o["recordId"]), emrImageFileName(o), int64d(o["sortOrder"]))
 		}
 	}
 
@@ -478,3 +478,381 @@ func int64Ptr(v int64) *int64 {
 }
 
 var _ = time.Now
+
+// emrImageFileName 手机端备份里图片字段是 localPath（绝对路径），服务器统一只存文件名。
+func emrImageFileName(o map[string]any) string {
+	if n := strd(o["fileName"]); n != "" {
+		return filepath.Base(n)
+	}
+	if p := strd(o["localPath"]); p != "" {
+		return filepath.Base(p)
+	}
+	return ""
+}
+
+// ===================== 快照导出（服务器 → 手机恢复） =====================
+
+const (
+	androidMediaPrefix = "/data/user/0/com.annru.healthydietlog/files/media/"
+	androidEmrPrefix   = "/data/user/0/com.annru.healthydietlog/files/medical_images/"
+)
+
+// ExportMergedSnapshot 以最新上传的快照为底，把服务器当前 DB 中的 diet / emr 数据
+// 合并进去，生成可供手机端恢复的新 zip。
+// 食材(ingredients)、采购(purchases)等服务器不保存的模块保留快照原样，避免丢失。
+// 返回生成的临时 zip 路径，调用方用完后自行删除。
+func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
+	doc := map[string]any{}
+	var srcZip *zip.ReadCloser
+	mediaSeen := map[string]bool{}
+
+	var latest string
+	if err := db.QueryRow(`SELECT file_name FROM snapshots WHERE project='diet' ORDER BY created_at DESC LIMIT 1`).Scan(&latest); err == nil && latest != "" {
+		if zr, err := zip.OpenReader(filepath.Join(storageDir, latest)); err == nil {
+			srcZip = zr
+			defer srcZip.Close()
+			for _, f := range zr.File {
+				name := filepath.ToSlash(f.Name)
+				switch {
+				case name == "data.json":
+					if rc, err := f.Open(); err == nil {
+						b, _ := io.ReadAll(rc)
+						rc.Close()
+						json.Unmarshal(b, &doc)
+					}
+				case strings.HasPrefix(name, "media/"), strings.HasPrefix(name, "emr_media/"):
+					mediaSeen[name] = true
+				}
+			}
+		}
+	}
+
+	mediaPrefix := detectAndroidPrefix(doc, "records", "imageUris", androidMediaPrefix)
+	emrPrefix := detectAndroidPrefix(doc, "emrImages", "localPath", androidEmrPrefix)
+
+	if err := mergeDietData(db, doc, mediaPrefix); err != nil {
+		return "", err
+	}
+	if err := mergeEmrData(db, doc, emrPrefix); err != nil {
+		return "", err
+	}
+
+	tmp := filepath.Join(storageDir, fmt.Sprintf("server_restore_%d.zip", time.Now().UnixNano()))
+	out, err := os.Create(tmp)
+	if err != nil {
+		return "", err
+	}
+	zw := zip.NewWriter(out)
+
+	if w, err := zw.Create("data.json"); err == nil {
+		b, _ := json.MarshalIndent(doc, "", "  ")
+		w.Write(b)
+	}
+
+	// 媒体文件用 Store 写入，避免对图片重复压缩
+	copyMedia := func(name string, open func() (io.ReadCloser, error)) error {
+		h := &zip.FileHeader{Name: name, Method: zip.Store}
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			return err
+		}
+		rc, err := open()
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		_, err = io.Copy(w, rc)
+		return err
+	}
+	if srcZip != nil {
+		for _, f := range srcZip.File {
+			name := filepath.ToSlash(f.Name)
+			if name == "data.json" || strings.HasSuffix(name, "/") {
+				continue
+			}
+			if strings.HasPrefix(name, "media/") || strings.HasPrefix(name, "emr_media/") {
+				if err := copyMedia(name, f.Open); err != nil {
+					log.Printf("[diet] export copy media %s: %v", name, err)
+				}
+			}
+		}
+	}
+	// 补充服务器上新增（网页端上传）的媒体文件
+	for _, sub := range []string{"media", "emr_media"} {
+		dir := filepath.Join(storageDir, sub)
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := sub + "/" + e.Name()
+			if mediaSeen[name] {
+				continue
+			}
+			fp := filepath.Join(dir, e.Name())
+			if err := copyMedia(name, func() (io.ReadCloser, error) { return os.Open(fp) }); err != nil {
+				log.Printf("[diet] export add media %s: %v", name, err)
+			}
+		}
+	}
+
+	if err := zw.Close(); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
+// detectAndroidPrefix 从原快照里已有的路径推断手机端媒体目录前缀，推断不出则用默认值。
+func detectAndroidPrefix(doc map[string]any, key string, field string, fallback string) string {
+	arr, ok := doc[key].([]any)
+	if !ok {
+		return fallback
+	}
+	for _, item := range arr {
+		o, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, line := range strings.Split(strd(o[field]), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			dir := filepath.ToSlash(filepath.Dir(line))
+			if dir != "" && dir != "." && dir != "/" {
+				return strings.TrimSuffix(dir, "/") + "/"
+			}
+		}
+	}
+	return fallback
+}
+
+// toAndroidPaths 把服务器存储的 healthydietlog/media/xxx 路径列表转回手机端绝对路径列表。
+func toAndroidPaths(raw string, prefix string) string {
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.Trim(strings.TrimSpace(line), `[]" `)
+		if line == "" {
+			continue
+		}
+		out = append(out, prefix+filepath.Base(line))
+	}
+	return strings.Join(out, "\n")
+}
+
+func mergeDietData(db *sql.DB, doc map[string]any, mediaPrefix string) error {
+	// 原快照中引用系统相册的 content:// 图片不在 zip 内，恢复时必须保留原 URI
+	origMedia := map[int64][2]string{}
+	if arr, ok := doc["records"].([]any); ok {
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			origMedia[int64d(o["id"])] = [2]string{strd(o["imageUris"]), strd(o["videoUris"])}
+		}
+	}
+
+	rows, err := db.Query(`SELECT id,timestamp,title,meal_type,meal_scene,shop_id,shop_name,tags,image_uris,video_uris,description,notes,recipe_id,dishes FROM diet_records`)
+	if err != nil {
+		return err
+	}
+	records := []any{}
+	for rows.Next() {
+		var id, ts int64
+		var title, mealType, mealScene, shopName, tags, imageUris, videoUris, desc, notes, dishes string
+		var shopID, recipeID sql.NullInt64
+		if err := rows.Scan(&id, &ts, &title, &mealType, &mealScene, &shopID, &shopName, &tags, &imageUris, &videoUris, &desc, &notes, &recipeID, &dishes); err != nil {
+			continue
+		}
+		img := toAndroidPaths(imageUris, mediaPrefix)
+		vid := toAndroidPaths(videoUris, mediaPrefix)
+		if orig, ok := origMedia[id]; ok {
+			// 原备份里的 URI 可能带 JSON 转义反斜杠（content:\/\/...），先归一化
+			origImg := strings.ReplaceAll(orig[0], `\/`, `/`)
+			origVid := strings.ReplaceAll(orig[1], `\/`, `/`)
+			if strings.Contains(origImg, "content://") {
+				img = origImg
+			}
+			if strings.Contains(origVid, "content://") {
+				vid = origVid
+			}
+		}
+		m := map[string]any{
+			"id": id, "timestamp": ts, "title": title, "mealType": mealType, "mealScene": mealScene,
+			"shopName": shopName, "tags": tags,
+			"imageUris":   img,
+			"videoUris":   vid,
+			"description": desc, "notes": notes, "dishes": dishes,
+		}
+		if shopID.Valid {
+			m["shopId"] = shopID.Int64
+		}
+		if recipeID.Valid {
+			m["recipeId"] = recipeID.Int64
+		}
+		records = append(records, m)
+	}
+	rows.Close()
+	doc["records"] = records
+
+	rows, err = db.Query(`SELECT id,name,color_hex,category_id FROM diet_tags`)
+	if err != nil {
+		return err
+	}
+	tags := []any{}
+	for rows.Next() {
+		var id, categoryID int64
+		var name, color string
+		if err := rows.Scan(&id, &name, &color, &categoryID); err != nil {
+			continue
+		}
+		tags = append(tags, map[string]any{"id": id, "name": name, "colorHex": color, "categoryId": categoryID})
+	}
+	rows.Close()
+	doc["tags"] = tags
+
+	rows, err = db.Query(`SELECT id,name,sort_order FROM tag_categories`)
+	if err != nil {
+		return err
+	}
+	cats := []any{}
+	for rows.Next() {
+		var id, sortOrder int64
+		var name string
+		if err := rows.Scan(&id, &name, &sortOrder); err != nil {
+			continue
+		}
+		cats = append(cats, map[string]any{"id": id, "name": name, "sortOrder": sortOrder})
+	}
+	rows.Close()
+	doc["categories"] = cats
+
+	rows, err = db.Query(`SELECT id,name,note,visit_count,last_visit_at,created_at FROM shops`)
+	if err != nil {
+		return err
+	}
+	shops := []any{}
+	for rows.Next() {
+		var id, visitCount, lastVisitAt, createdAt int64
+		var name, note string
+		if err := rows.Scan(&id, &name, &note, &visitCount, &lastVisitAt, &createdAt); err != nil {
+			continue
+		}
+		shops = append(shops, map[string]any{
+			"id": id, "name": name, "note": note,
+			"visitCount": visitCount, "lastVisitAt": lastVisitAt, "createdAt": createdAt,
+		})
+	}
+	rows.Close()
+	doc["shops"] = shops
+
+	rows, err = db.Query(`SELECT id,name,description,image_uris,video_uris,steps,notes,created_at,updated_at FROM diet_recipes`)
+	if err != nil {
+		return err
+	}
+	recipes := []any{}
+	for rows.Next() {
+		var id, createdAt, updatedAt int64
+		var name, desc, imageUris, videoUris, steps, notes string
+		if err := rows.Scan(&id, &name, &desc, &imageUris, &videoUris, &steps, &notes, &createdAt, &updatedAt); err != nil {
+			continue
+		}
+		recipes = append(recipes, map[string]any{
+			"id": id, "name": name, "description": desc,
+			"imageUris": toAndroidPaths(imageUris, mediaPrefix),
+			"videoUris": toAndroidPaths(videoUris, mediaPrefix),
+			"steps": steps, "notes": notes, "createdAt": createdAt, "updatedAt": updatedAt,
+		})
+	}
+	rows.Close()
+	doc["recipes"] = recipes
+	return nil
+}
+
+func mergeEmrData(db *sql.DB, doc map[string]any, emrPrefix string) error {
+	rows, err := db.Query(`SELECT id,name,relationship,is_hidden FROM patients`)
+	if err != nil {
+		return err
+	}
+	patients := []any{}
+	for rows.Next() {
+		var id, hidden int64
+		var name, rel string
+		if err := rows.Scan(&id, &name, &rel, &hidden); err != nil {
+			continue
+		}
+		patients = append(patients, map[string]any{"id": id, "name": name, "relationship": rel, "isHidden": hidden != 0})
+	}
+	rows.Close()
+	doc["emrPatients"] = patients
+
+	rows, err = db.Query(`SELECT id,name FROM tags`)
+	if err != nil {
+		return err
+	}
+	tags := []any{}
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			continue
+		}
+		tags = append(tags, map[string]any{"id": id, "name": name, "color": "#2196F3"})
+	}
+	rows.Close()
+	doc["emrTags"] = tags
+
+	rows, err = db.Query(`SELECT id,patient_id,date,hospital_name,department,total_cost,insurance_paid,self_paid,symptoms,diagnosis,notes,tags FROM medical_records`)
+	if err != nil {
+		return err
+	}
+	records := []any{}
+	for rows.Next() {
+		var id, patientID, date int64
+		var hospital, dept, symptoms, diagnosis, notes, tagsStr string
+		var total, insurance, selfPaid float64
+		if err := rows.Scan(&id, &patientID, &date, &hospital, &dept, &total, &insurance, &selfPaid, &symptoms, &diagnosis, &notes, &tagsStr); err != nil {
+			continue
+		}
+		records = append(records, map[string]any{
+			"id": id, "patientId": patientID, "date": date,
+			"hospitalName": hospital, "department": dept,
+			"totalCost": total, "insurancePaid": insurance, "selfPaid": selfPaid,
+			"symptoms": symptoms, "diagnosis": diagnosis, "notes": notes, "tags": tagsStr,
+		})
+	}
+	rows.Close()
+	doc["emrRecords"] = records
+
+	rows, err = db.Query(`SELECT i.id, r.patient_id, i.record_id, i.file_name, r.date
+		FROM medical_images i JOIN medical_records r ON r.id = i.record_id`)
+	if err != nil {
+		return err
+	}
+	images := []any{}
+	for rows.Next() {
+		var id, patientID, recordID, date int64
+		var fileName string
+		if err := rows.Scan(&id, &patientID, &recordID, &fileName, &date); err != nil {
+			continue
+		}
+		if strings.TrimSpace(fileName) == "" {
+			continue
+		}
+		images = append(images, map[string]any{
+			"id": id, "patientId": patientID, "recordId": recordID,
+			"localPath": emrPrefix + filepath.Base(fileName),
+			"timestamp": date, "type": "Report",
+		})
+	}
+	rows.Close()
+	doc["emrImages"] = images
+	return nil
+}
