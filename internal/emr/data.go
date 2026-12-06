@@ -42,7 +42,17 @@ func InitSchema(db *sql.DB) {
 			file_name TEXT NOT NULL,
 			sort_order INTEGER NOT NULL DEFAULT 0,
 			timestamp INTEGER NOT NULL DEFAULT 0,
-			type TEXT NOT NULL DEFAULT 'Report'
+			type TEXT NOT NULL DEFAULT 'Report',
+			masked INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS emr_ai_reports (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			patient_id INTEGER NOT NULL,
+			record_ids TEXT NOT NULL,
+			title TEXT NOT NULL DEFAULT '',
+			content TEXT NOT NULL,
+			model TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
 		)`,
 	}
 	for _, s := range stmts {
@@ -57,6 +67,15 @@ func InitSchema(db *sql.DB) {
 			log.Printf("[emr] migrate tags.color: %v", err)
 		} else {
 			log.Println("[emr] migrated: added tags.color column")
+		}
+	}
+
+	// 迁移：tags 表增加 category 分类（空字符串表示未分类）
+	if !columnExists(db, "tags", "category") {
+		if _, err := db.Exec(`ALTER TABLE tags ADD COLUMN category TEXT NOT NULL DEFAULT ''`); err != nil {
+			log.Printf("[emr] migrate tags.category: %v", err)
+		} else {
+			log.Println("[emr] migrated: added tags.category column")
 		}
 	}
 
@@ -75,6 +94,15 @@ func InitSchema(db *sql.DB) {
 	}
 	// SQLite ALTER TABLE 不支持 DROP NOT NULL，用重建方式处理 record_id nullable
 	fixMedicalImagesRecordNullable(db)
+
+	// 迁移：medical_images 增加 masked 标记（0 未处理，1 已打码或确认无敏感信息）
+	if !columnExists(db, "medical_images", "masked") {
+		if _, err := db.Exec(`ALTER TABLE medical_images ADD COLUMN masked INTEGER NOT NULL DEFAULT 0`); err != nil {
+			log.Printf("[emr] migrate medical_images.masked: %v", err)
+		} else {
+			log.Println("[emr] migrated: added medical_images.masked")
+		}
+	}
 
 	// 迁移：medical_records 旧版没有 title 列
 	if !columnExists(db, "medical_records", "title") {

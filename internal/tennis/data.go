@@ -158,7 +158,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 				f64d(o["fee"]), strd(o["notes"]), strd(o["tags"]),
 				strd(o["matchMode"]), strd(o["score"]),
 				int64d(o["isCancelled"]), strd(o["courtNameCustom"]),
-				rewriteTenantPaths(strd(o["imagePaths"])),
+				rewriteTenantPaths(joinAnyPaths(o["imagePaths"])),
 				strd(o["opponentName"]),
 				strd(o["transportationMode"], "小电驴"), f64d(o["transportationFee"]),
 				int64d(o["matchParticipantCount"]), strd(o["matchResult"]),
@@ -187,7 +187,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 			stmt.Exec(
 				int64d(o["id"]), strd(o["name"]), strd(o["location"]),
 				strd(o["type"]), strd(o["notes"]), int64d(o["rating"]),
-				rewriteTenantPaths(strd(o["imagePaths"])),
+				rewriteTenantPaths(joinAnyPaths(o["imagePaths"])),
 				strd(o["facilities"]), strd(o["otherTags"]), strd(o["distance"]),
 			)
 		}
@@ -228,8 +228,8 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 				int64d(o["id"]), int64d(o["timestamp"]),
 				strd(o["title"]), strd(o["location"]),
 				f64d(o["price"]), strd(o["description"]),
-				rewriteTenantPaths(strd(o["imagePaths"])),
-				rewriteTenantPaths(strd(o["coverImagePath"])),
+				rewriteTenantPaths(joinAnyPaths(o["imagePaths"])),
+				rewriteTenantPaths(joinAnyPaths(o["coverImagePath"])),
 				strd(o["notes"]),
 			)
 		}
@@ -258,15 +258,15 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 }
 
 func rewriteTenantPaths(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "[]" || raw == "{}" || raw == "null" {
+	// 兼容换行 / 逗号 / JSON 数组三种分隔（与读取侧 splitPaths 保持一致）
+	parts := splitPaths(raw)
+	if len(parts) == 0 {
 		return ""
 	}
-	lines := strings.Split(raw, "\n")
 	var out []string
-	for _, line := range lines {
+	for _, line := range parts {
 		line = strings.TrimSpace(line)
-		if line == "" || line == "[]" {
+		if line == "" {
 			continue
 		}
 		if strings.HasPrefix(line, "tennislog/") {
@@ -346,4 +346,28 @@ func strd(v any, defs ...string) string {
 		return s
 	}
 	return def
+}
+
+// joinAnyPaths 把 data.json 里的图片字段（可能是字符串或 JSON 数组）拼成换行分隔字符串。
+// 手机端有时把 imagePaths 存成数组，strd 只认 string 会直接丢空，这里兼容数组。
+func joinAnyPaths(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		var parts []string
+		for _, item := range x {
+			if s, ok := item.(string); ok {
+				s = strings.TrimSpace(s)
+				if s != "" {
+					parts = append(parts, s)
+				}
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
 }

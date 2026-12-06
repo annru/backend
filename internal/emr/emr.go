@@ -15,7 +15,7 @@ import (
 )
 
 // Register 注册 EMR 相关 API；storageRoot 用于存放网页端上传的病历照片。
-func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
+func Register(mux *http.ServeMux, db *sql.DB, storageRoot string, aiConfig AIConfig) {
 	InitSchema(db)
 	imageDir := filepath.Join(storageRoot, "healthydietlog", "emr_media")
 	os.MkdirAll(imageDir, 0o755)
@@ -30,6 +30,9 @@ func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 	mux.HandleFunc("/api/emr/tags", tagsList(db))
 	mux.HandleFunc("/api/emr/tags/", tagsRoutes(db))
 	mux.HandleFunc("/api/emr/stats", stats(db))
+	mux.HandleFunc("/api/emr/ai/analyze", analyzeAI(db, imageDir, aiConfig))
+	mux.HandleFunc("/api/emr/ai/reports", aiReports(db))
+	mux.HandleFunc("/api/emr/ai/reports/", aiReportRoutes(db))
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -84,12 +87,12 @@ func patientsList(db *sql.DB) http.HandlerFunc {
 		}
 		defer rows.Close()
 		type P struct {
-			ID          int64  `json:"id"`
-			Name        string `json:"name"`
+			ID           int64  `json:"id"`
+			Name         string `json:"name"`
 			Relationship string `json:"relationship"`
-			IsHidden    int    `json:"is_hidden"`
-			RecordCount int    `json:"record_count"`
-			LastDate    int64  `json:"last_date"`
+			IsHidden     int    `json:"is_hidden"`
+			RecordCount  int    `json:"record_count"`
+			LastDate     int64  `json:"last_date"`
 		}
 		var list []P
 		for rows.Next() {
@@ -368,14 +371,19 @@ func imagesList(db *sql.DB, imageDir string) http.HandlerFunc {
 
 		var query string
 		var args []any
-		if recordIDStr == "" {
+		if q.Get("all") == "1" {
+			// 全部照片（含各就诊记录的照片），用于历史照片批量打码
+			query = `SELECT id, file_name, patient_id, record_id, timestamp, type, masked FROM medical_images
+				WHERE patient_id = ? ORDER BY record_id ASC, sort_order ASC, id ASC`
+			args = []any{patientID}
+		} else if recordIDStr == "" {
 			// record_id IS NULL —— 家属通用档案图
-			query = `SELECT id, file_name, patient_id, record_id, timestamp, type FROM medical_images
+			query = `SELECT id, file_name, patient_id, record_id, timestamp, type, masked FROM medical_images
 				WHERE patient_id = ? AND record_id IS NULL ORDER BY timestamp DESC, id DESC`
 			args = []any{patientID}
 		} else {
 			recordID, _ := strconv.ParseInt(recordIDStr, 10, 64)
-			query = `SELECT id, file_name, patient_id, record_id, timestamp, type FROM medical_images
+			query = `SELECT id, file_name, patient_id, record_id, timestamp, type, masked FROM medical_images
 				WHERE patient_id = ? AND record_id = ? ORDER BY timestamp DESC, id DESC`
 			args = []any{patientID, recordID}
 		}
@@ -394,13 +402,14 @@ func imagesList(db *sql.DB, imageDir string) http.HandlerFunc {
 			RecordID  *int64 `json:"record_id"`
 			Timestamp int64  `json:"timestamp"`
 			Type      string `json:"type"`
+			Masked    int    `json:"masked"`
 			URL       string `json:"url"`
 		}
 		list := []Img{}
 		for rows.Next() {
 			var img Img
 			var recID sql.NullInt64
-			if err := rows.Scan(&img.ID, &img.FileName, &img.PatientID, &recID, &img.Timestamp, &img.Type); err != nil {
+			if err := rows.Scan(&img.ID, &img.FileName, &img.PatientID, &recID, &img.Timestamp, &img.Type, &img.Masked); err != nil {
 				continue
 			}
 			if recID.Valid {
@@ -419,7 +428,7 @@ func recordImages(db *sql.DB, imageDir string, recordID int64) http.HandlerFunc 
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			rows, err := db.Query(`SELECT id, file_name, sort_order FROM medical_images
+			rows, err := db.Query(`SELECT id, file_name, sort_order, masked FROM medical_images
 				WHERE record_id = ? ORDER BY sort_order ASC, id ASC`, recordID)
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -430,12 +439,13 @@ func recordImages(db *sql.DB, imageDir string, recordID int64) http.HandlerFunc 
 				ID        int64  `json:"id"`
 				FileName  string `json:"file_name"`
 				SortOrder int64  `json:"sort_order"`
+				Masked    int    `json:"masked"`
 				URL       string `json:"url"`
 			}
 			list := []Img{}
 			for rows.Next() {
 				var img Img
-				if err := rows.Scan(&img.ID, &img.FileName, &img.SortOrder); err != nil {
+				if err := rows.Scan(&img.ID, &img.FileName, &img.SortOrder, &img.Masked); err != nil {
 					continue
 				}
 				img.URL = emrImageURLWithVersion(imageDir, img.FileName)
@@ -469,8 +479,8 @@ func recordImages(db *sql.DB, imageDir string, recordID int64) http.HandlerFunc 
 			out := []map[string]any{}
 			for i, fh := range files {
 				ext := strings.ToLower(filepath.Ext(fh.Filename))
-				if !imageExts[ext] {
-					writeJSON(w, 400, map[string]string{"error": "unsupported image type: " + ext})
+				if !mediaExts[ext] {
+					writeJSON(w, 400, map[string]string{"error": "unsupported media type: " + ext})
 					return
 				}
 				name := fmt.Sprintf("emr_%d_%d%s", recordID, time.Now().UnixNano(), ext)
@@ -496,8 +506,8 @@ func recordImages(db *sql.DB, imageDir string, recordID int64) http.HandlerFunc 
 				}
 
 				rel := filepath.ToSlash(filepath.Join("healthydietlog", "emr_media", name))
-			nowTS := time.Now().Unix()
-			res, err := db.Exec(`INSERT INTO medical_images(patient_id, record_id, file_name, sort_order, timestamp, type) VALUES(?,?,?,?,?,?)`,
+				nowTS := time.Now().Unix()
+				res, err := db.Exec(`INSERT INTO medical_images(patient_id, record_id, file_name, sort_order, timestamp, type) VALUES(?,?,?,?,?,?)`,
 					patientID, recordID, rel, maxSort+int64(i)+1, nowTS, "Report")
 				if err != nil {
 					writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -514,9 +524,16 @@ func recordImages(db *sql.DB, imageDir string, recordID int64) http.HandlerFunc 
 	}
 }
 
-var imageExts = map[string]bool{
+var mediaExts = map[string]bool{
+	// 图片
 	".jpg": true, ".jpeg": true, ".png": true, ".gif": true,
 	".webp": true, ".bmp": true, ".heic": true,
+	// 音频
+	".mp3": true, ".wav": true, ".m4a": true, ".aac": true,
+	".ogg": true, ".flac": true, ".amr": true,
+	// 视频
+	".mp4": true, ".mov": true, ".webm": true, ".avi": true,
+	".mkv": true, ".m4v": true, ".3gp": true,
 }
 
 // emrImageURL 把 medical_images.file_name 转成浏览器可访问的地址。
@@ -562,6 +579,24 @@ func imageRoutes(db *sql.DB, imageDir string) http.HandlerFunc {
 				return
 			}
 			deleteImage(db, imageDir, id, w)
+			return
+		}
+		if len(parts) >= 2 && parts[1] == "masked" {
+			if r.Method != http.MethodPost {
+				writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+				return
+			}
+			// 标记为已打码（含确认无敏感信息的情况），避免重复 OCR
+			res, err := db.Exec(`UPDATE medical_images SET masked = 1 WHERE id = ?`, id)
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				writeJSON(w, 404, map[string]string{"error": "image not found"})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"status": "ok", "id": id, "masked": 1})
 			return
 		}
 		if len(parts) < 2 || parts[1] != "replace" {
@@ -635,8 +670,9 @@ func tagsList(db *sql.DB) http.HandlerFunc {
 		if r.Method == http.MethodPost {
 			// 新建标签
 			var body struct {
-				Name  string `json:"name"`
-				Color string `json:"color"`
+				Name     string `json:"name"`
+				Color    string `json:"color"`
+				Category string `json:"category"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				writeJSON(w, 400, map[string]string{"error": "bad json"})
@@ -650,34 +686,36 @@ func tagsList(db *sql.DB) http.HandlerFunc {
 			if body.Color == "" {
 				body.Color = "#2196F3"
 			}
-			res, err := db.Exec(`INSERT INTO tags(name, color) VALUES(?,?)`, body.Name, body.Color)
+			body.Category = strings.TrimSpace(body.Category)
+			res, err := db.Exec(`INSERT INTO tags(name, color, category) VALUES(?,?,?)`, body.Name, body.Color, body.Category)
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
 			id, _ := res.LastInsertId()
-			writeJSON(w, 201, map[string]any{"id": id, "name": body.Name, "color": body.Color})
+			writeJSON(w, 201, map[string]any{"id": id, "name": body.Name, "color": body.Color, "category": body.Category})
 			return
 		}
 		if r.Method != http.MethodGet {
 			writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 			return
 		}
-		rows, err := db.Query(`SELECT id, name, color FROM tags ORDER BY id ASC`)
+		rows, err := db.Query(`SELECT id, name, color, category FROM tags ORDER BY id ASC`)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
 		defer rows.Close()
 		type T struct {
-			ID    int64  `json:"id"`
-			Name  string `json:"name"`
-			Color string `json:"color"`
+			ID       int64  `json:"id"`
+			Name     string `json:"name"`
+			Color    string `json:"color"`
+			Category string `json:"category"`
 		}
 		var list []T
 		for rows.Next() {
 			var t T
-			if err := rows.Scan(&t.ID, &t.Name, &t.Color); err != nil {
+			if err := rows.Scan(&t.ID, &t.Name, &t.Color, &t.Category); err != nil {
 				continue
 			}
 			list = append(list, t)
@@ -705,8 +743,9 @@ func tagsRoutes(db *sql.DB) http.HandlerFunc {
 		switch r.Method {
 		case http.MethodPut, http.MethodPost:
 			var body struct {
-				Name  string `json:"name"`
-				Color string `json:"color"`
+				Name     string `json:"name"`
+				Color    string `json:"color"`
+				Category string `json:"category"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				writeJSON(w, 400, map[string]string{"error": "bad json"})
@@ -720,7 +759,8 @@ func tagsRoutes(db *sql.DB) http.HandlerFunc {
 			if body.Color == "" {
 				body.Color = "#2196F3"
 			}
-			if _, err := db.Exec(`UPDATE tags SET name=?, color=? WHERE id=?`, body.Name, body.Color, id); err != nil {
+			body.Category = strings.TrimSpace(body.Category)
+			if _, err := db.Exec(`UPDATE tags SET name=?, color=?, category=? WHERE id=?`, body.Name, body.Color, body.Category, id); err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
@@ -751,8 +791,8 @@ func stats(db *sql.DB) http.HandlerFunc {
 		db.QueryRow(`SELECT COUNT(*) FROM medical_records`).Scan(&recordCount)
 		db.QueryRow(`SELECT COALESCE(SUM(total_cost),0) FROM medical_records`).Scan(&totalCost)
 		writeJSON(w, 200, map[string]any{
-			"patients": patientCount,
-			"records":  recordCount,
+			"patients":   patientCount,
+			"records":    recordCount,
 			"total_cost": totalCost,
 		})
 	}

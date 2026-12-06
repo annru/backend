@@ -572,6 +572,31 @@ func tennisGenericOne(db *sql.DB, table string) http.HandlerFunc {
 				http.Error(w, "empty body", 400)
 				return
 			}
+			// 记录已存在则用 UPDATE（只更新提交的列，保留 image_paths 等未提交字段）；
+			// 不存在才 INSERT。此前一律 INSERT OR REPLACE 会整行替换，把未提交字段重置为默认值，
+			// 导致网页端编辑场地/球友后图片等字段被清空。
+			var exists int
+			if err := db.QueryRow(fmt.Sprintf("SELECT 1 FROM %s WHERE id=?", table), args[0]).Scan(&exists); err == nil {
+				setCols := cols[1:] // cols[0] 是 id，用于 WHERE，不参与 SET
+				setArgs := args[1:]
+				if len(setCols) == 0 {
+					util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+					return
+				}
+				sets := make([]string, len(setCols))
+				for i, c := range setCols {
+					sets[i] = c + "=?"
+				}
+				q := fmt.Sprintf("UPDATE %s SET %s WHERE id=?", table, strings.Join(sets, ","))
+				uargs := append(setArgs, args[0])
+				if _, err := db.Exec(q, uargs...); err != nil {
+					http.Error(w, "db: "+err.Error(), 500)
+					return
+				}
+				util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+				return
+			}
+			// 新记录：INSERT
 			qmarks := make([]string, len(cols))
 			for i := range qmarks {
 				qmarks[i] = "?"

@@ -21,6 +21,7 @@ import (
 	"homeserver/internal/emr"
 	"homeserver/internal/media"
 	"homeserver/internal/tennis"
+	"homeserver/internal/topic"
 	"homeserver/internal/trip"
 )
 
@@ -42,8 +43,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("open tennis db: %v", err)
 	}
+	// 专题管理为网页端专用数据，独立数据库，不参与任何同步/恢复
+	topicDB, err := db.Open(filepath.Join(cfg.StorageRoot, "topics.db"))
+	if err != nil {
+		log.Fatalf("open topic db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
+	defer topicDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -54,8 +61,8 @@ func main() {
 	// 通用
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
-			"status":    "ok",
-			"version":   "0.2.0",
+			"status":     "ok",
+			"version":    "0.2.0",
 			"tennisRoot": cfg.TennisVideoRoot,
 		})
 	})
@@ -140,7 +147,13 @@ func main() {
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
 	tennis.Register(mux, tennisDB, filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), filepath.Join(cfg.StorageRoot, "tennislog"))
 	trip.Register(mux, tennisDB, cfg.StorageRoot)
-	emr.Register(mux, dietDB, cfg.StorageRoot)
+	emr.Register(mux, dietDB, cfg.StorageRoot, emr.AIConfig{
+		BaseURL:        cfg.OpenAIBaseURL,
+		APIKey:         cfg.OpenAIAPIKey,
+		Model:          cfg.OpenAIModel,
+		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
+	})
+	topic.Register(mux, topicDB, cfg.StorageRoot)
 
 	// === 前端静态文件 ===
 	// 去掉 embed 根目录前缀 "web/"
@@ -152,6 +165,14 @@ func main() {
 	// 磁盘没有才 fallback 到 embed 里的版本（发布模式，单 exe 即可）
 	exeDir, _ := os.Executable()
 	devWebDir := filepath.Join(filepath.Dir(exeDir), "web")
+	// 桌面快捷方式会把工作目录设为项目根目录，此时优先使用项目里的 web，
+	// 避免 exe 内嵌的旧前端覆盖磁盘上的最新版本。
+	if cwd, err := os.Getwd(); err == nil {
+		cwdWebDir := filepath.Join(cwd, "web")
+		if _, err := os.Stat(cwdWebDir); err == nil {
+			devWebDir = cwdWebDir
+		}
+	}
 	if _, err := os.Stat(devWebDir); err == nil {
 		log.Printf("  ⚙️  开发模式：从磁盘加载前端 → %s", devWebDir)
 	}
@@ -285,9 +306,27 @@ func fetchQWeather(client *http.Client, key, loc string) []byte {
 	var nowJSON, dailyJSON, airJSON map[string]any
 
 	done := make(chan struct{}, 3)
-	go func() { defer func() { done <- struct{}{} }(); r := fetch("/weather/now"); if r.err == nil { json.Unmarshal(r.data, &nowJSON) } }()
-	go func() { defer func() { done <- struct{}{} }(); r := fetch("/weather/7d"); if r.err == nil { json.Unmarshal(r.data, &dailyJSON) } }()
-	go func() { defer func() { done <- struct{}{} }(); r := fetch("/air/now"); if r.err == nil { json.Unmarshal(r.data, &airJSON) } }()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		r := fetch("/weather/now")
+		if r.err == nil {
+			json.Unmarshal(r.data, &nowJSON)
+		}
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		r := fetch("/weather/7d")
+		if r.err == nil {
+			json.Unmarshal(r.data, &dailyJSON)
+		}
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		r := fetch("/air/now")
+		if r.err == nil {
+			json.Unmarshal(r.data, &airJSON)
+		}
+	}()
 	for i := 0; i < 3; i++ {
 		<-done
 	}

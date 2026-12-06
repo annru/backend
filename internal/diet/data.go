@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"log"
 	"os"
@@ -180,9 +181,12 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 			continue
 		}
 
-		// emr_media/ 下的 EMR 图片
+		// emr_media/ 下的 EMR 图片；同名文件保留服务器版本，避免旧快照覆盖已打码照片。
 		if strings.HasPrefix(name, "emr_media/") {
 			dst := filepath.Join(emrDir, filepath.Base(name))
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
 			if err := extractZipFile(f, dst); err != nil {
 				log.Printf("[diet] extract emr_media fail %s: %v", name, err)
 			}
@@ -363,7 +367,9 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 
 	// tags（EMR 独立于 diet_tags，用 emrTags 字段）
 	if arr, ok := doc["emrTags"].([]any); ok {
-		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tags (id,name,color) VALUES(?,?,?)`)
+		// 手机端快照不含标签分类：已存在的标签只更新名称与颜色，避免把网页端设置的分类清空
+		stmt, _ := tx.Prepare(`INSERT INTO tags (id,name,color) VALUES(?,?,?)
+			ON CONFLICT(id) DO UPDATE SET name=excluded.name, color=excluded.color`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
@@ -403,11 +409,18 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
-	// medical_images
+	// medical_images：旧手机快照可能没有网页端补充的关联和打码标记，冲突时保留这些本地状态。
 	if arr, ok := doc["emrImages"].([]any); ok {
-		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO medical_images
+		stmt, _ := tx.Prepare(`INSERT INTO medical_images
 			(id,patient_id,record_id,file_name,sort_order,timestamp,type)
-			VALUES(?,?,?,?,?,?,?)`)
+			VALUES(?,?,?,?,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET
+			patient_id=COALESCE(excluded.patient_id,medical_images.patient_id),
+			record_id=COALESCE(excluded.record_id,medical_images.record_id),
+			file_name=excluded.file_name,
+			sort_order=excluded.sort_order,
+			timestamp=excluded.timestamp,
+			type=excluded.type`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
@@ -528,7 +541,9 @@ func int64d(v any, defs ...int64) int64 {
 		n, _ := x.Int64()
 		return n
 	case bool:
-		if x { return 1 }
+		if x {
+			return 1
+		}
 		return 0
 	default:
 		return def
@@ -639,10 +654,18 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 		w.Write(b)
 	}
 
-	// 媒体文件用 Store 写入，避免对图片重复压缩
-	copyMedia := func(name string, open func() (io.ReadCloser, error)) error {
-		h := &zip.FileHeader{Name: name, Method: zip.Store}
-		w, err := zw.CreateHeader(h)
+	// 媒体文件以 Store 原样写入（不重复压缩），但必须预先写好 CRC 与大小。
+	// 若用 CreateHeader+Store，Go 会写 data descriptor、头部大小为 0，
+	// Android 的 ZipInputStream 无法正确处理这种 STORED 条目，解压结果为 0 字节。
+	copyRaw := func(name string, crc uint32, size uint64, open func() (io.ReadCloser, error)) error {
+		h := &zip.FileHeader{
+			Name:               name,
+			Method:             zip.Store,
+			CRC32:              crc,
+			CompressedSize64:   size,
+			UncompressedSize64: size,
+		}
+		w, err := zw.CreateRaw(h)
 		if err != nil {
 			return err
 		}
@@ -661,7 +684,7 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 				continue
 			}
 			if strings.HasPrefix(name, "media/") || strings.HasPrefix(name, "emr_media/") {
-				if err := copyMedia(name, f.Open); err != nil {
+				if err := copyRaw(name, f.CRC32, f.UncompressedSize64, f.Open); err != nil {
 					log.Printf("[diet] export copy media %s: %v", name, err)
 				}
 			}
@@ -680,7 +703,22 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 				continue
 			}
 			fp := filepath.Join(dir, e.Name())
-			if err := copyMedia(name, func() (io.ReadCloser, error) { return os.Open(fp) }); err != nil {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			// 先算一次 CRC，再原样写入
+			f, err := os.Open(fp)
+			if err != nil {
+				continue
+			}
+			hasher := crc32.NewIEEE()
+			_, copyErr := io.Copy(hasher, f)
+			f.Close()
+			if copyErr != nil {
+				continue
+			}
+			if err := copyRaw(name, hasher.Sum32(), uint64(info.Size()), func() (io.ReadCloser, error) { return os.Open(fp) }); err != nil {
 				log.Printf("[diet] export add media %s: %v", name, err)
 			}
 		}
@@ -859,7 +897,7 @@ func mergeDietData(db *sql.DB, doc map[string]any, mediaPrefix string) error {
 			"id": id, "name": name, "description": desc,
 			"imageUris": toAndroidPaths(imageUris, mediaPrefix),
 			"videoUris": toAndroidPaths(videoUris, mediaPrefix),
-			"steps": steps, "notes": notes, "createdAt": createdAt, "updatedAt": updatedAt,
+			"steps":     steps, "notes": notes, "createdAt": createdAt, "updatedAt": updatedAt,
 		})
 	}
 	rows.Close()
@@ -904,17 +942,17 @@ func mergeDietData(db *sql.DB, doc map[string]any, mediaPrefix string) error {
 			continue
 		}
 		p := map[string]any{
-			"id":            id,
-			"ingredientId":  ingID,
+			"id":             id,
+			"ingredientId":   ingID,
 			"ingredientName": ingName,
-			"quantity":      qty,
-			"unit":          unit,
-			"pricePerUnit":  ppu,
-			"totalPrice":    tp,
-			"purchaseDate":  pDate,
-			"place":         place,
-			"note":          note,
-			"imageUris":     imageUris,
+			"quantity":       qty,
+			"unit":           unit,
+			"pricePerUnit":   ppu,
+			"totalPrice":     tp,
+			"purchaseDate":   pDate,
+			"place":          place,
+			"note":           note,
+			"imageUris":      imageUris,
 		}
 		if eDate.Valid {
 			p["expiresDate"] = eDate.Int64
@@ -943,21 +981,21 @@ func mergeEmrData(db *sql.DB, doc map[string]any, emrPrefix string) error {
 	rows.Close()
 	doc["emrPatients"] = patients
 
-	rows, err = db.Query(`SELECT id,name,color FROM tags`)
+	rows, err = db.Query(`SELECT id,name,color,category FROM tags`)
 	if err != nil {
 		return err
 	}
 	tags := []any{}
 	for rows.Next() {
 		var id int64
-		var name, color string
-		if err := rows.Scan(&id, &name, &color); err != nil {
+		var name, color, category string
+		if err := rows.Scan(&id, &name, &color, &category); err != nil {
 			continue
 		}
 		if color == "" {
 			color = "#2196F3"
 		}
-		tags = append(tags, map[string]any{"id": id, "name": name, "color": color})
+		tags = append(tags, map[string]any{"id": id, "name": name, "color": color, "category": category})
 	}
 	rows.Close()
 	doc["emrTags"] = tags

@@ -142,22 +142,22 @@ func snapshotDownloadLatest(db *sql.DB, storageDir string) http.HandlerFunc {
 			return
 		}
 		row := db.QueryRow(
-		"SELECT file_name FROM snapshots WHERE project='diet' ORDER BY created_at DESC LIMIT 1",
-	)
-	var name string
-	if err := row.Scan(&name); err != nil {
-		http.Error(w, "no snapshots", 404)
-		return
-	}
-	// 以最新快照为底，合并服务器当前数据（含网页端新增/修改），让手机能恢复完整数据
-	merged, err := ExportMergedSnapshot(db, storageDir)
-	if err != nil {
-		log.Printf("[diet] export merged snapshot failed: %v, fallback to raw snapshot", err)
-		sendFile(w, r, filepath.Join(storageDir, name), name)
-		return
-	}
-	defer os.Remove(merged)
-	sendFile(w, r, merged, "diet_backup_server.zip")
+			"SELECT file_name FROM snapshots WHERE project='diet' ORDER BY created_at DESC LIMIT 1",
+		)
+		var name string
+		if err := row.Scan(&name); err != nil {
+			http.Error(w, "no snapshots", 404)
+			return
+		}
+		// 以最新快照为底，合并服务器当前数据（含网页端新增/修改），让手机能恢复完整数据
+		merged, err := ExportMergedSnapshot(db, storageDir)
+		if err != nil {
+			log.Printf("[diet] export merged snapshot failed: %v, fallback to raw snapshot", err)
+			sendFile(w, r, filepath.Join(storageDir, name), name)
+			return
+		}
+		defer os.Remove(merged)
+		sendFile(w, r, merged, "diet_backup_server.zip")
 	}
 }
 
@@ -239,9 +239,9 @@ func recordsList(db *sql.DB, _ string) http.HandlerFunc {
 		list := []map[string]any{}
 		for rows.Next() {
 			var (
-				id, ts int64
+				id, ts                                                                    int64
 				title, mealType, mealScene, shopName, tags, img, vid, desc, notes, dishes string
-				shopID, recipeID sql.NullInt64
+				shopID, recipeID                                                          sql.NullInt64
 			)
 			if err := rows.Scan(&id, &ts, &title, &mealType, &mealScene, &shopID, &shopName,
 				&tags, &img, &vid, &desc, &notes, &recipeID, &dishes); err != nil {
@@ -292,9 +292,9 @@ func getRecord(w http.ResponseWriter, db *sql.DB, id int64) {
 		image_uris,video_uris,description,notes,recipe_id,dishes
 		FROM diet_records WHERE id=?`
 	var (
-		ts int64
+		ts                                                                        int64
 		title, mealType, mealScene, shopName, tags, img, vid, desc, notes, dishes string
-		shopID, recipeID sql.NullInt64
+		shopID, recipeID                                                          sql.NullInt64
 	)
 	err := db.QueryRow(q, id).Scan(&id, &ts, &title, &mealType, &mealScene, &shopID, &shopName,
 		&tags, &img, &vid, &desc, &notes, &recipeID, &dishes)
@@ -566,7 +566,7 @@ func recipeOne(db *sql.DB) http.HandlerFunc {
 			q := `SELECT id,name,description,image_uris,video_uris,steps,notes,created_at,updated_at FROM diet_recipes WHERE id=?`
 			var (
 				name, desc, img, vid, steps, notes string
-				created, updated int64
+				created, updated                   int64
 			)
 			err := db.QueryRow(q, id).Scan(&id, &name, &desc, &img, &vid, &steps, &notes, &created, &updated)
 			if err == sql.ErrNoRows {
@@ -845,17 +845,17 @@ func purchasesList(db *sql.DB) http.HandlerFunc {
 			var eDate sql.NullInt64
 			if rows.Scan(&id, &ingID, &ingName, &qty, &unit, &ppu, &tp, &pDate, &eDate, &place, &note, &imageUris) == nil {
 				item := map[string]any{
-					"id":            id,
-					"ingredientId":  ingID,
+					"id":             id,
+					"ingredientId":   ingID,
 					"ingredientName": ingName,
-					"quantity":      qty,
-					"unit":          unit,
-					"pricePerUnit":  ppu,
-					"totalPrice":    tp,
-					"purchaseDate":  pDate,
-					"place":         place,
-					"note":          note,
-					"imageUris":     imageUris,
+					"quantity":       qty,
+					"unit":           unit,
+					"pricePerUnit":   ppu,
+					"totalPrice":     tp,
+					"purchaseDate":   pDate,
+					"place":          place,
+					"note":           note,
+					"imageUris":      imageUris,
 				}
 				if eDate.Valid {
 					item["expiresDate"] = eDate.Int64

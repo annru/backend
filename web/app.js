@@ -67,6 +67,8 @@ async function route() {
     }
 
     const page = parts[0] || 'home';
+    // 离开来源模块后清除仪表盘来源标记
+    if (window.__dashboardFrom && window.__dashboardFrom !== page) window.__dashboardFrom = '';
     const sub = parts[1];
     const id = parts[2];
 
@@ -76,6 +78,7 @@ async function route() {
             if (sub === 'photos') return renderDietPhotos();
             if (sub === 'tags') return renderTags();
             if (sub === 'shops') return renderShops();
+            if (sub === 'shop') return renderRecords(id);
             if (sub === 'recipes') return renderRecipes();
             if (sub === 'ingredients') return renderIngredients();
             if (sub === 'snapshots') return renderDietSnapshots();
@@ -116,6 +119,10 @@ async function route() {
             if (sub === 'detail') return renderEmrRecordDetail(id);
             return renderEmrPatients();
         }
+        if (page === 'topic') {
+            if (sub === 'detail') return renderTopicDetail(id);
+            return renderTopics();
+        }
         if (page === 'changelog') return renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {
@@ -124,7 +131,7 @@ async function route() {
     }
 
     // 根据当前路由自动展开对应分组
-    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : null;
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'topic' ? 'topic' : null;
     if (activeGroup) {
         const btn = document.querySelector(`[data-group="${activeGroup}"]`);
         if (btn) {
@@ -154,6 +161,11 @@ async function route() {
     });
 })();
 
+// 从侧边栏进入时不显示“返回仪表盘”
+$$('.sidebar-item').forEach(a => a.addEventListener('click', () => {
+    window.__dashboardFrom = '';
+    window.__tripFromStats = false;
+}));
 window.addEventListener('hashchange', route);
 
 // ========== ✈️ 我的旅行 ==========
@@ -176,10 +188,9 @@ function actualCost(t) {
     return t.price;
 }
 function roundRailwayFee(v) { if (v<=0) return 0; return Math.max(Math.round(v*2)/2, 2); }
-function isRefundedOrRebooked(t) { 
-    const r = t.refund_fee_percent; 
-    const b = t.rebook_fee_percent; 
-    return (r != null && r > 0) || (b != null && b > 0); 
+function isRefundedOrRebooked(t) {
+    // 与手机端一致：只要记录了退改比例（包括 0%）就属于退改票
+    return t.refund_fee_percent != null || t.rebook_fee_percent != null;
 }
 function durationMinutes(depStr, arrStr) {
     if (!depStr || !arrStr || depStr === '--:--' || arrStr === '--:--') return 0;
@@ -210,12 +221,12 @@ function formatMoney(v) {
 
 // 一次性计算所有统计量（模拟手机端 StatsViewModel.buildStats）
 function buildTripStats(tickets) {
-    const valid = tickets.filter(t => !t.is_archived);
+    // 归档只是列表折叠标记，所有票根仍参与统计（与手机端一致）
+    const valid = tickets;
     const refund = valid.filter(isRefundedOrRebooked);
-    const travel = valid.filter(t => !isRefundedOrRebooked(t) && t.type !== 'HOTEL' && t.type !== 'TICKET');
-    const hotel = valid.filter(t => t.type === 'HOTEL' && !isRefundedOrRebooked(t));
-    const ticket = valid.filter(t => t.type === 'TICKET' && !isRefundedOrRebooked(t));
-    const transport = valid.filter(t => !isRefundedOrRebooked(t) && ['TRAIN','PLANE','CAR'].includes(t.type));
+    const completed = valid.filter(t => !isRefundedOrRebooked(t));
+    const travel = completed.filter(t => t.type !== 'HOTEL' && t.type !== 'TICKET');
+    const hotel = completed.filter(t => t.type === 'HOTEL');
 
     const sumKm = arr => arr.reduce((s,t) => s + (+t.distance_km || 0), 0);
     const sumCost = arr => arr.reduce((s,t) => s + actualCost(t), 0);
@@ -235,16 +246,13 @@ function buildTripStats(tickets) {
     return {
         totalTickets: tickets.length,
         totalTrips: travel.length,
-        totalDistanceKm: sumKm(transport),
-        totalDurationMin: sumDur(transport),
+        // 与手机端一致：里程、历时汇总所有非退改记录，酒店按有效订单数计晚
+        totalDistanceKm: sumKm(completed),
+        totalDurationMin: sumDur(completed),
         totalSpending: sumCost(valid),
         feeCount: refund.length,
         totalFee: sumCost(refund),
-        hotelNights: hotel.reduce((s,t) => {
-            if (!t.check_out_date) return s;
-            const d1 = new Date(t.travel_date); const d2 = new Date(t.check_out_date);
-            return s + Math.max(1, Math.round((d2 - d1)/86400000));
-        }, 0),
+        hotelNights: hotel.length,
         byType,
     };
 }
@@ -256,12 +264,15 @@ async function renderTripList(typeFilter) {
     const filtered = typeFilter ? tickets.filter(t => t.type === typeFilter) : tickets;
     const meta = typeFilter ? tripTypeMeta(typeFilter) : null;
     view.innerHTML = `
+    ${typeFilter || window.__tripFromStats
+        ? `<a href="#/trip/stats" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回旅行统计</a>`
+        : (window.__dashboardFrom === 'trip' ? `<a href="#/home" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回仪表盘</a>` : '')}
     <div class="mb-5 flex items-center justify-between">
         <div>
             <h1 class="text-2xl font-bold text-gray-800">${meta ? `${meta.icon} ${meta.label}票根` : '🎫 票务记录'}</h1>
             <p class="text-gray-400 text-sm mt-1">${filtered.length} 条票务${typeFilter ? ` · 全部 ${tickets.length}` : ''}</p>
         </div>
-        ${typeFilter ? `<a href="#/trip" class="text-sm text-blue-500 hover:underline">← 查看全部</a>` : ''}
+        ${typeFilter ? `<a href="#/trip" onclick="window.__tripFromStats=true" class="text-sm text-blue-500 hover:underline">← 查看全部</a>` : ''}
     </div>`;
     if (!filtered.length) {
         view.innerHTML += `<div class="text-center py-20 text-gray-400"><div class="text-4xl mb-3">🎫</div><div>${typeFilter? `还没有${meta?.label || ''}票根` : '还没有票务记录'}</div><div class="text-xs mt-2">在手机端 myTrip 记录后同步到服务器</div></div>`;
@@ -319,7 +330,9 @@ async function renderTripDetail(id) {
     const isHotelOrTicket = t.type === 'HOTEL' || t.type === 'TICKET';
     view.innerHTML = `
     <div class="mb-5 flex items-center gap-3">
-        <button onclick="location.hash='#/trip'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
+        ${window.__dashboardFrom === 'trip'
+            ? `<a href="#/home" class="text-sm text-gray-400 hover:text-gray-600">← 返回仪表盘</a>`
+            : `<a href="#/trip" class="text-sm text-gray-400 hover:text-gray-600">← 返回票根</a>`}
         <h1 class="text-2xl font-bold text-gray-800">${meta.icon} ${meta.label}</h1>
     </div>
     <div class="bg-white rounded-2xl border border-gray-100 p-6">
@@ -341,6 +354,7 @@ async function renderTripDetail(id) {
 
 // ========== 统计首页 ==========
 async function renderTripStats() {
+    window.__tripFromStats = false;
     const view = $('#view');
     const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
     const s = buildTripStats(tickets);
@@ -353,8 +367,9 @@ async function renderTripStats() {
     const typeRows = ['TRAIN','PLANE','CAR','HOTEL','TICKET'].map(type => {
         const meta = tripTypeMeta(type);
         const t = s.byType[type];
-        const isHotelOrTicket = type === 'HOTEL' || type === 'TICKET';
-        const display = isHotelOrTicket ? `${t.count} ${type==='HOTEL'?'晚':'张'}` : `${formatKm(t.km)} km · ${t.validCount} 次`;
+        const display = type === 'HOTEL'
+            ? `${s.hotelNights} 晚`
+            : (type === 'TICKET' ? `${t.validCount} 张` : `${formatKm(t.km)} km · ${t.validCount} 次`);
         return `<div class="flex items-center justify-between p-4 bg-gray-50 rounded-xl cursor-pointer hover:bg-gray-100 transition" onclick="location.hash='#/trip/type/${type}'">
             <div class="flex items-center gap-3">
                 <div class="text-2xl">${meta.icon}</div>
@@ -372,7 +387,7 @@ async function renderTripStats() {
     <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">📊 旅行统计</h1><p class="text-gray-400 text-sm mt-1">共 ${s.totalTickets} 条票务</p></div>
 
     <!-- 大卡：累计里程 + 历时 + 花费 -->
-    <div class="bg-gradient-to-br from-amber-50 via-orange-50 to-rose-50 border border-amber-200 rounded-2xl p-6 mb-4 cursor-pointer hover:shadow-lg transition" onclick="location.hash='#/trip'">
+    <div class="bg-gradient-to-br from-amber-50 via-orange-50 to-rose-50 border border-amber-200 rounded-2xl p-6 mb-4 cursor-pointer hover:shadow-lg transition" onclick="window.__tripFromStats=true;location.hash='#/trip'">
         <div class="text-xs text-amber-700 font-medium">累计里程</div>
         <div class="text-4xl font-bold mt-1 text-gray-800">${formatKm(s.totalDistanceKm)} <span class="text-lg font-normal text-gray-500">公里</span></div>
         <div class="text-sm mt-1 text-gray-600">共 ${s.totalTrips} 段旅程${s.hotelNights ? ` · ${s.hotelNights} 晚酒店` : ''}</div>
@@ -405,8 +420,8 @@ async function renderTripStatsTrend() {
     const view = $('#view');
     const tickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
     view.innerHTML = `
+    <a href="#/trip/stats" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回旅行统计</a>
     <div class="mb-5 flex items-center gap-3">
-        <button onclick="location.hash='#/trip/stats'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
         <h1 class="text-2xl font-bold text-gray-800">📈 统计趋势</h1>
     </div>
     ${buildTrendHTML(tickets)}`;
@@ -553,7 +568,7 @@ function renderBarChartSVG(entries, chartType='bar') {
 
 // 偏好统计（和手机端逻辑一致）
 function buildPreferences(tickets) {
-    const valid = tickets.filter(t => !isRefundedOrRebooked(t) && !t.is_archived);
+    const valid = tickets.filter(t => !isRefundedOrRebooked(t));
     if (!valid.length) return [];
     const out = [];
 
@@ -619,8 +634,8 @@ async function renderTripStatsFees() {
 
     if (!fees.length) {
         view.innerHTML = `
+        <a href="#/trip/stats" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回旅行统计</a>
         <div class="mb-5 flex items-center gap-3">
-            <button onclick="location.hash='#/trip/stats'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
             <h1 class="text-2xl font-bold text-gray-800">💸 退票/改签</h1>
         </div>
         <div class="text-center py-20 text-gray-400"><div class="text-4xl mb-3">📭</div><div>暂无退票/改签记录</div></div>`;
@@ -641,8 +656,8 @@ async function renderTripStatsFees() {
     }, {});
 
     view.innerHTML = `
+    <a href="#/trip/stats" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回旅行统计</a>
     <div class="mb-5 flex items-center gap-3">
-        <button onclick="location.hash='#/trip/stats'" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600">←</button>
         <h1 class="text-2xl font-bold text-gray-800">💸 退票/改签</h1>
     </div>
 
@@ -765,7 +780,8 @@ async function renderDashboard() {
             const oldD = cache.data;
             if ((newData.weather?.current?.temperature_2m ?? 0) !== (oldD.weather?.current?.temperature_2m ?? 0) ||
                 (newData.tennis?.length ?? 0) !== (oldD.tennis?.length ?? 0) ||
-                (newData.diet?.length ?? 0) !== (oldD.diet?.length ?? 0)) {
+                (newData.diet?.length ?? 0) !== (oldD.diet?.length ?? 0) ||
+                JSON.stringify(newData.partners || []) !== JSON.stringify(oldD.partners || [])) {
                 cache.data = newData; cache.at = Date.now();
                 renderDashboardInner(newData);
             }
@@ -782,19 +798,21 @@ async function renderDashboard() {
 }
 
 async function refreshDashboardInBg() {
-    const [health, weather, tennisAll, dietAll, courts, tripAll] = await Promise.all([
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         api('GET','/api/tennis/records').catch(() => []),
         api('GET','/api/diet/records').catch(() => []),
         api('GET','/api/tennis/courts').catch(() => []),
+        api('GET','/api/tennis/partners').catch(() => []),
         api('GET','/api/trip/tickets').catch(() => []),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, trip: tripAll };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, trip: tripAll }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll }) {
 
+    const partnerGender = Object.fromEntries((partners || []).map(p => [p.name, p.gender]));
     const today = new Date();
     // 根据 offset 计算实际渲染的年月（允许翻到过去 24 个月 / 未来 24 个月）
     const todayMonth = today.getFullYear() * 12 + today.getMonth();
@@ -807,8 +825,9 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     // === 卡片 1: 天气 ===
     const weatherHtml = renderWeatherCard(weather);
 
-    // === 卡片 2: 网球月历 ===
-    const tennisCards = renderTennisMonthCard(tennisAll, y, m, courts);
+    // === 卡片 2: 网球月历 + 贴合在下方的往年今日 ===
+    const memoriesHtml = renderOnThisDayCard(tennisAll, dietAll, tripAll, courts, partnerGender);
+    const tennisCards = renderTennisMonthCard(tennisAll, y, m, courts, !!memoriesHtml, partnerGender);
 
     // === 卡片 3: 最近饮食 ===
     const dietHtml = renderRecentDietCard(dietAll);
@@ -830,7 +849,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         <!-- 左列 2 个 -->
         <div class="space-y-5 lg:col-span-2">
             ${weatherHtml}
-            ${tennisCards}
+            <div>${tennisCards}${memoriesHtml}</div>
         </div>
         <!-- 右列 3 个 -->
         <div class="space-y-5">
@@ -838,21 +857,78 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
             ${dietHtml}
             ${statusHtml}
         </div>
-    </div>
+    </div>`;
 
-    <!-- 可扩展区域：未来新卡片加在这里 -->
-    <div id="dashboard-extra" class="mt-5"></div>`;
+    // 记录从仪表盘进入的模块，用于在目标页显示“返回仪表盘”
+    $$('[data-from-dashboard]').forEach(a => {
+        a.onclick = () => { window.__dashboardFrom = a.dataset.fromDashboard; };
+    });
 
-    // 月历点击 → 跳到该天的约球记录（搜索日期关键词）
+    // 月历点击 → 直接更新下方约球记录（不跳转）
     $$('[data-day]').forEach(el => {
         el.onclick = () => {
             const d = el.dataset.day;
             if (!d) return;
-            location.hash = '#/tennis';
-            setTimeout(() => {
-                const input = $('#searchInput');
-                if (input) { input.value = `${y}-${String(m+1).padStart(2,'0')}-${d}`; input.dispatchEvent(new Event('input')); }
-            }, 50);
+            const dateStr = `${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+            const todayStart = new Date();
+            todayStart.setHours(0, 0, 0, 0);
+            const isHistoryDate = new Date(y, m, parseInt(d)) < todayStart;
+            // 高亮选中日期，清除其他高亮
+            $$('[data-day]').forEach(e => { e.classList.remove('ring-2','ring-blue-400','bg-blue-50'); });
+            el.classList.add('ring-2','ring-blue-400','bg-blue-50');
+
+            // 过滤该天记录
+            const dayRecords = (tennisAll || []).filter(r => {
+                if (r.is_cancelled !== 0 || !r.timestamp) return false;
+                const rd = new Date(r.timestamp);
+                return rd.getFullYear() === y && rd.getMonth() === m && rd.getDate() === parseInt(d);
+            }).sort((a,b) => a.timestamp - b.timestamp);
+
+            const container = $('#tennis-schedule-list');
+            if (!container) return;
+
+            if (dayRecords.length === 0) {
+                container.innerHTML = `
+                    <div class="flex items-center justify-between mb-2">
+                        <div class="text-xs text-gray-400">📅 ${dateStr}</div>
+                        ${isHistoryDate ? '' : `<button id="back-to-upcoming" class="text-[11px] text-blue-500 hover:underline">← 即将开始</button>`}
+                    </div>
+                    <div class="text-xs text-gray-400 py-2 text-center">该日期无约球记录</div>`;
+            } else {
+                const now = new Date();
+                const courtById = Object.fromEntries((courts||[]).map(c => [c.id, {name: c.name, location: c.location || ''}]));
+                const rows = dayRecords.map(r => {
+                    const rd = new Date(r.timestamp);
+                    const rhhmm = `${String(rd.getHours()).padStart(2,'0')}:${String(rd.getMinutes()).padStart(2,'0')}`;
+                    const court = courtById[r.court_id] || {};
+                    const venue = [r.court_name_custom || court.name, court.location].filter(Boolean).join(' · ') || '未知地点';
+                    const atCls = r.appoint_type === '陪练' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
+                    const isPast = rd < now;
+                    // 历史日期不再逐条标记；当天多条约球时，已结束的仍显示“已完成”
+                    const statusTag = isHistoryDate
+                        ? ''
+                        : (isPast
+                            ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-400 shrink-0">已完成</span>'
+                            : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 shrink-0">即将开始</span>');
+                    const rowCls = isPast ? 'opacity-50' : '';
+                    return `<div class="flex items-start gap-2 text-sm py-1 ${rowCls}">
+                        <span class="text-base font-bold text-gray-800 w-14 shrink-0 tabular-nums">${rhhmm}</span>
+                        <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
+                        <span class="flex items-center gap-1 flex-1 min-w-0"><span class="truncate text-gray-700">${r.partner || '自由活动'}</span>${tennisGenderIcon(r.partner, partnerGender)}</span>
+                        ${statusTag}
+                        <span class="truncate text-xs text-gray-400 shrink-0 max-w-[120px]">📍 ${venue.split(' · ')[0]}</span>
+                    </div>`;
+                }).join('');
+                container.innerHTML = `
+                    <div class="flex items-center justify-between mb-2">
+                        <div class="text-xs text-gray-400">📅 ${dateStr} · ${dayRecords.length} 场</div>
+                        ${isHistoryDate ? '' : `<button id="back-to-upcoming" class="text-[11px] text-blue-500 hover:underline">← 即将开始</button>`}
+                    </div>
+                    ${rows}`;
+            }
+            // 绑定"返回即将开始"按钮
+            const backBtn = $('#back-to-upcoming');
+            if (backBtn) backBtn.onclick = () => renderDashboard();
         };
     });
 
@@ -863,6 +939,124 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     if (prevBtn) prevBtn.onclick = () => { _tennisMonthOffset = Math.max(-24, _tennisMonthOffset - 1); renderDashboard(); };
     if (nextBtn) nextBtn.onclick = () => { _tennisMonthOffset = Math.min(24, _tennisMonthOffset + 1); renderDashboard(); };
     if (todayBtn) todayBtn.onclick = () => { _tennisMonthOffset = 0; renderDashboard(); };
+}
+
+// 往年今日：汇总历年同月同日的饮食、约球与旅行回忆
+function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender) {
+    const now = new Date();
+    const events = [];
+    const courtMap = Object.fromEntries((courts || []).map(c => [c.id, c.name]));
+    const isSameDay = d => d instanceof Date && !isNaN(d.getTime()) &&
+        d.getMonth() === now.getMonth() && d.getDate() === now.getDate() && d.getFullYear() < now.getFullYear();
+
+    (diet || []).forEach(r => {
+        const d = new Date(r.timestamp);
+        if (!isSameDay(d)) return;
+        const shop = r.shopName || r.shop_name || '';
+        const title = r.title || shop || '饮食记录';
+        const meal = r.mealType || r.meal_type || '';
+        events.push({
+            year: d.getFullYear(), time: d.getTime(), icon: '🥗', kind: '饮食', title,
+            detail: [meal, shop && shop !== title ? shop : ''].filter(Boolean).join(' · '),
+            href: `#/diet/detail/${r.id}`,
+            images: parseMediaList(r.imageUris).map(mediaUrl)
+        });
+    });
+
+    (tennis || []).forEach(r => {
+        const d = new Date(r.timestamp);
+        if (!isSameDay(d) || r.is_cancelled) return;
+        const court = r.court_name_custom || courtMap[r.court_id] || '';
+        const title = r.partner || court || '约球记录';
+        events.push({
+            year: d.getFullYear(), time: d.getTime(), icon: '🎾', kind: '约球', title,
+            detail: [r.partner && court ? court : '', r.appoint_type || r.type || '',
+                r.duration_minutes ? `${r.duration_minutes} 分钟` : ''].filter(Boolean).join(' · '),
+            href: `#/tennis/detail/${r.id}`,
+            images: parseMediaList(r.image_paths).map(mediaUrl),
+            genderIcon: tennisGenderIcon(r.partner, partnerGender)
+        });
+    });
+
+    (tickets || []).forEach(t => {
+        const d = new Date(String(t.travel_date || '').slice(0, 10) + 'T12:00:00');
+        if (!isSameDay(d)) return;
+        const meta = tripTypeMeta(t.type);
+        const title = (t.type === 'HOTEL' || t.type === 'TICKET')
+            ? (t.from_name || meta.label)
+            : ([t.from_name, t.to_name].filter(Boolean).join(' → ') || meta.label);
+        let photos = [];
+        try {
+            const parsed = JSON.parse(t.photos || '[]');
+            photos = Array.isArray(parsed) ? parsed : [];
+        } catch (_) {
+            photos = parseMediaList(t.photos);
+        }
+        events.push({
+            year: d.getFullYear(), time: d.getTime(), icon: meta.icon, kind: meta.label, title,
+            detail: t.type === 'HOTEL' && t.check_out_date ? `入住至 ${t.check_out_date}` : '',
+            href: `#/trip/detail/${t.id}`,
+            images: photos.map(mediaUrl)
+        });
+    });
+
+    if (!events.length) return '';
+    events.sort((a, b) => b.year - a.year || a.time - b.time);
+    const years = [...new Set(events.map(e => e.year))].sort((a, b) => b - a);
+    const allPhotos = events.flatMap(e => e.images.map(src => ({ src, href: e.href, title: e.title, year: e.year })));
+    const photos = allPhotos.slice(0, 6);
+
+    return `
+    <section class="bg-gradient-to-br from-amber-50 via-white to-indigo-50 rounded-b-2xl border border-gray-100 border-t-0 p-5">
+        <div class="flex items-center justify-between mb-4">
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center text-lg">🕰️</div>
+                <div>
+                    <h2 class="font-bold text-gray-800">往年今日</h2>
+                    <div class="text-xs text-gray-400">${now.getMonth() + 1}月${now.getDate()}日 · 找回以前的今天</div>
+                </div>
+            </div>
+            <span class="text-xs text-amber-600 bg-amber-50 border border-amber-100 rounded-full px-2.5 py-1">${events.length} 条回忆</span>
+        </div>
+        ${photos.length ? `
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 mb-4">
+            ${photos.map(p => `
+            <a href="${p.href}" data-from-dashboard="${p.href.split('/')[1]}" title="${escTopic(p.title)}" class="group relative block aspect-square overflow-hidden rounded-xl bg-white border border-white/80">
+                <img src="${escTopic(p.src)}" alt="${escTopic(p.title)}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+                <span class="absolute left-1.5 bottom-1.5 text-[10px] text-white bg-black/45 rounded px-1.5 py-0.5">${p.year}</span>
+            </a>`).join('')}
+        </div>` : ''}
+        <div class="space-y-4">
+            ${years.map(year => {
+                const diff = now.getFullYear() - year;
+                const label = diff === 1 ? '去年的今天' : diff === 2 ? '前年的今天' : `${year} 年的今天`;
+                return `
+                <div>
+                    <div class="flex items-center gap-2 mb-2">
+                        <span class="text-sm font-semibold text-amber-700">${label}</span>
+                        <span class="text-xs text-gray-400">${year}</span>
+                        <div class="flex-1 h-px bg-amber-100"></div>
+                    </div>
+                    <div class="space-y-2">
+                        ${events.filter(e => e.year === year).map(e => `
+                        <a href="${e.href}" data-from-dashboard="${e.href.split('/')[1]}" class="flex items-center gap-3 bg-white/80 hover:bg-white rounded-xl border border-white px-3 py-2.5 transition shadow-sm">
+                            <span class="text-xl shrink-0">${e.icon}</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="flex items-center gap-1 min-w-0">
+                                    <span class="text-sm font-medium text-gray-700 truncate">${escTopic(e.title)}</span>
+                                    ${e.genderIcon || ''}
+                                </div>
+                                ${e.detail ? `<div class="text-xs text-gray-400 truncate mt-0.5">${escTopic(e.detail)}</div>` : ''}
+                            </div>
+                            <span class="text-[10px] text-gray-400 bg-gray-50 rounded-full px-2 py-0.5 shrink-0">${escTopic(e.kind)}</span>
+                            <span class="text-gray-300">›</span>
+                        </a>`).join('')}
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>
+        ${allPhotos.length > photos.length ? `<div class="text-xs text-gray-400 mt-3 text-right">另有 ${allPhotos.length - photos.length} 张照片，可进入对应记录查看</div>` : ''}
+    </section>`;
 }
 
 // WMO Weather code → {icon, desc, dayOnly}
@@ -926,7 +1120,7 @@ function renderWeatherCard(w) {
 }
 
 // 网球月历卡片
-function renderTennisMonthCard(records, year, month, courts) {
+function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, partnerGender) {
     const valid = (records || []).filter(r => r.is_cancelled === 0 && r.timestamp);
     // 是否当前月（用于"回到今天"按钮和提示标签）
     const _now = new Date();
@@ -1017,7 +1211,7 @@ function renderTennisMonthCard(records, year, month, courts) {
             return `<div class="flex items-start gap-2 text-sm py-1">
                 <span class="text-base font-bold text-gray-800 w-14 shrink-0 tabular-nums">${rhhmm}</span>
                 <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
-                <span class="truncate text-gray-700 flex-1 min-w-0">${r.partner || '自由活动'}</span>
+                <span class="flex items-center gap-1 flex-1 min-w-0"><span class="truncate text-gray-700">${r.partner || '自由活动'}</span>${tennisGenderIcon(r.partner, partnerGender)}</span>
                 <span class="truncate text-xs text-gray-400 shrink-0 max-w-[120px]">📍 ${venue.split(' · ')[0]}</span>
             </div>`;
         }).join('');
@@ -1025,7 +1219,7 @@ function renderTennisMonthCard(records, year, month, courts) {
     }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
 
     return `
-    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+    <div class="bg-white ${hasAttachedCard ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'} border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-1">
                 <button data-cal-prev class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="上个月">‹</button>
@@ -1033,13 +1227,13 @@ function renderTennisMonthCard(records, year, month, courts) {
                 <button data-cal-next class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="下个月">›</button>
                 ${!showingCurrentMonth ? `<button data-cal-today class="ml-1 text-[11px] text-blue-500 hover:underline underline">回到今天</button>` : ''}
             </div>
-            <a href="#/tennis" class="text-xs text-blue-500 hover:underline">全部记录 →</a>
+            <a href="#/tennis" data-from-dashboard="tennis" class="text-xs text-blue-500 hover:underline">全部记录 →</a>
         </div>
         <div class="grid grid-cols-7 gap-1 mb-2">
-            ${dayNames.map(n => `<div class="text-center text-xs text-gray-400 py-1">${n}</div>`).join('')}
+            ${dayNames.map((n,i) => `<div class="text-center text-xs ${(i===0||i===6)?'text-rose-400 font-semibold':'text-gray-400'} py-1">${n}</div>`).join('')}
             ${cells}
         </div>
-        <div class="mt-4 pt-3 border-t border-gray-100">
+        <div class="mt-4 pt-3 border-t border-gray-100" id="tennis-schedule-list">
             <div class="text-xs text-gray-400 mb-2">📍 即将开始</div>
             ${upcomingHtml}
         </div>
@@ -1060,7 +1254,11 @@ function renderTripCard(tickets) {
     all.forEach(t => {
         if (!types.find(x => x.key === t.type)) return;
         const cur = latestByType[t.type];
-        if (!cur || (t.travel_date || '') > (cur.travel_date || '')) latestByType[t.type] = t;
+        if (!cur) { latestByType[t.type] = t; return; }
+        const td = t.travel_date || '', cd = cur.travel_date || '';
+        if (td > cd) { latestByType[t.type] = t; return; }
+        // 同一类型同一天有 2 次及以上时，取出发时间最晚的一条
+        if (td === cd && (t.departure_time || '') >= (cur.departure_time || '')) latestByType[t.type] = t;
     });
 
     const hasAny = Object.keys(latestByType).length > 0;
@@ -1088,7 +1286,7 @@ function renderTripCard(tickets) {
         <div class="bg-white rounded-2xl border border-gray-100 p-5">
             <div class="flex items-center justify-between mb-3">
                 <h3 class="text-sm font-semibold text-gray-700 flex items-center gap-1.5">✈️ 最近出行</h3>
-                <a href="#/trip" class="text-[11px] text-blue-500 hover:underline">我的旅行 →</a>
+                <a href="#/trip" data-from-dashboard="trip" class="text-[11px] text-blue-500 hover:underline">我的旅行 →</a>
             </div>
             <div class="text-xs text-gray-400 text-center py-6">
                 暂无出行记录
@@ -1139,7 +1337,7 @@ function renderTripCard(tickets) {
     <div class="bg-white rounded-2xl border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-3">
             <h3 class="text-sm font-semibold text-gray-700 flex items-center gap-1.5">✈️ 最近出行</h3>
-            <a href="#/trip" class="text-[11px] text-blue-500 hover:underline">全部票根 →</a>
+            <a href="#/trip" data-from-dashboard="trip" class="text-[11px] text-blue-500 hover:underline">全部票根 →</a>
         </div>
         ${summaryHtml}
         <div class="space-y-2.5">
@@ -1195,13 +1393,26 @@ function renderRecentDietCard(records) {
     const listHtml = recent.map(r => {
         const d = new Date(r.timestamp);
         const time = `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
-        const meal = ({'早餐':'🌅','午餐':'☀️','晚餐':'🌙','加餐':'🍎','夜宵':'🌃'}[r.meal_type] || '🍽️');
-        const title = r.title || (r.shop_name || '未命名');
-        return `<a href="#/diet/detail/${r.id}" class="flex items-start gap-3 py-2 border-b border-gray-50 last:border-0 hover:bg-gray-50 rounded px-1 -mx-1 transition">
+        const mealType = r.mealType || r.meal_type || '';
+        const shopName = r.shopName || r.shop_name || '';
+        const scene = r.mealScene || r.meal_scene || '';
+        const meal = ({'早餐':'🌅','午餐':'☀️','晚餐':'🌙','加餐':'🍎','夜宵':'🌃'}[mealType] || '🍽️');
+        const title = r.title || shopName || '未命名';
+        const sceneCls = {
+            '堂食': 'bg-orange-50 text-orange-600 border-orange-100',
+            '外卖': 'bg-purple-50 text-purple-600 border-purple-100',
+            '在家做': 'bg-emerald-50 text-emerald-600 border-emerald-100',
+            '食堂': 'bg-sky-50 text-sky-600 border-sky-100',
+            '聚餐': 'bg-rose-50 text-rose-600 border-rose-100'
+        }[scene] || 'bg-gray-50 text-gray-500 border-gray-100';
+        return `<a href="#/diet/detail/${r.id}" data-from-dashboard="diet" class="flex items-start gap-3 py-2 border-b border-gray-50 last:border-0 hover:bg-gray-50 rounded px-1 -mx-1 transition">
             <div class="text-xl">${meal}</div>
             <div class="flex-1 min-w-0">
-                <div class="text-sm font-medium text-gray-800 truncate">${title}</div>
-                <div class="text-xs text-gray-400 mt-0.5">${time}${r.meal_scene ? ' · '+r.meal_scene : ''}${r.shop_name && r.title !== r.shop_name ? ' · '+r.shop_name : ''}</div>
+                <div class="flex items-center gap-1.5 min-w-0">
+                    <div class="text-sm font-medium text-gray-800 truncate">${title}</div>
+                    ${scene ? `<span class="text-[10px] leading-4 px-1.5 rounded-full border shrink-0 ${sceneCls}">${scene}</span>` : ''}
+                </div>
+                <div class="text-xs text-gray-400 mt-0.5">${time}${shopName && r.title !== shopName ? ' · '+shopName : ''}</div>
             </div>
         </a>`;
     }).join('');
@@ -1210,7 +1421,7 @@ function renderRecentDietCard(records) {
     <div class="bg-white rounded-2xl border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-3">
             <h2 class="font-bold text-gray-800 flex items-center gap-2">🥗 最近饮食</h2>
-            <a href="#/diet" class="text-xs text-blue-500 hover:underline">全部 →</a>
+            <a href="#/diet" data-from-dashboard="diet" class="text-xs text-blue-500 hover:underline">全部 →</a>
         </div>
         ${listHtml}
     </div>`;
@@ -1240,9 +1451,9 @@ function renderServerStatusCard(health, tennisRecords, dietRecords) {
                 <span class="text-sm font-semibold text-gray-800">${dietTotal}</span>
             </div>
             <div class="text-center pt-2">
-                <a href="#/tennis" class="inline-block text-xs text-blue-500 hover:underline">→ 进入约球记录</a>
+                <a href="#/tennis" data-from-dashboard="tennis" class="inline-block text-xs text-blue-500 hover:underline">→ 进入约球记录</a>
                 <span class="text-gray-300 mx-2">|</span>
-                <a href="#/diet" class="inline-block text-xs text-blue-500 hover:underline">→ 进入饮食记录</a>
+                <a href="#/diet" data-from-dashboard="diet" class="inline-block text-xs text-blue-500 hover:underline">→ 进入饮食记录</a>
             </div>
         </div>
     </div>`;
@@ -1268,11 +1479,24 @@ function confirmDialog(msg, okText='确认', danger=false) {
 }
 
 // ========== 饮食记录列表 ==========
-async function renderRecords() {
+async function renderRecords(shopId) {
     const view = $('#view');
-    const records = await api('GET','/api/diet/records');
+    const allRecords = await api('GET','/api/diet/records');
     const tags = await api('GET','/api/diet/tags').catch(() => []);
     const tagColorMap = Object.fromEntries(tags.map(t => [t.name, t.colorHex]));
+
+    // 按商家筛选（来自商家管理列表的跳转）
+    let shop = null;
+    let records = allRecords;
+    if (shopId) {
+        const shops = await api('GET','/api/diet/shops').catch(() => []);
+        shop = (shops || []).find(s => String(s.id) === String(shopId)) || null;
+        const shopName = shop ? shop.name : '';
+        records = allRecords.filter(r =>
+            String(r.shopId || '') === String(shopId) ||
+            (shopName && r.shopName === shopName)
+        );
+    }
 
     // 按日期分组
     const groups = {};
@@ -1283,10 +1507,12 @@ async function renderRecords() {
     const dates = Object.keys(groups).sort((a,b) => b.localeCompare(a));
 
     view.innerHTML = `
+    ${!shop && window.__dashboardFrom === 'diet' ? `<a href="#/home" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回仪表盘</a>` : ''}
+    ${shop ? `<a href="#/diet/shops" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回商家管理</a>` : ''}
     <div class="flex items-center justify-between mb-6">
         <div>
-            <h1 class="text-2xl font-bold">📋 饮食记录</h1>
-            <p class="text-gray-500 text-sm mt-1">共 ${records.length} 条记录</p>
+            <h1 class="text-2xl font-bold">${shop ? `🏪 ${shop.name}${shop.branch ? ' · ' + shop.branch : ''}` : '📋 饮食记录'}</h1>
+            <p class="text-gray-500 text-sm mt-1">${shop ? `该商家共 ${records.length} 条饮食记录` : `共 ${records.length} 条记录`}</p>
         </div>
         <a href="#/diet/new" class="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90 font-medium">+ 新增记录</a>
     </div>
@@ -1297,7 +1523,7 @@ async function renderRecords() {
                 ${groups[d].map(r => recordCard(r, tagColorMap)).join('')}
             </div>
         </div>
-    `).join('') || '<div class="text-center text-gray-400 py-20">暂无记录，去手机 App 添加一条吧</div>'}
+    `).join('') || `<div class="text-center text-gray-400 py-20">${shop ? '该商家暂无饮食记录' : '暂无记录，去手机 App 添加一条吧'}</div>`}
     `;
 
     // 事件绑定
@@ -1387,8 +1613,10 @@ async function renderRecordDetail(id) {
     </div>` : '';
 
     view.innerHTML = `
-    <div class="mb-4 flex items-center gap-2">
-        <a href="#/diet" class="text-gray-400 hover:text-gray-600">← 返回列表</a>
+    <div class="mb-4 flex items-center gap-4">
+        ${window.__dashboardFrom === 'diet'
+            ? `<a href="#/home" class="text-gray-400 hover:text-gray-600">← 返回仪表盘</a>`
+            : `<a href="#/diet" class="text-gray-400 hover:text-gray-600">← 返回列表</a>`}
     </div>
     <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
         <div class="flex items-start gap-4 mb-4">
@@ -1704,7 +1932,7 @@ async function renderShops() {
         ${shops.length === 0 ? '<div class="text-center text-gray-400 py-10">暂无商家</div>' : `
         <div class="space-y-3">
             ${shops.map(s => `
-            <div class="shop-card flex items-center gap-3 p-3 border border-gray-100 rounded-xl hover:border-emerald-300 transition" data-id="${s.id}">
+            <div class="shop-card flex items-center gap-3 p-3 border border-gray-100 rounded-xl hover:border-emerald-300 hover:bg-gray-50 transition cursor-pointer" data-id="${s.id}" title="查看该商家的饮食记录">
                 ${imageThumbHtml(s.imageUris||'', 'shrink-0', 56)}
                 <div class="flex-1 min-w-0">
                     <div class="font-medium text-gray-800">${s.name}${s.branch ? ` · <span class="text-gray-400 text-sm">${s.branch}</span>` : ''}</div>
@@ -1721,6 +1949,13 @@ async function renderShops() {
         </div>`}
     </div>`;
     $('#_addShop').onclick = () => openShopForm(null, renderShops);
+    // 点击商家 → 该商家的饮食记录
+    $$('.shop-card').forEach(el => {
+        el.onclick = (e) => {
+            if (e.target.closest('[data-sedit],[data-sdel]')) return;
+            location.hash = '#/diet/shop/' + el.dataset.id;
+        };
+    });
     $$('[data-sedit]').forEach(b => b.onclick = async () => {
         const s = shops.find(x => String(x.id) === String(b.dataset.sedit));
         if (s) openShopForm(s, renderShops);
@@ -2256,19 +2491,32 @@ async function renderDietSnapshots() {
 
 // ========== Tennis 页面 ==========
 
+// 球友性别小图标：与球友管理页的配色保持一致
+function tennisGenderIcon(partnerName, genderByName) {
+    const gender = (genderByName || {})[partnerName];
+    if (gender !== '男' && gender !== '女') return '';
+    const male = gender === '男';
+    return `<span class="inline-flex items-center justify-center w-4 h-4 rounded-full text-[11px] font-bold shrink-0 ${male ? 'bg-blue-50 text-blue-500' : 'bg-pink-50 text-pink-500'}" title="${gender}">${male ? '♂' : '♀'}</span>`;
+}
+
 // 约球记录列表（按日期分组 + 搜索 + 筛选）
 async function renderTennisRecords() {
     const view = $('#view');
     const records = await api('GET','/api/tennis/records').catch(() => []);
     const courts = await api('GET','/api/tennis/courts').catch(() => []);
+    const partners = await api('GET','/api/tennis/partners').catch(() => []);
     const courtMap = Object.fromEntries(courts.map(c => [c.id, c.name]));
+    const partnerGender = Object.fromEntries(partners.map(p => [p.name, p.gender]));
 
-    // 状态持久化
-    const state = window.__tennisRecordsState || (window.__tennisRecordsState = {
+    // 状态持久化：用默认值合并已有状态。从场地列表等入口可能只设置了部分字段（如 court_id），
+    // 若直接沿用会导致 appoint_type 为 undefined，使类型筛选把所有记录过滤掉（列表变空）。
+    const state = window.__tennisRecordsState = Object.assign({
         keyword: '',           // 搜索关键词
         appoint_type: '全部',  // 全部 / 约球 / 陪练
         showCancelled: false,
-    });
+        court_id: 0,           // 从场地列表点进来时按球场过滤
+        court_name: '',        // 同时匹配 court_name_custom === 该名称的记录
+    }, window.__tennisRecordsState || {});
 
     // 计算统计数字（基于全部记录，不受搜索筛选影响）
     const activeRecs = records.filter(r => !r.is_cancelled);
@@ -2295,6 +2543,13 @@ async function renderTennisRecords() {
         pool = pool.filter(r => r.appoint_type === state.appoint_type);
     }
 
+    // 球场筛选（从场地列表点进来）：匹配 court_id 或 court_name_custom
+    if (state.court_id) {
+        const cid = Number(state.court_id);
+        const cname = state.court_name || '';
+        pool = pool.filter(r => Number(r.court_id) === cid || (cname && (r.court_name_custom || '') === cname));
+    }
+
     const displayRecs = pool;
 
     // 按日期分组
@@ -2311,6 +2566,9 @@ async function renderTennisRecords() {
 
     view.innerHTML = `
     <div class="mb-6">
+        ${window.__dashboardFrom === 'tennis' ? `<a href="#/home" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回仪表盘</a>` : ''}
+        ${!window.__dashboardFrom && state.court_id ? `<a href="#/tennis/courts" id="backCourts" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回场地管理</a>` : ''}
+        ${!window.__dashboardFrom && state.from_tag ? `<a href="#/tennis/tags" id="backTags" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回标签管理</a>` : ''}
         <div class="flex items-center justify-between mb-4">
             <div>
                 <h1 class="text-2xl font-bold">🎾 约球记录</h1>
@@ -2340,6 +2598,15 @@ async function renderTennisRecords() {
                         ${typeOptions.map(t => `<option value="${t}" ${state.appoint_type === t ? 'selected' : ''}>${t}</option>`).join('')}
                     </select>
                 </div>
+                <!-- 球场筛选（从场地列表点进来） -->
+                ${state.court_id ? `
+                <div class="flex items-center gap-1.5 pb-1">
+                    <span class="text-xs text-gray-400">场地</span>
+                    <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-blue-50 text-blue-600">
+                        🏟️ ${escTopic(state.court_name || courtMap[state.court_id] || '未知')}
+                        <button id="courtClear" class="w-4 h-4 rounded-full bg-blue-200 hover:bg-blue-300 text-blue-700 text-[10px] flex items-center justify-center">✕</button>
+                    </span>
+                </div>` : ''}
                 <!-- 显示已取消 -->
                 ${cancelledCount > 0 ? `
                 <label class="flex items-center gap-2 text-sm text-gray-600 cursor-pointer select-none pb-1">
@@ -2347,7 +2614,7 @@ async function renderTennisRecords() {
                     包含已取消
                 </label>` : ''}
                 <!-- 重置 -->
-                ${(state.keyword || state.appoint_type !== '全部' || state.showCancelled) ? `
+                ${(state.keyword || state.appoint_type !== '全部' || state.showCancelled || state.court_id) ? `
                 <button id="recReset" class="text-sm text-gray-400 hover:text-gray-600 transition pb-1">
                     清除筛选
                 </button>` : ''}
@@ -2358,19 +2625,20 @@ async function renderTennisRecords() {
     ${displayRecs.length === 0 ? `
     <div class="text-center text-gray-400 py-20">
         <div class="text-5xl mb-3">🎾</div>
-        <div>${kw || state.appoint_type !== '全部' ? '没有匹配的约球记录' : '暂无约球记录'}</div>
-        ${kw || state.appoint_type !== '全部' ? '<button id="recReset2" class="mt-3 text-sm text-gray-500 hover:text-gray-700 underline">清除筛选条件</button>' : ''}
+        <div>${(kw || state.appoint_type !== '全部' || state.court_id) ? '没有匹配的约球记录' : '暂无约球记录'}</div>
+        ${(kw || state.appoint_type !== '全部' || state.court_id) ? '<button id="recReset2" class="mt-3 text-sm text-gray-500 hover:text-gray-700 underline">清除筛选条件</button>' : ''}
     </div>` : sortedDates.map(date => `
     <div class="mb-6">
         <div class="text-sm font-semibold text-gray-500 mb-3">${date} <span class="text-gray-300 font-normal">· ${groups[date].length}场</span></div>
         <div class="space-y-2">
-            ${groups[date].map(r => tennisRecordCard(r, courtMap)).join('')}
+            ${groups[date].map(r => tennisRecordCard(r, courtMap, partnerGender)).join('')}
         </div>
     </div>`).join('')}`;
 
     // 绑定点击
     $$('[data-trid]').forEach(a => a.onclick = e => {
         e.preventDefault();
+        window.__tennisReturnScroll = document.querySelector('main').scrollTop; // 记录滚动位置（滚动容器是 main，非 window）
         location.hash = '#/tennis/detail/' + a.dataset.trid;
     });
 
@@ -2382,6 +2650,7 @@ async function renderTennisRecords() {
             clearTimeout(debounce);
             debounce = setTimeout(() => {
                 state.keyword = e.target.value;
+                state.from_tag = ''; // 手动搜索后不再是"从标签点进来"
                 renderTennisRecords();
             }, 250);
         });
@@ -2389,6 +2658,7 @@ async function renderTennisRecords() {
             if (e.key === 'Enter') {
                 clearTimeout(debounce);
                 state.keyword = e.target.value;
+                state.from_tag = '';
                 renderTennisRecords();
             }
         });
@@ -2398,6 +2668,7 @@ async function renderTennisRecords() {
     const clearBtn = $('#recClear');
     if (clearBtn) clearBtn.onclick = () => {
         state.keyword = '';
+        state.from_tag = '';
         renderTennisRecords();
     };
 
@@ -2420,15 +2691,47 @@ async function renderTennisRecords() {
         state.keyword = '';
         state.appoint_type = '全部';
         state.showCancelled = false;
+        state.court_id = 0;
+        state.court_name = '';
+        state.from_tag = '';
         renderTennisRecords();
     };
     ['recReset', 'recReset2'].forEach(id => {
         const b = $('#' + id);
         if (b) b.onclick = doReset;
     });
+
+    // 清除球场筛选
+    const courtClearBtn = $('#courtClear');
+    if (courtClearBtn) courtClearBtn.onclick = () => {
+        state.court_id = 0;
+        state.court_name = '';
+        renderTennisRecords();
+    };
+
+    // 返回场地管理：清除球场筛选状态（href 自然跳转回场地页，无需手动渲染）
+    const backCourts = $('#backCourts');
+    if (backCourts) backCourts.onclick = () => {
+        state.court_id = 0;
+        state.court_name = '';
+    };
+
+    // 返回标签管理：清除标签来源标记与搜索词（href 自然跳转回标签页）
+    const backTags = $('#backTags');
+    if (backTags) backTags.onclick = () => {
+        state.from_tag = '';
+        state.keyword = '';
+    };
+
+    // 从详情返回时恢复之前的滚动位置（一次性，不影响筛选等其他重新渲染）
+    if (window.__tennisReturnScroll != null) {
+        const y = window.__tennisReturnScroll;
+        window.__tennisReturnScroll = null;
+        requestAnimationFrame(() => { document.querySelector('main').scrollTop = y; });
+    }
 }
 
-function tennisRecordCard(r, courtMap) {
+function tennisRecordCard(r, courtMap, partnerGender) {
     const t = new Date(r.timestamp);
     const timeStr = String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
     const courtName = r.court_name_custom || courtMap[r.court_id] || '未知球场';
@@ -2460,7 +2763,10 @@ function tennisRecordCard(r, courtMap) {
             <div class="flex-1 min-w-0 ${cancelled ? 'opacity-60' : ''}">
                 <div class="flex items-center gap-2 mb-1">
                     ${atBadge}
-                    <span class="text-sm font-medium truncate ${cancelled ? 'line-through text-gray-400' : 'text-gray-700'}">${r.partner || courtName + ' 约球'}</span>
+                    <span class="flex items-center gap-1 min-w-0">
+                        <span class="text-sm font-medium truncate ${cancelled ? 'line-through text-gray-400' : 'text-gray-700'}">${r.partner || courtName + ' 约球'}</span>
+                        ${tennisGenderIcon(r.partner, partnerGender)}
+                    </span>
                     ${cancelled ? '<span class="text-xs bg-red-50 text-red-500 px-1.5 rounded">已取消</span>' : ''}
                 </div>
                 <div class="text-sm ${cancelled ? 'text-gray-400' : 'text-gray-500'} truncate">
@@ -2488,7 +2794,9 @@ async function renderTennisDetail(id) {
     const scoreParts = (r.score||'').split(',').map(s => s.trim()).filter(s => s.includes('-'));
 
     view.innerHTML = `
-    <div class="mb-4"><a href="#/tennis" class="text-gray-400 hover:text-gray-600 text-sm">← 返回列表</a></div>
+    <div class="mb-4">${window.__dashboardFrom === 'tennis'
+        ? `<a href="#/home" class="text-gray-400 hover:text-gray-600 text-sm">← 返回仪表盘</a>`
+        : `<a href="#/tennis" class="text-gray-400 hover:text-gray-600 text-sm">← 返回列表</a>`}</div>
     <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
         <div class="flex items-center gap-3 mb-4">
             <div class="text-4xl">🎾</div>
@@ -2552,20 +2860,19 @@ async function renderTennisTags() {
     };
     const tagStyle = (c) => {
         const g = freqGroup(c);
-        if (g === 'hot') return { bg: 'bg-gradient-to-br from-amber-400 to-orange-500', text: 'text-white', ring: 'ring-amber-200', size: 'text-base font-semibold', emoji: '🔥' };
-        if (g === 'warm') return { bg: 'bg-gradient-to-br from-emerald-400 to-teal-500', text: 'text-white', ring: 'ring-emerald-200', size: 'text-sm font-medium', emoji: '✨' };
-        return { bg: 'bg-gradient-to-br from-sky-100 to-sky-200', text: 'text-sky-700', ring: 'ring-sky-200', size: 'text-sm', emoji: '🏷️' };
+        if (g === 'hot') return { bg: 'bg-orange-500', text: 'text-white', ring: 'ring-orange-300', size: 'text-base font-semibold', emoji: '🔥', badge: 'bg-white/25 text-white' };
+        if (g === 'warm') return { bg: 'bg-emerald-500', text: 'text-white', ring: 'ring-emerald-300', size: 'text-sm font-medium', emoji: '✨', badge: 'bg-white/25 text-white' };
+        return { bg: 'bg-sky-100', text: 'text-sky-800', ring: 'ring-sky-200', size: 'text-sm', emoji: '🏷️', badge: 'bg-sky-200 text-sky-800' };
     };
 
     // 标签云按钮
     const cloudHtml = tags.map(t => {
         const s = tagStyle(t.count);
-        const badgeCls = s.text === 'text-white' ? 'text-white/90' : 'text-sky-600';
         return `<button data-tname="${t.name}"
             class="group flex items-center gap-2 px-4 py-2.5 rounded-2xl ${s.bg} ${s.text} ${s.size} ring-1 ring-offset-1 ${s.ring} hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200">
             <span class="opacity-70 group-hover:opacity-100 transition">${s.emoji}</span>
             <span>${t.name}</span>
-            <span class="px-1.5 py-0.5 rounded-full bg-black/10 ${badgeCls} text-xs font-bold leading-none">${t.count}</span>
+            <span class="px-1.5 py-0.5 rounded-full ${s.badge} text-xs font-bold leading-none">${t.count}</span>
         </button>`;
     }).join('');
 
@@ -2600,9 +2907,9 @@ async function renderTennisTags() {
     </div>
     ` + (tags.length === 0 ? emptyHtml : `
     <div class="flex items-center gap-4 mb-5 text-xs text-gray-500">
-        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-gradient-to-br from-amber-400 to-orange-500"></span>高频使用</span>
-        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-gradient-to-br from-emerald-400 to-teal-500"></span>中频</span>
-        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-gradient-to-br from-sky-100 to-sky-200"></span>低频</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-orange-500"></span>高频使用</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-emerald-500"></span>中频</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded bg-sky-100"></span>低频</span>
     </div>
     <div class="flex flex-wrap gap-3">${cloudHtml}</div>
     <div class="mt-8 bg-white rounded-xl border border-gray-100 overflow-hidden">
@@ -2620,6 +2927,7 @@ async function renderTennisTags() {
     const goSearch = name => {
         window.__tennisRecordsState = window.__tennisRecordsState || {};
         window.__tennisRecordsState.keyword = name;
+        window.__tennisRecordsState.from_tag = name; // 标记来源：从标签管理点进来，用于显示"返回标签管理"
         location.hash = '#/tennis';
     };
     $$('[data-tname]').forEach(b => b.onclick = () => goSearch(b.dataset.tname));
@@ -2659,9 +2967,9 @@ async function renderMatchWatching() {
         if (coverUrl) {
             coverHtml = `<img src="${coverUrl}" class="w-full h-full object-cover">`;
         } else if (imgFiles.length) {
-            coverHtml = `<img src="${mediaUrl(imgFiles[0])}" class="w-full h-full object-cover">`;
+            coverHtml = `<img src="${imgFiles[0]}" class="w-full h-full object-cover">`;
         } else if (hasVideo) {
-            coverHtml = `<video src="${mediaUrl(vidFiles[0])}" preload="metadata" muted class="w-full h-full object-cover pointer-events-none"></video>`;
+            coverHtml = `<video src="${vidFiles[0]}" preload="metadata" muted class="w-full h-full object-cover pointer-events-none"></video>`;
         }
         const badge = hasVideo ? '<span class="absolute top-2 right-2 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded">▶ VIDEO</span>' : '';
         const mediaCount = (imgFiles.length ? `📷 ${imgFiles.length}` : '') + (vidFiles.length ? `${imgFiles.length?' · ':''}🎬 ${vidFiles.length}` : '');
@@ -2725,21 +3033,20 @@ async function renderMatchWatchingDetail(id) {
     if (coverUrl) {
         topCover = `<img src="${coverUrl}" class="w-full h-64 object-cover">`;
     } else if (imgFiles.length) {
-        topCover = `<img src="${mediaUrl(imgFiles[0])}" class="w-full h-64 object-cover">`;
+        topCover = `<img src="${imgFiles[0]}" class="w-full h-64 object-cover">`;
     } else if (vidFiles.length) {
-        topCover = `<video src="${mediaUrl(vidFiles[0])}" preload="metadata" muted class="w-full h-64 object-cover pointer-events-none"></video>`;
+        topCover = `<video src="${vidFiles[0]}" preload="metadata" muted class="w-full h-64 object-cover pointer-events-none"></video>`;
     }
 
     // 视频播放器区
     const videosHtml = vidFiles.length ? vidFiles.map(p => {
-        const u = mediaUrl(p);
+        const u = p;
         return `<div class="bg-black rounded-xl overflow-hidden"><video src="${u}" controls preload="metadata" class="w-full max-h-[480px] bg-black"></video></div>`;
     }).join('') : '';
 
     // 图片画廊
-    const imgsHtml = imgFiles.length ? `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${imgFiles.map(p => {
-        const u = mediaUrl(p);
-        return `<img src="${u}" class="w-full rounded-xl hover:opacity-90 cursor-pointer" onclick="window.open('${u}','_blank')">`;
+    const imgsHtml = imgFiles.length ? `<div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${imgFiles.map((p, i) => {
+        return `<img src="${p}" data-mwimg="${i}" class="w-full rounded-xl hover:opacity-90 cursor-pointer">`;
     }).join('')}</div>` : '';
 
     view.innerHTML = `
@@ -2791,6 +3098,11 @@ async function renderMatchWatchingDetail(id) {
             </div>` : ''}
         </div>
     </div>`;
+
+    // 图片点击 → 当前页灯箱浏览
+    $$('[data-mwimg]').forEach(img => {
+        img.onclick = () => openImagePreview(imgFiles, parseInt(img.dataset.mwimg));
+    });
 }
 
 // ========== 网球照片 ==========
@@ -2819,12 +3131,14 @@ async function renderTennisPhotos() {
             <p class="text-gray-400 text-sm mt-1">共 ${photos.length} 张 · 来自约球/场地/观赛记录</p>
         </div>
     </div>
-    <div class="columns-2 sm:columns-3 lg:columns-4 gap-3 space-y-3" id="photoGrid">
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" id="photoGrid">
         ${photos.map((p, i) => {
             const url = mediaUrl(p.path);
             return `
-            <div class="break-inside-avoid bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${i}">
-                <img src="${url}" class="w-full block" loading="lazy" onerror="this.parentElement.style.display='none'">
+            <div class="bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${i}">
+                <div class="aspect-square bg-gray-100 overflow-hidden">
+                    <img src="${url}" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.style.display='none'">
+                </div>
                 <div class="p-2 bg-gray-50 text-xs">
                     <span class="text-gray-500">${sourceBadge(p.source)}</span>
                     ${p.caption ? `<span class="text-gray-700 ml-1">· ${p.caption}</span>` : ''}
@@ -2853,6 +3167,22 @@ async function renderTennisPhotos() {
 }
 
 // ========== 饮食照片墙 ==========
+// 美食照片大图/小图模式（记住用户选择）
+let dietPhotoSmall = localStorage.getItem('dietPhotoSmall') === '1';
+
+function toggleDietPhotoSize() {
+    dietPhotoSmall = !dietPhotoSmall;
+    localStorage.setItem('dietPhotoSmall', dietPhotoSmall ? '1' : '0');
+    $$('.diet-photo-grid').forEach(g => {
+        g.className = dietPhotoSmall
+            ? 'diet-photo-grid grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-1.5'
+            : 'diet-photo-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3';
+    });
+    $$('.diet-photo-cap').forEach(c => c.classList.toggle('hidden', dietPhotoSmall));
+    const btn = document.getElementById('dietPhotoSizeBtn');
+    if (btn) btn.textContent = dietPhotoSmall ? '🔳 大图模式' : '🔹 小图模式';
+}
+
 async function renderDietPhotos() {
     const view = $('#view');
     const photos = await api('GET','/api/diet/photos').catch(() => []) || [];
@@ -2886,6 +3216,7 @@ async function renderDietPhotos() {
             <h1 class="text-2xl font-bold text-gray-800">🖼️ 美食照片</h1>
             <p class="text-gray-400 text-sm mt-1">共 ${photos.length} 张 · 来自 ${new Set(photos.map(p=>p.source_id)).size} 条饮食记录</p>
         </div>
+        <button id="dietPhotoSizeBtn" onclick="toggleDietPhotoSize()" class="px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 shrink-0">${dietPhotoSmall ? '🔳 大图模式' : '🔹 小图模式'}</button>
     </div>
     ${months.map(m => `
         <div class="mb-4">
@@ -2894,14 +3225,16 @@ async function renderDietPhotos() {
                 ${m.replace('-',' 年 ')} 月
                 <span class="text-gray-400 font-normal">· ${byMonth[m].length} 张</span>
             </div>
-            <div class="columns-2 sm:columns-3 lg:columns-4 gap-3 space-y-3">
+            <div class="diet-photo-grid ${dietPhotoSmall ? 'grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-1.5' : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'}">
                 ${byMonth[m].map((p, i) => {
                     const url = mediaUrl(p.path);
                     const globalIdx = photos.indexOf(p);
                     return `
-                    <div class="break-inside-avoid bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${globalIdx}">
-                        <img src="${url}" class="w-full block" loading="lazy" onerror="this.parentElement.style.display='none'">
-                        <div class="p-2 bg-gray-50 text-xs">
+                    <div class="bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${globalIdx}">
+                        <div class="aspect-square bg-gray-100 overflow-hidden">
+                            <img src="${url}" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.style.display='none'">
+                        </div>
+                        <div class="diet-photo-cap p-2 bg-gray-50 text-xs ${dietPhotoSmall ? 'hidden' : ''}">
                             ${p.meal_type ? `<span class="mr-1">${mealIcon(p.meal_type)}</span>` : ''}
                             ${p.caption ? `<span class="text-gray-700">${p.caption}</span>` : ''}
                             ${p.timestamp ? `<div class="text-gray-400 mt-1">${fmtDate(p.timestamp)}</div>` : ''}
@@ -2971,31 +3304,193 @@ async function renderAIReports() {
     <div class="space-y-3">${list}</div>`;
 }
 
-// 场地管理
+// 场地管理：按打球次数降序，支持查看手机端上传的球场照片
 async function renderTennisCourts() {
     const view = $('#view');
-    const courts = await api('GET','/api/tennis/courts').catch(() => []);
+    const [courts, records] = await Promise.all([
+        api('GET','/api/tennis/courts').catch(() => []),
+        api('GET','/api/tennis/records').catch(() => []),
+    ]);
+    // 统计每个球场的打球次数 + 最近一次打球时间（未取消的约球，按 court_id 关联）
+    const countMap = {};
+    const lastMap = {};
+    (records || []).forEach(r => {
+        if (r.is_cancelled !== 0 || !r.court_id) return;
+        countMap[r.court_id] = (countMap[r.court_id] || 0) + 1;
+        if (!lastMap[r.court_id] || (r.timestamp || 0) > lastMap[r.court_id]) lastMap[r.court_id] = r.timestamp || 0;
+    });
+    // 次数降序；次数相同则按最近打球日期降序；再相同按 id 升序保持稳定
+    const sorted = (courts || []).slice().sort((a, b) =>
+        (countMap[b.id] || 0) - (countMap[a.id] || 0)
+        || (lastMap[b.id] || 0) - (lastMap[a.id] || 0)
+        || a.id - b.id
+    );
+
+    // 球场名称颜色循环，避免每个都一样
+    const nameColors = ['text-rose-600','text-orange-600','text-amber-600','text-emerald-600','text-teal-600','text-sky-600','text-indigo-600','text-purple-600','text-pink-600','text-lime-700'];
+    // 球场类型 → 标签背景色
+    const typeBg = {
+        '室外': 'bg-emerald-50 text-emerald-600',
+        '室内': 'bg-sky-50 text-sky-600',
+        '半室内': 'bg-violet-50 text-violet-600',
+        '红土': 'bg-orange-50 text-orange-600',
+        '硬地': 'bg-blue-50 text-blue-600',
+        '草地': 'bg-green-50 text-green-600',
+    };
+    const parseImgs = s => (s || '').split(/[\n,]/).map(x => x.trim()).filter(Boolean);
+    const imgUrl = p => '/api/media/stored/' + p;
+    const splitTags = s => String(s || '').split(/[,，、]/).map(x => x.trim()).filter(Boolean);
+
+    const cards = sorted.map((c, i) => {
+        const cnt = countMap[c.id] || 0;
+        const colorCls = nameColors[i % nameColors.length];
+        const imgs = parseImgs(c.image_paths);
+
+        const tags = [];
+        splitTags(c.type).forEach(t => {
+            tags.push(`<span class="text-[11px] px-2 py-0.5 rounded-full ${typeBg[t] || 'bg-gray-100 text-gray-500'}">${escTopic(t)}</span>`);
+        });
+        if (c.rating) tags.push(`<span class="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 text-amber-600">⭐ ${c.rating}</span>`);
+        splitTags(c.facilities).forEach(f => tags.push(`<span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-50 text-slate-500">${escTopic(f)}</span>`));
+        splitTags(c.other_tags).forEach(f => tags.push(`<span class="text-[11px] px-2 py-0.5 rounded-full bg-slate-50 text-slate-500">${escTopic(f)}</span>`));
+
+        const photosHtml = imgs.length ? `
+            <div class="mt-3 pt-3 border-t border-gray-50">
+                <div class="flex items-center justify-between mb-1.5">
+                    <span class="text-[11px] text-gray-400">📷 球场照片</span>
+                    <span class="text-[10px] text-gray-300">${imgs.length} 张</span>
+                </div>
+                <div class="grid grid-cols-4 gap-1.5">
+                    ${imgs.slice(0, 4).map((p, j) => `<img src="${imgUrl(p)}" data-cimg="${c.id}" data-cimgi="${j}" class="w-full aspect-square object-cover rounded-lg border border-gray-100 cursor-pointer hover:opacity-90" loading="lazy">`).join('')}
+                </div>
+            </div>` : '';
+
+        return `
+        <div class="group cursor-pointer bg-white rounded-2xl border border-gray-100 p-4 hover:shadow-md transition relative break-inside-avoid mb-3" data-court="${c.id}" data-courtname="${escTopic(c.name)}">
+            <div class="absolute top-3 right-3 flex flex-col items-center justify-center w-11 h-11 rounded-full bg-gradient-to-br from-blue-50 to-indigo-50 ring-1 ring-blue-100">
+                <span class="text-lg font-bold text-blue-600 leading-none">${cnt}</span>
+                <span class="text-[9px] text-blue-400 mt-0.5">场</span>
+            </div>
+            <div class="pr-14">
+                <div class="flex items-center gap-1">
+                    <div class="font-semibold truncate ${colorCls} flex-1 min-w-0" title="${escTopic(c.name)}">${escTopic(c.name)}</div>
+                    <button data-cedit="${c.id}" class="opacity-0 group-hover:opacity-100 transition w-6 h-6 rounded-full bg-gray-100 hover:bg-gray-200 text-gray-500 text-xs flex items-center justify-center shrink-0" title="编辑场地信息">✎</button>
+                </div>
+                ${c.location ? `<div class="text-xs text-gray-400 mt-1 truncate">📍 ${escTopic(c.location)}</div>` : ''}
+                ${tags.length ? `<div class="flex flex-wrap gap-1.5 mt-2">${tags.join('')}</div>` : ''}
+            </div>
+            ${photosHtml}
+        </div>`;
+    }).join('');
+
     view.innerHTML = `
-    <div class="flex items-center justify-between mb-6">
+    <div class="flex items-center justify-between mb-4">
         <h1 class="text-2xl font-bold">🏟️ 场地管理</h1>
     </div>
-    ${courts.length === 0 ? '<div class="text-center text-gray-400 py-20">暂无场地</div>' : `
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        ${courts.map(c => `
-        <div class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow-sm transition">
-            <div class="flex items-start gap-3">
-                <div class="text-2xl">🎾</div>
-                <div class="flex-1 min-w-0">
-                    <div class="font-medium">${c.name}</div>
-                    <div class="text-sm text-gray-500 mt-0.5">${c.location || '-'}</div>
-                    <div class="text-xs text-gray-400 mt-1 flex flex-wrap gap-1">
-                        ${c.type ? `<span class="bg-blue-50 text-blue-500 px-1.5 rounded">${c.type}</span>` : ''}
-                        ${c.rating ? `<span class="bg-amber-50 text-amber-600 px-1.5 rounded">⭐ ${c.rating}</span>` : ''}
+    <div class="text-sm text-gray-400 mb-4">共 ${sorted.length} 个球场 · 按打球次数从多到少，次数相同按最近打球日期排序</div>
+    ${sorted.length === 0 ? '<div class="text-center text-gray-400 py-20">暂无场地</div>' : `
+    <div class="columns-1 md:columns-2 lg:columns-3 gap-3">
+        ${cards}
+    </div>`}`;
+
+    // 球场照片灯箱预览（阻止冒泡，避免触发卡片跳转）
+    const imgByCourt = {};
+    sorted.forEach(c => { imgByCourt[c.id] = parseImgs(c.image_paths).map(imgUrl); });
+    $$('[data-cimg]').forEach(img => {
+        img.onclick = (e) => {
+            e.stopPropagation();
+            const urls = imgByCourt[img.dataset.cimg] || [];
+            const idx = parseInt(img.dataset.cimgi) || 0;
+            if (urls.length) openImagePreview(urls, idx);
+        };
+    });
+
+    // 点击卡片（照片/编辑按钮除外）→ 跳转到该场地的约球记录
+    $$('[data-court]').forEach(card => {
+        card.onclick = (e) => {
+            if (e.target.closest('[data-cimg]') || e.target.closest('[data-cedit]')) return;
+            const st = window.__tennisRecordsState || (window.__tennisRecordsState = {});
+            st.court_id = Number(card.dataset.court);
+            st.court_name = card.dataset.courtname || '';
+            st.keyword = ''; // 清空关键词，避免组合过滤导致无结果
+            location.hash = '#/tennis';
+        };
+    });
+
+    // 编辑按钮 → 打开编辑弹框
+    $$('[data-cedit]').forEach(b => b.onclick = (e) => {
+        e.stopPropagation();
+        const c = sorted.find(x => String(x.id) === String(b.dataset.cedit));
+        if (c) showTennisCourtEditor(c);
+    });
+}
+
+// 场地编辑弹框
+function showTennisCourtEditor(c) {
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" data-court-modal>
+        <div class="bg-white rounded-2xl shadow-2xl w-[440px] max-w-[94vw] p-5">
+            <h3 class="font-bold text-lg mb-4">编辑场地</h3>
+            <div class="space-y-3">
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">名称</label>
+                    <input id="ce_name" value="${escTopic(c.name || '')}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">位置</label>
+                    <input id="ce_location" value="${escTopic(c.location || '')}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-xs text-gray-500 mb-1 block">类型</label>
+                        <input id="ce_type" value="${escTopic(c.type || '')}" placeholder="室外 / 室内 / 半室内" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500 mb-1 block">评分</label>
+                        <input id="ce_rating" type="number" min="0" max="5" value="${c.rating || 0}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
                     </div>
                 </div>
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">设施</label>
+                    <input id="ce_facilities" value="${escTopic(c.facilities || '')}" placeholder="淋浴、停车、灯光…" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">备注</label>
+                    <textarea id="ce_notes" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">${escTopic(c.notes || '')}</textarea>
+                </div>
             </div>
-        </div>`).join('')}
-    </div>`}`;
+            <div class="flex justify-end gap-2 mt-5">
+                <button id="ce_cancel" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>
+                <button id="ce_save" class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">保存</button>
+            </div>
+        </div>
+    </div>`;
+
+    const close = () => { root.innerHTML = ''; };
+    const backdrop = root.querySelector('[data-court-modal]');
+    if (backdrop) backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
+    $('#ce_cancel').onclick = close;
+    $('#ce_save').onclick = async () => {
+        const name = $('#ce_name').value.trim();
+        if (!name) { alert('名称不能为空'); return; }
+        const body = {
+            id: c.id,
+            name,
+            location: $('#ce_location').value.trim(),
+            courtType: $('#ce_type').value.trim(),
+            rating: Number($('#ce_rating').value) || 0,
+            facilities: $('#ce_facilities').value.trim(),
+            notes: $('#ce_notes').value,
+        };
+        try {
+            await api('PUT', '/api/tennis/courts/' + c.id, body);
+            close();
+            renderTennisCourts();
+        } catch (err) {
+            alert('保存失败：' + (err.message || err));
+        }
+    };
 }
 
 // 球友管理（筛选 + 排序 + 统计）
@@ -3481,25 +3976,44 @@ async function renderTennisStorage() {
 }
 
 // 图片预览（和 diet 页面共用），支持 ◀ ▶ 按钮和 ← → 方向键切换、Esc 关闭
-function openImagePreview(urls, startIdx=0) {
+// metas 可选：[{title, note, id}] 与 urls 一一对应，传入时右下角出现信息图标，
+//   鼠标悬停或点击图标才显示标题/备注浮层（默认不显示）
+// onEdit 可选：备注浮层里的“编辑”按钮回调，参数为当前 meta
+function openImagePreview(urls, startIdx=0, metas=null, onEdit=null) {
     let cur = startIdx;
+    let infoPinned = false; // 点击信息图标后常驻，鼠标移开也不隐藏
+    let hideTimer = null;
     const root = $('#modalRoot');
-    const close = () => { document.removeEventListener('keydown', onKey); root.innerHTML = ''; };
+    const close = () => {
+        document.removeEventListener('keydown', onKey);
+        if (hideTimer) clearTimeout(hideTimer);
+        root.innerHTML = '';
+    };
     const onKey = (e) => {
         if (e.key === 'Escape') { e.preventDefault(); close(); }
         else if (e.key === 'ArrowLeft' && urls.length > 1) { e.preventDefault(); cur = (cur-1+urls.length) % urls.length; render(); }
         else if (e.key === 'ArrowRight' && urls.length > 1) { e.preventDefault(); cur = (cur+1) % urls.length; render(); }
     };
     const render = () => {
+        const meta = metas && metas[cur] ? metas[cur] : null;
+        const hasPanel = !!(meta && (meta.title || meta.note));
         root.innerHTML = `
-        <div id="_pp_backdrop" class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center">
-            <div class="relative max-w-[95vw] max-h-[95vh]">
-                <img src="${urls[cur]}" class="max-w-[95vw] max-h-[90vh] object-contain" style="background:#000">
+        <div id="_pp_backdrop" class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center gap-4 p-4">
+            <div class="relative flex items-center justify-center">
+                <img src="${urls[cur]}" class="max-h-[90vh] object-contain rounded" style="max-width:95vw;background:#000">
                 <div class="absolute bottom-0 left-0 right-0 flex items-center justify-center gap-3 py-3">
                     ${urls.length > 1 ? `<button id="_pp_prev" class="px-4 py-1.5 bg-white/90 rounded-lg">◀</button>` : ''}
                     <span class="text-white/80 text-sm bg-black/40 px-3 py-1 rounded">${cur+1} / ${urls.length}</span>
                     ${urls.length > 1 ? `<button id="_pp_next" class="px-4 py-1.5 bg-white/90 rounded-lg">▶</button>` : ''}
+                    ${hasPanel ? `<button id="_pp_info" class="absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 text-gray-700 hover:bg-white flex items-center justify-center" title="查看备注">
+                        <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01" stroke-linecap="round"/></svg>
+                    </button>` : ''}
                 </div>
+                ${hasPanel ? `<div id="_pp_note" class="hidden absolute bottom-16 right-0 w-[340px] max-w-[85vw] max-h-[70vh] overflow-y-auto bg-white rounded-xl shadow-2xl p-5">
+                    <div class="text-base font-semibold text-gray-800 break-words mb-2">${escTopic(meta.title || '')}</div>
+                    <div class="text-sm text-gray-600 whitespace-pre-wrap break-words leading-relaxed">${meta.note ? escTopic(meta.note) : '<span class="text-gray-300">（无备注）</span>'}</div>
+                    ${onEdit ? `<div class="mt-3 pt-3 border-t border-gray-100"><button id="_pp_edit" class="w-full px-4 py-2 text-sm text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-50">编辑标题/备注</button></div>` : ''}
+                </div>` : ''}
                 <button id="_pp_close" class="absolute top-2 right-2 w-9 h-9 rounded-full bg-white/90 text-gray-700 text-lg">✕</button>
             </div>
         </div>`;
@@ -3507,6 +4021,27 @@ function openImagePreview(urls, startIdx=0) {
         $('#_pp_close').onclick = close;
         if ($('#_pp_prev')) $('#_pp_prev').onclick = () => { cur = (cur-1+urls.length) % urls.length; render(); };
         if ($('#_pp_next')) $('#_pp_next').onclick = () => { cur = (cur+1) % urls.length; render(); };
+        if ($('#_pp_edit')) $('#_pp_edit').onclick = () => { const m = meta; close(); onEdit(m); };
+        if ($('#_pp_info')) {
+            const noteEl = $('#_pp_note');
+            const btnEl = $('#_pp_info');
+            const showNotes = () => { if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; } noteEl.classList.remove('hidden'); };
+            const hideNotes = () => {
+                if (infoPinned) return;
+                if (hideTimer) clearTimeout(hideTimer);
+                hideTimer = setTimeout(() => noteEl.classList.add('hidden'), 180);
+            };
+            btnEl.onmouseenter = showNotes;
+            btnEl.onmouseleave = hideNotes;
+            btnEl.onclick = (e) => {
+                e.stopPropagation();
+                infoPinned = !infoPinned;
+                if (infoPinned) showNotes(); else noteEl.classList.add('hidden');
+            };
+            noteEl.onmouseenter = showNotes;
+            noteEl.onmouseleave = hideNotes;
+            if (infoPinned) showNotes();
+        }
     };
     document.addEventListener('keydown', onKey);
     render();
@@ -4070,10 +4605,12 @@ async function getEmrOcrWorker() {
                 emrOcrStatus('正在加载 OCR 引擎...');
                 await emrLoadScript('/ocr/tesseract.min.js');
             }
-            return Tesseract.createWorker('chi_sim', 1, {
-                workerPath: '/ocr/worker.min.js',
-                corePath: '/ocr',
-                langPath: '/ocr',
+            const worker = await Tesseract.createWorker({
+                workerPath: new URL('/ocr/worker.min.js', location.origin).href,
+                corePath: new URL('/ocr', location.origin).href,
+                langPath: new URL('/ocr', location.origin).href,
+                workerBlobURL: false,
+                cacheMethod: 'none',
                 logger: (m) => {
                     if (m.status === 'loading language traineddata') {
                         emrOcrStatus(`加载中文识别模型 ${Math.round((m.progress || 0) * 100)}%`);
@@ -4082,6 +4619,13 @@ async function getEmrOcrWorker() {
                     }
                 },
             });
+            await worker.loadLanguage('chi_sim');
+            await worker.initialize('chi_sim', 1);
+            await worker.setParameters({
+                tessedit_pageseg_mode: '3',
+                preserve_interword_spaces: '1',
+            });
+            return worker;
         })().catch(err => { _emrOcrWorkerPromise = null; throw err; });
     }
     return _emrOcrWorkerPromise;
@@ -4159,44 +4703,129 @@ function emrPickBbox(line, start, end) {
     return x0 === Infinity ? null : { x0, y0, x1, y1 };
 }
 
-// 找出图片中「姓名：xxx」的 xxx 区域（坐标已换算回原图像素）
-async function emrDetectNameBoxes(source) {
+// 找出图片中「姓名」「身份证号/证件号」等敏感信息区域（坐标已换算回原图像素）
+async function emrDetectSensitiveBoxes(source, { names = [] } = {}) {
     const img = await emrLoadImage(source);
-    const scale = Math.min(1, 1600 / img.naturalWidth);
-    const w = Math.max(1, Math.round(img.naturalWidth * scale));
-    const h = Math.max(1, Math.round(img.naturalHeight * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-
+    // 档案中的真实姓名：OCR 把「姓名」标签识别错时仍能兜底定位
+    const knownNames = (names || []).map(n => String(n || '').replace(/\s/g, '')).filter(n => n.length >= 2);
+    // 小字照片适当放大，提高姓名和证件号的识别率
+    const scale = Math.min(3, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
+    const sw = Math.max(1, Math.round(img.naturalWidth * scale));
+    const sh = Math.max(1, Math.round(img.naturalHeight * scale));
     const worker = await getEmrOcrWorker();
-    emrOcrStatus('识别文字 0%');
-    const { data } = await worker.recognize(canvas);
-    emrOcrStatus('');
 
-    const boxes = [];
-    let lines = data.lines || [];
-    if (!lines.length) {
-        (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => lines.push(l))));
-    }
-    lines.forEach(line => {
-        const text = (line.text || '').replace(/\s/g, '');
-        const idx = text.indexOf('姓名');
-        if (idx < 0) return;
-        let start = -1;
-        for (let i = idx + 2; i < Math.min(idx + 4, text.length); i++) {
-            if (text[i] === '：' || text[i] === ':') { start = i + 1; break; }
+    // 未找到敏感信息时尝试其他方向，兼容手机横拍、侧拍的照片
+    for (const angle of [0, -1, 90, 270, 180]) {
+        const headerOnly = angle === -1;
+        const canvas = document.createElement('canvas');
+        const quarterTurn = angle === 90 || angle === 270;
+        if (headerOnly) {
+            // 页眉单独放大识别，兼顾手机照片中报告单占比小、姓名行很小的情况
+            canvas.width = Math.min(2000, Math.min(2400, img.naturalWidth));
+            canvas.height = Math.max(1, Math.round(canvas.width * 0.4 * sh / sw));
+        } else {
+            canvas.width = quarterTurn ? sh : sw;
+            canvas.height = quarterTurn ? sw : sh;
         }
-        if (start < 0) start = idx + 2;
-        const box = emrPickBbox(line, start, text.length) || line.bbox;
-        if (box) boxes.push(box);
-    });
+        // 该画布像素 → 原图像素的换算系数
+        const backMul = headerOnly ? img.naturalWidth / canvas.width : 1 / scale;
+        const ctx = canvas.getContext('2d');
+        await worker.setParameters({ tessedit_pageseg_mode: headerOnly ? '6' : '3' });
+        if (angle === 90) { ctx.translate(sh, 0); ctx.rotate(Math.PI / 2); }
+        else if (angle === 270) { ctx.translate(0, sw); ctx.rotate(-Math.PI / 2); }
+        else if (angle === 180) { ctx.translate(sw, sh); ctx.rotate(Math.PI); }
+        if (headerOnly) {
+            // 先按 EXIF 方向画到中间画布，避免直接裁切手机照片时坐标错位；再放大页眉并增强对比度
+            const baseW = Math.min(3200, img.naturalWidth);
+            const baseH = Math.max(1, Math.round(img.naturalHeight * baseW / img.naturalWidth));
+            const base = document.createElement('canvas');
+            base.width = baseW;
+            base.height = baseH;
+            base.getContext('2d').drawImage(img, 0, 0, baseW, baseH);
+            ctx.filter = 'grayscale(1) contrast(1.6)';
+            ctx.drawImage(base, 0, 0, baseW, Math.round(baseH * 0.4), 0, 0, canvas.width, canvas.height);
+        } else {
+            ctx.drawImage(img, 0, 0, sw, sh);
+        }
 
-    return {
-        img,
-        boxes: boxes.map(b => ({ x0: b.x0 / scale, y0: b.y0 / scale, x1: b.x1 / scale, y1: b.y1 / scale })),
-    };
+        emrOcrStatus('识别文字 0%');
+        const { data } = await worker.recognize(canvas);
+        emrOcrStatus('');
+
+        const boxes = [];
+        const pushBox = (line, start, end) => {
+            if (start < 0 || end <= start) return;
+            const box = emrPickBbox(line, start, end) || line.bbox;
+            if (box) boxes.push(box);
+        };
+        // 从标签后取值；姓名最多取四个字，遇到下一个资料标签即停止
+        const pushLabelValue = (line, text, index, labelLen, isName = false) => {
+            let start = -1;
+            for (let i = index + labelLen; i < Math.min(index + labelLen + 3, text.length); i++) {
+                if (text[i] === '：' || text[i] === ':') { start = i + 1; break; }
+            }
+            if (start < 0) start = index + labelLen;
+            let end = text.length;
+            if (isName) {
+                const tail = text.slice(start);
+                const nextLabel = tail.search(/性别|年龄|科室|门诊号|住院号|检查号|样本类型|标本状态|床号|条码号|临床诊断|检验目的|放射学检查号码/);
+                end = nextLabel >= 0 ? start + nextLabel : Math.min(text.length, start + 4);
+            }
+            pushBox(line, start, end);
+        };
+
+        let lines = data.lines || [];
+        if (!lines.length) {
+            (data.blocks || []).forEach(b => (b.paragraphs || []).forEach(p => (p.lines || []).forEach(l => lines.push(l))));
+        }
+        lines.forEach(line => {
+            const text = (line.text || '').replace(/\s/g, '');
+            if (!text) return;
+
+            // 姓名标签常被误识别为「姑名」「妤名」等，一并兼容
+            const nameRe = /(?:患者|病人)?[姓姑妤如好]名/g;
+            let m;
+            while ((m = nameRe.exec(text)) !== null) {
+                pushLabelValue(line, text, m.index, m[0].length, true);
+            }
+
+            const idLabelRe = /(?:身份证号码|身份证号|身份证|证件号码|证件号)/g;
+            while ((m = idLabelRe.exec(text)) !== null) {
+                pushLabelValue(line, text, m.index, m[0].length);
+            }
+
+            // 无标签的 18 位身份证号（单独成串）
+            const bareRe = /\d[\dXx]{17}/g;
+            while ((m = bareRe.exec(text)) !== null) {
+                const s = m.index, e = m.index + m[0].length;
+                const prev = s > 0 ? text[s - 1] : '';
+                const next = e < text.length ? text[e] : '';
+                if (/\d/.test(prev) || /\d/.test(next)) continue;
+                pushBox(line, s, e);
+            }
+
+            // 已知姓名兜底：不依赖「姓名」标签是否被识别正确
+            knownNames.forEach(name => {
+                let idx = text.indexOf(name);
+                while (idx >= 0) {
+                    pushBox(line, idx, idx + name.length);
+                    idx = text.indexOf(name, idx + name.length);
+                }
+            });
+        });
+        if (!boxes.length) continue;
+
+        // 将旋转画布中的识别坐标换算回原图坐标
+        const originalBoxes = boxes.map(b => {
+            let x0 = b.x0, y0 = b.y0, x1 = b.x1, y1 = b.y1;
+            if (angle === 90) { x0 = b.y0; y0 = sh - b.x1; x1 = b.y1; y1 = sh - b.x0; }
+            else if (angle === 270) { x0 = sw - b.y1; y0 = b.x0; x1 = sw - b.y0; y1 = b.x1; }
+            else if (angle === 180) { x0 = sw - b.x1; y0 = sh - b.y1; x1 = sw - b.x0; y1 = sh - b.y0; }
+            return { x0: x0 * backMul, y0: y0 * backMul, x1: x1 * backMul, y1: y1 * backMul };
+        });
+        return { img, boxes: originalBoxes };
+    }
+    return { img, boxes: [] };
 }
 
 function emrMosaic(ctx, x, y, w, h) {
@@ -4213,24 +4842,95 @@ function emrMosaic(ctx, x, y, w, h) {
     ctx.restore();
 }
 
-// 返回打码后的 Blob；未检测到「姓名」时返回 null
-async function emrBlurNameInImage(source, mime) {
-    const { img, boxes } = await emrDetectNameBoxes(source);
+// 返回打码后的 Blob；未检测到姓名/证件号时返回 null
+async function emrMaskSensitiveInImage(source, mime, opts = {}) {
+    const { img, boxes } = await emrDetectSensitiveBoxes(source, opts);
     if (!boxes.length) return null;
     const canvas = document.createElement('canvas');
     canvas.width = img.naturalWidth;
     canvas.height = img.naturalHeight;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, 0, 0);
-    const pad = Math.max(4, Math.round(canvas.width / 500));
     boxes.forEach(b => {
-        const x = Math.max(0, Math.floor(b.x0) - pad);
-        const y = Math.max(0, Math.floor(b.y0) - pad);
-        const w = Math.min(canvas.width - x, Math.ceil(b.x1 - b.x0) + pad * 2);
-        const h = Math.min(canvas.height - y, Math.ceil(b.y1 - b.y0) + pad * 2);
+        const boxH = Math.max(1, b.y1 - b.y0);
+        const padX = Math.max(6, Math.round(boxH * 0.8));
+        const padY = Math.max(3, Math.round(boxH * 0.25));
+        const x = Math.max(0, Math.floor(b.x0) - padX);
+        const y = Math.max(0, Math.floor(b.y0) - padY);
+        const w = Math.min(canvas.width - x, Math.ceil(b.x1 - b.x0) + padX * 2);
+        const h = Math.min(canvas.height - y, Math.ceil(b.y1 - b.y0) + padY * 2);
         if (w > 0 && h > 0) emrMosaic(ctx, x, y, w, h);
     });
     return new Promise(resolve => canvas.toBlob(resolve, mime || 'image/png', 0.92));
+}
+
+// 健康档案照片打码：只处理健康档案模块，处理一次后写入 masked 标记
+const _emrMaskAttempted = new Set();
+
+function emrMaskableImageUrl(url) {
+    const clean = String(url || '').split('?')[0].toLowerCase();
+    return ['.jpg', '.jpeg', '.png', '.webp'].some(ext => clean.endsWith(ext));
+}
+
+function emrMarkImageMasked(id) {
+    return api('POST', `/api/emr/images/${id}/masked`, {});
+}
+
+// 处理单张已入库照片；返回 masked / clean / unsupported / failed / skipped
+async function emrMaskImageEntry(entry, opts = {}) {
+    const id = Number(entry.id);
+    if (Number(entry.masked) === 1) return 'skipped';
+    if (_emrMaskAttempted.has(id)) return 'skipped';
+    _emrMaskAttempted.add(id);
+    try {
+        if (emrMediaKind(entry.url) !== 'image') {
+            await emrMarkImageMasked(id);
+            return 'unsupported';
+        }
+        if (!emrMaskableImageUrl(entry.url)) {
+            // 格式无法可靠识别（如 bmp/heic/gif），直接标记，避免每次重复处理
+            await emrMarkImageMasked(id);
+            return 'unsupported';
+        }
+        const cleanUrl = String(entry.url).split('?')[0];
+        const ext = cleanUrl.split('.').pop().toLowerCase();
+        const mime = emrMimeForName(cleanUrl);
+        const blob = await emrMaskSensitiveInImage(entry.url, mime, opts);
+        if (blob) {
+            const fd = new FormData();
+            const outExt = ext === 'jpeg' ? 'jpg' : ext;
+            fd.append('file', blob, 'masked.' + (outExt === 'jpg' ? 'jpg' : outExt));
+            const resp = await fetch(`/api/emr/images/${id}/replace`, { method: 'POST', body: fd });
+            if (!resp.ok) throw new Error(await resp.text());
+        }
+        await emrMarkImageMasked(id);
+        return blob ? 'masked' : 'clean';
+    } catch (err) {
+        // 原文件已丢失时没有可泄漏的图片，直接标记，避免每次打开页面都卡住重试
+        if (err && err.message === '图片加载失败') {
+            await emrMarkImageMasked(id);
+            return 'missing';
+        }
+        _emrMaskAttempted.delete(id); // 其他失败允许刷新后重试
+        throw err;
+    }
+}
+
+// 批量处理照片，逐张进度回调；单张失败不影响其他照片
+async function emrMaskImageEntries(entries, { onProgress, names } = {}) {
+    const todo = entries.filter(x => Number(x.masked) !== 1 && !_emrMaskAttempted.has(Number(x.id)));
+    let done = 0, failed = 0, changed = 0;
+    for (const entry of todo) {
+        onProgress?.(++done, todo.length);
+        try {
+            const state = await emrMaskImageEntry(entry, { names });
+            if (state === 'masked') changed++;
+        } catch (err) {
+            failed++;
+            console.warn('健康档案照片打码失败', entry.id, err);
+        }
+    }
+    return { total: todo.length, failed, changed };
 }
 
 async function renderEmrPatients() {
@@ -4292,15 +4992,27 @@ async function renderEmrPatients() {
 
 async function renderEmrPatientRecords(id) {
     const view = $('#view');
-    const [records, patient, generalImages] = await Promise.all([
+    const [records, patient, generalImages, savedReports, allImages] = await Promise.all([
         api('GET',`/api/emr/records?patient_id=${id}`).catch(() => []),
         api('GET',`/api/emr/patients/${id}`).catch(() => null),
         api('GET',`/api/emr/images?patient_id=${id}`).catch(() => []),
+        api('GET',`/api/emr/ai/reports?patient_id=${id}`).catch(() => []),
+        api('GET',`/api/emr/images?patient_id=${id}&all=1`).catch(() => []),
     ]);
 
     const pname = patient?.name || '患者';
     const rel = patient ? relLabel(patient.relationship) : '';
     const totalCost = records.reduce((s,r) => s + (+r.total_cost || 0), 0);
+    // 搜索/标签筛选用的标签集合（按出现顺序去重）
+    const allTags = [...new Set(records.flatMap(r => String(r.tags || '').split(',').map(t => t.trim()).filter(Boolean)))];
+
+    // 按年份分组（年份降序，年内保持原顺序）
+    const byYear = {};
+    records.forEach(r => {
+        const y = new Date(r.date).getFullYear() || 0;
+        (byYear[y] = byYear[y] || []).push(r);
+    });
+    const years = Object.keys(byYear).map(Number).sort((a,b) => b-a);
 
     view.innerHTML = `
     <div class="mb-5 flex items-start justify-between gap-4">
@@ -4309,8 +5021,38 @@ async function renderEmrPatientRecords(id) {
             <h1 class="text-2xl font-bold text-gray-800 mt-1">${relIcon(patient?.relationship || 'Self')} ${pname}</h1>
             <p class="text-gray-400 text-sm mt-1">${rel} · ${records.length} 条就诊记录 · 累计花费 ¥${fmtMoney(totalCost)}</p>
         </div>
-        <button id="emr-new-btn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建记录</button>
+        <div class="flex items-start gap-2 shrink-0">
+            <button id="emr-ai-btn" class="px-4 py-2 bg-violet-600 text-white rounded-lg hover:bg-violet-700 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium">AI 分析</button>
+            <button id="emr-new-btn" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium">+ 新建记录</button>
+        </div>
     </div>
+
+    ${records.length ? `
+    <div class="mb-4 flex flex-wrap items-center gap-2">
+        <div class="relative flex-1 min-w-[200px]">
+            <input id="emr-rec-search" type="search" placeholder="搜索标题、医院、诊断、症状、备注..." class="w-full pl-8 pr-3 py-2 text-sm bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300">
+            <span class="absolute left-2.5 top-2 text-gray-400 text-sm">🔍</span>
+        </div>
+        <select id="emr-rec-tag" class="px-3 py-2 text-sm bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100">
+            <option value="">全部标签</option>
+            ${allTags.map(t => `<option value="${emrEscapeHtml(t)}">#${emrEscapeHtml(t)}</option>`).join('')}
+        </select>
+        <span id="emr-rec-count" class="text-xs text-gray-400">共 ${records.length} 条</span>
+    </div>
+
+    <div id="emr-ai-panel" class="mb-6 rounded-2xl border border-violet-100 bg-violet-50/50 p-4 hidden">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <div class="text-sm font-semibold text-gray-700">选择就诊记录进行单次或多次综合分析</div>
+                <div id="emr-ai-selection" class="text-xs text-gray-500 mt-1">勾选记录卡片左侧的复选框，单次最多 30 条</div>
+            </div>
+            <div class="flex gap-2">
+                <button id="emr-ai-select-all" class="px-3 py-1.5 border border-violet-200 text-violet-700 bg-white rounded-lg hover:bg-violet-50 text-xs">全选</button>
+                <button id="emr-ai-clear" class="px-3 py-1.5 border border-gray-200 text-gray-600 bg-white rounded-lg hover:bg-gray-50 text-xs">清空</button>
+            </div>
+        </div>
+        <div id="emr-ai-result"></div>
+    </div>` : ''}
 
     ${generalImages.length ? `
     <div class="mb-6">
@@ -4327,38 +5069,366 @@ async function renderEmrPatientRecords(id) {
     </div>` : ''}
 
     ${records.length ? `
-    <div class="space-y-3">
-        ${records.map(r => `
-        <a href="#/emr/detail/${r.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow hover:border-blue-200 transition block">
-            <div class="flex items-start justify-between gap-3">
-                <div class="flex-1 min-w-0">
-                    <div class="text-sm font-semibold text-gray-800 mb-1">${r.title || r.hospital_name || '未填医院'}</div>
-                    <div class="flex items-center gap-2 mb-1">
-                        <span class="text-xs text-gray-400">${fmtDateEmr(r.date)}</span>
-                        ${r.hospital_name && r.title ? `<span class="text-xs text-gray-500">${r.hospital_name}${r.department ? ' · ' + r.department : ''}</span>` : ''}
-                        ${r.department && !r.title ? `<span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded">${r.department}</span>` : ''}
-                    </div>
-                    ${r.diagnosis ? `<div class="text-xs text-gray-700 mt-2 truncate">诊断：${r.diagnosis}</div>` : ''}
-                    ${r.symptoms ? `<div class="text-xs text-gray-400 mt-0.5 truncate">症状：${r.symptoms}</div>` : ''}
-                    ${r.tags ? `<div class="flex flex-wrap gap-1 mt-2">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-[10px] px-1.5 py-0.5 bg-gray-100 text-gray-500 rounded">#${t.trim()}</span>`).join('')}</div>` : ''}
-                </div>
-                <div class="text-right shrink-0">
-                    ${r.total_cost > 0 ? `
-                    <div class="text-sm font-semibold text-gray-800">¥${fmtMoney(r.total_cost)}</div>
-                    ${r.insurance_paid > 0 ? `<div class="text-[10px] text-gray-400">医保 ¥${fmtMoney(r.insurance_paid)} · 自付 ¥${fmtMoney(r.self_paid)}</div>` : ''}
-                    ` : '<div class="text-xs text-gray-400">未记录费用</div>'}
-                </div>
+    <div class="space-y-6">
+        ${years.map(y => `
+        <div class="emr-year-group">
+            <div class="flex items-center gap-2 mb-3">
+                <h2 class="text-base font-bold text-gray-700">${y} 年</h2>
+                <span class="text-xs text-gray-400">${byYear[y].length} 条</span>
+                <div class="flex-1 border-t border-gray-100"></div>
             </div>
-        </a>`).join('')}
+            <div class="space-y-3">
+                ${byYear[y].map(r => {
+                    const recTags = String(r.tags || '').split(',').map(t => t.trim()).filter(Boolean);
+                    const searchText = [r.title, r.hospital_name, r.department, r.diagnosis, r.symptoms, r.notes, recTags.join(' ')]
+                        .filter(Boolean).join(' ').toLowerCase();
+                    return `
+                <div class="emr-ai-record-card bg-white rounded-xl border border-gray-100 p-4 hover:shadow hover:border-blue-200 transition flex items-start gap-3" data-search="${emrEscapeHtml(searchText)}" data-tags="${emrEscapeHtml(recTags.join(','))}">
+                    <input type="checkbox" class="emr-ai-check hidden mt-1 w-4 h-4 accent-violet-600 cursor-pointer shrink-0" data-record-id="${r.id}" aria-label="选择 ${emrEscapeHtml(r.title || r.hospital_name || '就诊记录')}用于 AI 分析">
+                    <a href="#/emr/detail/${r.id}" class="flex-1 min-w-0 block">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="flex-1 min-w-0">
+                                <div class="text-sm font-semibold text-gray-800 mb-1">${r.title || r.hospital_name || '未填医院'}</div>
+                                <div class="flex items-center gap-2 mb-1">
+                                    <span class="text-xs text-gray-400">${fmtDateEmr(r.date)}</span>
+                                    ${r.hospital_name && r.title ? `<span class="text-xs text-gray-500">${r.hospital_name}${r.department ? ' · ' + r.department : ''}</span>` : ''}
+                                    ${r.department && !r.title ? `<span class="text-[10px] px-1.5 py-0.5 bg-blue-50 text-blue-600 rounded">${r.department}</span>` : ''}
+                                </div>
+                                ${r.diagnosis ? `<div class="text-xs text-gray-700 mt-2 truncate">诊断：${r.diagnosis}</div>` : ''}
+                                ${r.symptoms ? `<div class="text-xs text-gray-400 mt-0.5 truncate">症状：${r.symptoms}</div>` : ''}
+                                ${r.tags ? `<div class="flex flex-wrap gap-1 mt-2">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-[10px] px-1.5 py-0.5 ${emrTagColor(t.trim())} rounded">#${t.trim()}</span>`).join('')}</div>` : ''}
+                            </div>
+                            <div class="text-right shrink-0">
+                                ${r.total_cost > 0 ? `
+                                <div class="text-sm font-semibold text-gray-800">¥${fmtMoney(r.total_cost)}</div>
+                                ${r.insurance_paid > 0 ? `<div class="text-[10px] text-gray-400">医保 ¥${fmtMoney(r.insurance_paid)} · 自付 ¥${fmtMoney(r.self_paid)}</div>` : ''}
+                                ` : '<div class="text-xs text-gray-400">未记录费用</div>'}
+                            </div>
+                        </div>
+                    </a>
+                </div>`}).join('')}
+            </div>
+        </div>`).join('')}
+    </div>
+    <div id="emr-rec-empty" class="hidden bg-white rounded-2xl border border-gray-100 p-8 text-center text-gray-400 text-sm">
+        没有匹配的就诊记录
     </div>` : `
     <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400 text-sm">
         暂无就诊记录
-    </div>`}`;
+    </div>`}
+
+    <section class="mt-8">
+        <div class="flex items-center gap-2 mb-3">
+            <h2 class="text-base font-bold text-gray-700">已保存 AI 分析</h2>
+            <span class="text-xs text-gray-400">仅主动保存的结果会保留</span>
+        </div>
+        <div id="emr-ai-reports-list" class="space-y-3">${emrSavedReportsHtml(savedReports)}</div>
+    </section>`;
 
     $('#emr-new-btn').onclick = () => openEmrRecordForm(patient?.id);
+    const aiBtn = $('#emr-ai-btn');
+    let aiMasking = false;
+    let refreshAI = () => {};
+    if (!records.length) {
+        aiBtn.disabled = true;
+    } else {
+        const selected = new Set();
+        let aiRunning = false;
+        let aiSelectMode = false;
+        const updateSelection = () => {
+            aiBtn.disabled = aiRunning || aiMasking || (aiSelectMode && selected.size === 0);
+            aiBtn.textContent = aiRunning ? '正在分析...' : (aiMasking ? '正在打码照片...' : (selected.size ? `AI 分析（${selected.size} 条）` : 'AI 分析'));
+            $('#emr-ai-selection').textContent = selected.size
+                ? `已选择 ${selected.size} 条；可继续勾选其他年份的记录进行综合对比`
+                : '勾选记录卡片左侧的复选框，单次最多 30 条';
+        };
+        refreshAI = updateSelection;
+        $$('.emr-ai-check').forEach(cb => {
+            cb.onchange = () => {
+                const recordId = Number(cb.dataset.recordId);
+                if (cb.checked && selected.size >= 30) {
+                    cb.checked = false;
+                    alert('单次最多分析 30 条就诊记录');
+                    return;
+                }
+                if (cb.checked) selected.add(recordId); else selected.delete(recordId);
+                cb.closest('.emr-ai-record-card').classList.toggle('border-violet-300', cb.checked);
+                cb.closest('.emr-ai-record-card').classList.toggle('bg-violet-50/30', cb.checked);
+                updateSelection();
+            };
+        });
+        $('#emr-ai-select-all').onclick = () => {
+            selected.clear();
+            // 只全选当前搜索结果中可见的记录
+            const visibleCbs = $$('.emr-ai-check').filter(cb => cb.closest('.emr-ai-record-card').style.display !== 'none');
+            visibleCbs.forEach((cb, idx) => {
+                cb.checked = idx < 30;
+                if (cb.checked) selected.add(Number(cb.dataset.recordId));
+                cb.closest('.emr-ai-record-card').classList.toggle('border-violet-300', cb.checked);
+                cb.closest('.emr-ai-record-card').classList.toggle('bg-violet-50/30', cb.checked);
+            });
+            if (visibleCbs.length > 30) alert('单次最多分析 30 条，已选择当前筛选结果的前 30 条');
+            updateSelection();
+        };
+        $('#emr-ai-clear').onclick = () => {
+            selected.clear();
+            $$('.emr-ai-check').forEach(cb => {
+                cb.checked = false;
+                cb.closest('.emr-ai-record-card').classList.remove('border-violet-300', 'bg-violet-50/30');
+            });
+            updateSelection();
+        };
+        aiBtn.onclick = async () => {
+            if (aiRunning || aiMasking) return;
+            if (!aiSelectMode) {
+                aiSelectMode = true;
+                $('#emr-ai-panel').classList.remove('hidden');
+                $$('.emr-ai-check').forEach(cb => cb.classList.remove('hidden'));
+                updateSelection();
+                return;
+            }
+            if (!selected.size) return;
+            const ids = [...selected];
+            const picked = records.filter(r => selected.has(Number(r.id)));
+            const title = ids.length === 1
+                ? `${picked[0]?.title || fmtDateEmr(picked[0]?.date)} · AI 分析`
+                : `AI 综合分析（${ids.length} 条就诊记录）`;
+            aiRunning = true;
+            updateSelection();
+            await runEmrAIAnalysis({
+                patientId: Number(id), recordIds: ids, title,
+                button: aiBtn, resultBox: $('#emr-ai-result'),
+                onSaved: report => {
+                    const list = $('#emr-ai-reports-list');
+                    list.querySelector('[data-emr-ai-reports-empty]')?.remove();
+                    list.insertAdjacentHTML('afterbegin', emrSavedReportHtml(report));
+                },
+                onFinally: () => { aiRunning = false; updateSelection(); },
+            });
+        };
+        updateSelection();
+    }
+
+    // 就诊记录搜索 + 标签筛选
+    const recSearch = $('#emr-rec-search');
+    const recTag = $('#emr-rec-tag');
+    if (recSearch && recTag) {
+        const applyRecFilter = () => {
+            const q = recSearch.value.trim().toLowerCase();
+            const tag = recTag.value;
+            let visible = 0;
+            $$('.emr-ai-record-card').forEach(card => {
+                const matchQ = !q || (card.dataset.search || '').includes(q);
+                const matchTag = !tag || (card.dataset.tags || '').split(',').includes(tag);
+                const show = matchQ && matchTag;
+                card.style.display = show ? '' : 'none';
+                if (show) visible++;
+            });
+            $$('.emr-year-group').forEach(g => {
+                const any = [...g.querySelectorAll('.emr-ai-record-card')].some(c => c.style.display !== 'none');
+                g.style.display = any ? '' : 'none';
+            });
+            $('#emr-rec-empty')?.classList.toggle('hidden', visible > 0);
+            const count = $('#emr-rec-count');
+            if (count) count.textContent = visible === records.length ? `共 ${records.length} 条` : `匹配 ${visible} / ${records.length} 条`;
+        };
+        recSearch.oninput = applyRecFilter;
+        recTag.onchange = applyRecFilter;
+    }
+
+    $('#emr-ai-reports-list').onclick = async e => {
+        const btn = e.target.closest('[data-emr-report-delete]');
+        if (!btn) return;
+        if (!confirm('确定删除这份已保存的 AI 分析？就诊记录和病历附件不会受影响。')) return;
+        btn.disabled = true;
+        try {
+            await api('DELETE', `/api/emr/ai/reports/${btn.dataset.emrReportDelete}`);
+            btn.closest('details')?.remove();
+            const list = $('#emr-ai-reports-list');
+            if (!list.querySelector('details')) list.innerHTML = emrSavedReportsHtml([]);
+        } catch (err) {
+            alert('删除失败：' + (err.message || err));
+            btn.disabled = false;
+        }
+    };
+
     // 家属档案图灯箱（跟就诊记录详情页的 openImagePreview 复用）
     const giUrls = generalImages.map(i => i.url);
     $$('[data-emr-gi]').forEach((el, idx) => { el.onclick = () => openImagePreview(giUrls, idx); });
+
+    // 历史照片自动打码：打开患者档案时处理所有未标记的照片（姓名 / 证件号）
+    const pendingMask = allImages.filter(x => Number(x.masked) !== 1);
+    if (pendingMask.length) {
+        const banner = document.createElement('div');
+        banner.className = 'mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 flex items-center gap-2';
+        banner.innerHTML = '<span class="w-3.5 h-3.5 border-2 border-amber-300 border-t-amber-600 rounded-full animate-spin shrink-0"></span><span></span>';
+        const anchor = view.querySelector('.mb-5.flex.items-start');
+        if (anchor) anchor.insertAdjacentElement('afterend', banner);
+        else view.prepend(banner);
+        const label = banner.querySelector('span:last-child');
+        const setBanner = (cls, text) => {
+            banner.className = cls;
+            banner.innerHTML = '';
+            const span = document.createElement('span');
+            span.textContent = text;
+            banner.appendChild(span);
+        };
+        label.textContent = `检测到 ${pendingMask.length} 张未打码照片，正在自动隐藏姓名和证件号...`;
+        aiMasking = true;
+        refreshAI();
+        try {
+            const res = await emrMaskImageEntries(pendingMask, {
+                onProgress: (i, n) => { label.textContent = `正在自动打码 ${i}/${n}（姓名、证件号）...`; },
+                names: [pname],
+            });
+            aiMasking = false;
+            refreshAI();
+            if (res.failed) {
+                setBanner('mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700',
+                    `自动打码完成 ${res.total - res.failed}/${res.total} 张，${res.failed} 张失败，刷新页面可重试`);
+            } else {
+                setBanner('mb-4 rounded-xl border border-green-200 bg-green-50 px-4 py-2.5 text-xs text-green-700',
+                    `已自动完成 ${res.total} 张照片的敏感信息打码`);
+            }
+            if (res.changed > 0 && !res.failed) {
+                // 打码改动了原图，重新渲染以显示最新图片
+                setTimeout(() => renderEmrPatientRecords(id), 400);
+                return;
+            }
+            setTimeout(() => banner.remove(), 4000);
+        } catch (err) {
+            aiMasking = false;
+            refreshAI();
+            setBanner('mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700',
+                '自动打码失败：' + (err.message || err) + '，刷新页面可重试');
+        }
+    }
+}
+
+function emrEscapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function runEmrAIAnalysis({patientId, recordIds, title, button, resultBox, onSaved, onFinally}) {
+    if (!confirm(`将把所选 ${recordIds.length} 条就诊记录的文字及最多 8 张病历图片发送至已配置的 AI 服务，资料可能包含敏感信息。\n\n确定继续分析吗？`)) {
+        onFinally?.();
+        return;
+    }
+    const oldText = button.textContent;
+    button.disabled = true;
+    button.textContent = '正在分析...';
+    resultBox.innerHTML = `<div class="mt-4 rounded-xl border border-violet-100 bg-white p-5 text-sm text-violet-700 flex items-center gap-3">
+        <span class="w-4 h-4 border-2 border-violet-200 border-t-violet-600 rounded-full animate-spin"></span>
+        正在整理完整病历资料并分析，请勿重复提交...
+    </div>`;
+    try {
+        const result = await api('POST', '/api/emr/ai/analyze', {record_ids: recordIds});
+        const coverage = result.coverage || {};
+        resultBox.innerHTML = `
+        <div class="mt-4 rounded-xl border border-violet-200 bg-white overflow-hidden">
+            <div class="px-4 py-3 bg-violet-50 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <div class="text-sm font-semibold text-violet-800">AI 分析结果</div>
+                    <div class="text-[11px] text-gray-500 mt-0.5">模型：${emrEscapeHtml(result.model || '未返回')}</div>
+                </div>
+                <button id="emr-ai-save-result" class="px-3 py-1.5 bg-violet-600 text-white rounded-lg hover:bg-violet-700 disabled:opacity-50 text-xs font-medium">保存结果</button>
+            </div>
+            <div class="p-4">
+                <div class="emr-ai-unsaved text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 mb-3">尚未保存，离开或刷新页面后本次结果将丢失。</div>
+                <div class="text-xs text-gray-500 mb-3">实际覆盖：${Number(coverage.record_count) || recordIds.length} 条记录 · ${Number(coverage.image_count) || 0} 张图片 · ${Number(coverage.audio_video_count) || 0} 个音视频未理解 · ${(coverage.skipped || []).length} 项限制说明</div>
+                <div class="whitespace-pre-wrap text-sm text-gray-700 leading-6">${emrEscapeHtml(result.content || '')}</div>
+            </div>
+        </div>`;
+        const saveBtn = $('#emr-ai-save-result');
+        saveBtn.onclick = async () => {
+            if (saveBtn.disabled) return;
+            saveBtn.disabled = true;
+            saveBtn.textContent = '保存中...';
+            try {
+                const saved = await api('POST', '/api/emr/ai/reports', {
+                    patient_id: result.patient_id,
+                    record_ids: result.record_ids,
+                    title,
+                    content: result.content,
+                    model: result.model,
+                });
+                saveBtn.textContent = '已保存';
+                const notice = resultBox.querySelector('.emr-ai-unsaved');
+                notice.textContent = '已保存到本患者的“已保存 AI 分析”中。';
+                notice.className = 'emr-ai-unsaved text-xs text-green-700 bg-green-50 border border-green-100 rounded-lg px-3 py-2 mb-3';
+                onSaved?.(saved);
+            } catch (err) {
+                alert('保存失败：' + (err.message || err));
+                saveBtn.disabled = false;
+                saveBtn.textContent = '保存结果';
+            }
+        };
+    } catch (err) {
+        resultBox.innerHTML = `<div class="mt-4 rounded-xl border border-red-100 bg-red-50 p-4">
+            <div class="text-sm font-semibold text-red-700 mb-1">分析失败</div>
+            <div class="text-xs text-red-600 whitespace-pre-wrap">${emrEscapeHtml(err.message || String(err))}</div>
+            <div class="text-xs text-gray-500 mt-2">可检查配置或网络后，点击上方按钮手动重试。</div>
+        </div>`;
+    } finally {
+        button.disabled = false;
+        button.textContent = oldText;
+        onFinally?.();
+    }
+}
+
+function emrSavedReportsHtml(reports) {
+    if (!reports.length) return '<div data-emr-ai-reports-empty class="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-6 text-center text-xs text-gray-400">暂无已保存的 AI 分析</div>';
+    return reports.map(emrSavedReportHtml).join('');
+}
+
+function emrSavedReportHtml(report) {
+    const ids = Array.isArray(report.record_ids) ? report.record_ids.join(', ') : '';
+    return `<details class="bg-white rounded-xl border border-gray-200 overflow-hidden" data-emr-report="${report.id}">
+        <summary class="cursor-pointer px-4 py-3 hover:bg-gray-50">
+            <div class="flex items-center justify-between gap-3">
+                <span class="text-sm font-medium text-gray-700">${emrEscapeHtml(report.title || 'AI 分析')}</span>
+                <span class="text-[11px] text-gray-400 shrink-0">${fmtTime(report.created_at)}</span>
+            </div>
+        </summary>
+        <div class="border-t border-gray-100 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div class="text-[11px] text-gray-400">模型：${emrEscapeHtml(report.model || '未记录')} · 记录 ID：${emrEscapeHtml(ids)}</div>
+                <button data-emr-report-delete="${report.id}" class="px-2.5 py-1 text-xs text-red-500 border border-red-100 rounded-lg hover:bg-red-50 disabled:opacity-50">删除报告</button>
+            </div>
+            <div class="whitespace-pre-wrap text-sm text-gray-700 leading-6">${emrEscapeHtml(report.content)}</div>
+        </div>
+    </details>`;
+}
+
+// 按扩展名判断 EMR 媒体类型（图片/音频/视频）
+function emrMediaKind(name) {
+    const ext = String(name || '').split('?')[0].split('.').pop().toLowerCase();
+    if (['mp4','mov','webm','avi','mkv','m4v','3gp'].includes(ext)) return 'video';
+    if (['mp3','wav','m4a','aac','ogg','flac','amr'].includes(ext)) return 'audio';
+    return 'image';
+}
+
+// 标签配色：同一标签名固定一种颜色，不同标签区分开（高亮浅色底 + 深色字）
+const EMR_TAG_COLORS = [
+    'bg-red-100 text-red-700',
+    'bg-orange-100 text-orange-700',
+    'bg-amber-100 text-amber-700',
+    'bg-green-100 text-green-700',
+    'bg-emerald-100 text-emerald-700',
+    'bg-teal-100 text-teal-700',
+    'bg-cyan-100 text-cyan-700',
+    'bg-blue-100 text-blue-700',
+    'bg-indigo-100 text-indigo-700',
+    'bg-violet-100 text-violet-700',
+    'bg-purple-100 text-purple-700',
+    'bg-pink-100 text-pink-700',
+    'bg-rose-100 text-rose-700',
+];
+function emrTagColor(name) {
+    let h = 0;
+    const s = String(name || '');
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    return EMR_TAG_COLORS[h % EMR_TAG_COLORS.length];
 }
 
 // 新建/编辑就诊记录表单（字段与手机端 AddRecordScreen 保持一致）
@@ -4464,6 +5534,14 @@ async function openEmrRecordForm(presetPatientId, existing) {
                     <span class="text-xs text-gray-400 ml-2">支持多选，保存记录后自动上传</span>
                     <div id="emr-f-images-preview" class="flex flex-wrap gap-2 mt-2"></div>
                 </div>
+
+                <div>
+                    <label class="${labelCls}">音频 / 视频</label>
+                    <input type="file" id="emr-f-media" accept="audio/*,video/*" multiple class="hidden">
+                    <button type="button" id="emr-f-pick-media" class="px-4 py-2 border border-purple-200 text-purple-600 rounded-lg hover:bg-purple-50 text-sm">＋ 选择音频/视频</button>
+                    <span class="text-xs text-gray-400 ml-2">支持多选，保存记录后自动上传</span>
+                    <div id="emr-f-media-preview" class="flex flex-wrap gap-2 mt-2"></div>
+                </div>
             </div>
             <div class="px-6 py-3 bg-gray-50 flex justify-end gap-2 rounded-b-2xl">
                 <button id="emr-form-cancel" class="px-4 py-2 border rounded-lg text-gray-600 hover:bg-white text-sm">取消</button>
@@ -4495,13 +5573,14 @@ async function openEmrRecordForm(presetPatientId, existing) {
     const renderImagePreviews = () => {
         const box = $('#emr-f-images-preview');
         box.innerHTML = '';
-        existingImages.forEach((img, imgIdx) => {
+        const photoImgs = existingImages.filter(x => emrMediaKind(x.url) === 'image');
+        photoImgs.forEach((img, imgIdx) => {
             const wrap = document.createElement('div');
             wrap.className = 'relative w-20 h-20';
             wrap.innerHTML = `
                 <img src="${img.url}" class="cursor-zoom-in w-20 h-20 object-cover rounded-lg border border-gray-100">
                 <button type="button" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="删除照片">✕</button>`;
-            wrap.querySelector('img').onclick = () => openEmrImagePreview(existingImages.map(x => x.url), imgIdx);
+            wrap.querySelector('img').onclick = () => openEmrImagePreview(photoImgs.map(x => x.url), imgIdx);
             wrap.querySelector('button').onclick = async () => {
                 if (!confirm('删除这张照片？')) return;
                 try {
@@ -4522,7 +5601,7 @@ async function openEmrRecordForm(presetPatientId, existing) {
             wrap.innerHTML = `
                 <img src="${localUrl}" class="cursor-zoom-in w-20 h-20 object-cover rounded-lg border border-gray-100">
                 <button type="button" data-act="del" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="移除">✕</button>
-                <button type="button" data-act="blur" hidden class="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[10px] py-0.5 rounded-b-lg">姓名打码</button>`;
+                <button type="button" data-act="blur" hidden class="absolute inset-x-0 bottom-0 bg-black/60 text-white text-[10px] py-0.5 rounded-b-lg">敏感信息打码</button>`;
             wrap.querySelector('img').onclick = () => openEmrImagePreview(fileUrls, idx);
             wrap.querySelector('[data-act="del"]').onclick = () => { selectedFiles.splice(idx, 1); renderImagePreviews(); };
             wrap.querySelector('[data-act="blur"]').onclick = async (e) => {
@@ -4530,14 +5609,15 @@ async function openEmrRecordForm(presetPatientId, existing) {
                 btn.disabled = true;
                 btn.textContent = '识别中...';
                 try {
-                    const blob = await emrBlurNameInImage(file, emrMimeForName(file.name, file.type));
-                    if (!blob) { alert('未检测到「姓名：...」文字'); return; }
+                    const curPatient = patients.find(p => p.id === Number($('#emr-f-patient').value));
+                    const blob = await emrMaskSensitiveInImage(file, emrMimeForName(file.name, file.type), { names: [curPatient?.name] });
+                    if (!blob) { alert('未检测到姓名或证件号'); return; }
                     selectedFiles[idx] = new File([blob], file.name, { type: blob.type });
                     renderImagePreviews();
                 } catch (err) {
                     alert('打码失败：' + ((err && (err.message || String(err))) || '未知错误'));
                     btn.disabled = false;
-                    btn.textContent = '姓名打码';
+                    btn.textContent = '敏感信息打码';
                 }
             };
             box.appendChild(wrap);
@@ -4550,6 +5630,54 @@ async function openEmrRecordForm(presetPatientId, existing) {
         renderImagePreviews();
     };
     renderImagePreviews();
+
+    // 音频/视频选择与预览
+    let selectedMedia = [];
+    const renderMediaPreviews = () => {
+        const box = $('#emr-f-media-preview');
+        box.innerHTML = '';
+        // 已存在的音视频（已保存，可删除）
+        existingImages.filter(m => emrMediaKind(m.url) !== 'image').forEach(m => {
+            const kind = emrMediaKind(m.url);
+            const wrap = document.createElement('div');
+            wrap.className = 'relative border border-gray-200 rounded-lg p-2 bg-gray-50';
+            wrap.innerHTML = `
+                ${kind === 'video'
+                    ? `<video src="${m.url}" controls class="w-52 max-h-32 rounded"></video>`
+                    : `<audio src="${m.url}" controls class="w-64"></audio>`}
+                <button type="button" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="删除">✕</button>`;
+            wrap.querySelector('button').onclick = async () => {
+                if (!confirm('删除这个' + (kind === 'video' ? '视频' : '音频') + '？')) return;
+                try {
+                    await api('DELETE', `/api/emr/images/${m.id}`);
+                    existingImages = existingImages.filter(x => x.id !== m.id);
+                    renderMediaPreviews();
+                } catch (err) { alert('删除失败：' + (err.message || err)); }
+            };
+            box.appendChild(wrap);
+        });
+        // 新选的音视频（未保存，可移除）
+        selectedMedia.forEach((file, idx) => {
+            const localUrl = URL.createObjectURL(file);
+            const isVideo = (file.type || '').startsWith('video') || emrMediaKind(file.name) === 'video';
+            const wrap = document.createElement('div');
+            wrap.className = 'relative border border-purple-200 rounded-lg p-2 bg-purple-50';
+            wrap.innerHTML = `
+                ${isVideo
+                    ? `<video src="${localUrl}" controls class="w-52 max-h-32 rounded"></video>`
+                    : `<audio src="${localUrl}" controls class="w-64"></audio>`}
+                <button type="button" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="移除">✕</button>`;
+            wrap.querySelector('button').onclick = () => { selectedMedia.splice(idx, 1); renderMediaPreviews(); };
+            box.appendChild(wrap);
+        });
+    };
+    $('#emr-f-pick-media').onclick = () => $('#emr-f-media').click();
+    $('#emr-f-media').onchange = (e) => {
+        selectedMedia = selectedMedia.concat([...e.target.files]);
+        e.target.value = '';
+        renderMediaPreviews();
+    };
+    renderMediaPreviews();
 
     $('#emr-form-save').onclick = async () => {
         const dateStr = $('#emr-f-date').value;
@@ -4576,6 +5704,7 @@ async function openEmrRecordForm(presetPatientId, existing) {
                 ? await api('PUT', `/api/emr/records/${existing.id}`, body)
                 : await api('POST','/api/emr/records', body);
             const recordId = saved.id;
+            let uploadedImages = [];
             for (let i = 0; i < selectedFiles.length; i++) {
                 saveBtn.textContent = `上传照片 ${i+1}/${selectedFiles.length}...`;
                 const fd = new FormData();
@@ -4585,6 +5714,28 @@ async function openEmrRecordForm(presetPatientId, existing) {
                     const txt = await resp.text();
                     throw new Error('照片上传失败：' + txt);
                 }
+                const out = await resp.json().catch(() => []);
+                if (Array.isArray(out)) uploadedImages = uploadedImages.concat(out);
+            }
+            for (let i = 0; i < selectedMedia.length; i++) {
+                saveBtn.textContent = `上传音视频 ${i+1}/${selectedMedia.length}...`;
+                const fd = new FormData();
+                fd.append('file', selectedMedia[i]);
+                const resp = await fetch(`/api/emr/records/${recordId}/images`, { method: 'POST', body: fd });
+                if (!resp.ok) {
+                    const txt = await resp.text();
+                    throw new Error('音视频上传失败：' + txt);
+                }
+            }
+            // 新照片自动打码（姓名 / 证件号），打码失败不影响记录保存
+            if (uploadedImages.length) {
+                saveBtn.textContent = '正在自动打码...';
+                const savedPatient = patients.find(p => p.id === Number(body.patient_id));
+                const maskRes = await emrMaskImageEntries(uploadedImages, {
+                    onProgress: (i, n) => { saveBtn.textContent = `自动打码 ${i}/${n}...`; },
+                    names: [savedPatient?.name],
+                });
+                if (maskRes.failed) alert(`${maskRes.failed} 张照片自动打码失败，可在就诊详情页刷新后重试。`);
             }
             close();
             if (isEdit) renderEmrRecordDetail(existing.id);
@@ -4609,14 +5760,20 @@ async function renderEmrRecordDetail(id) {
     ]);
     if (!r) { view.innerHTML = '<div class="text-center py-20 text-gray-400">记录不存在</div>'; return; }
 
+    const photos = images.filter(i => emrMediaKind(i.url) === 'image');
+    const medias = images.filter(i => emrMediaKind(i.url) !== 'image');
+
     view.innerHTML = `
     <div class="mb-5 flex items-center justify-between">
         <a href="#/emr/patient/${r.patient_id}" class="text-xs text-blue-500 hover:underline">← 返回 ${r.patient_name || '患者'} 的记录</a>
         <div class="flex items-center gap-2">
+            <button id="emr-detail-ai-btn" class="px-3 py-1.5 bg-violet-600 text-white rounded-lg hover:bg-violet-700 disabled:opacity-50 text-xs font-medium">AI 分析此记录</button>
             <button id="emr-edit-btn" class="px-3 py-1.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-xs font-medium">✏️ 编辑</button>
             <button id="emr-del-btn" class="px-3 py-1.5 bg-red-500 text-white rounded-lg hover:bg-red-600 text-xs font-medium">🗑️ 删除</button>
         </div>
     </div>
+
+    <div id="emr-detail-ai-result" class="mb-5"></div>
 
     <div class="bg-white rounded-2xl border border-gray-100 overflow-hidden">
         <div class="bg-gradient-to-r from-rose-50 to-pink-50 border-b border-rose-100 p-6">
@@ -4640,16 +5797,26 @@ async function renderEmrRecordDetail(id) {
             ${r.diagnosis ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🩺 诊断</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.diagnosis}</div></div>` : ''}
             ${r.symptoms ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">😷 症状</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.symptoms}</div></div>` : ''}
             ${r.notes ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">📝 备注</div><div class="text-sm text-gray-700 leading-relaxed whitespace-pre-wrap">${r.notes}</div></div>` : ''}
-            ${r.tags ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-xs px-2 py-1 bg-gray-100 text-gray-600 rounded">#${t.trim()}</span>`).join('')}</div></div>` : ''}
-            ${images.length ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🖼️ 照片</div><div class="flex flex-wrap gap-2">${images.map(img => `
+            ${r.tags ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-xs px-2 py-1 ${emrTagColor(t.trim())} rounded">#${t.trim()}</span>`).join('')}</div></div>` : ''}
+            ${photos.length ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🖼️ 照片</div><div class="flex flex-wrap gap-2">${photos.map(img => `
                 <div class="relative group">
-                    <img src="${img.url}" data-url="${img.url}" loading="lazy" class="emr-img-view cursor-zoom-in w-28 h-28 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition">
-                    <button hidden class="emr-blur-btn absolute inset-x-1 bottom-1 bg-black/60 text-white text-[10px] py-1 rounded" data-img-id="${img.id}">姓名打码</button>
+                    <img src="${img.url}" data-url="${img.url}" loading="lazy" class="emr-img-view cursor-zoom-in w-28 h-28 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition" onerror="this.outerHTML='<div class=&quot;w-28 h-28 rounded-lg border border-dashed border-gray-300 bg-gray-50 text-gray-400 text-[10px] leading-5 flex items-center justify-center text-center p-2&quot;>原图片文件缺失<br>请重新上传</div>'">
+                    <button hidden class="emr-blur-btn absolute inset-x-1 bottom-1 bg-black/60 text-white text-[10px] py-1 rounded" data-img-id="${img.id}">敏感信息打码</button>
                 </div>`).join('')}</div></div>` : ''}
+            ${medias.length ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🎬 音频 / 视频</div><div class="flex flex-wrap gap-3">${medias.map(m => emrMediaKind(m.url) === 'video'
+                ? `<video src="${m.url}" controls class="w-72 max-h-48 rounded-lg border border-gray-100 bg-black"></video>`
+                : `<audio src="${m.url}" controls class="w-full max-w-md"></audio>`).join('')}</div></div>` : ''}
             ${!r.diagnosis && !r.symptoms && !r.notes && !r.tags && !images.length ? '<div class="text-center text-gray-400 text-sm py-8">这条记录还没有详细内容</div>' : ''}
         </div>
     </div>`;
 
+    $('#emr-detail-ai-btn').onclick = () => runEmrAIAnalysis({
+        patientId: Number(r.patient_id),
+        recordIds: [Number(r.id)],
+        title: `${r.title || fmtDateEmr(r.date)} · AI 分析`,
+        button: $('#emr-detail-ai-btn'),
+        resultBox: $('#emr-detail-ai-result'),
+    });
     $('#emr-edit-btn').onclick = () => openEmrRecordForm(null, r);
     $('#emr-del-btn').onclick = async () => {
         if (!confirm(`确定删除这条就诊记录？\n\n医院：${r.hospital_name || '未填医院'}\n日期：${fmtDateEmr(r.date)}\n\n关联照片将一并删除，且不可恢复。`)) return;
@@ -4660,7 +5827,9 @@ async function renderEmrRecordDetail(id) {
             alert('删除失败：' + (e.message || e));
         }
     };
-    $$('.emr-img-view').forEach((el, idx) => { el.onclick = () => openImagePreview(images.map(i => i.url), idx); });
+    $$('.emr-img-view').forEach(el => {
+        el.onclick = () => openImagePreview(photos.map(i => i.url), photos.findIndex(i => i.url === el.dataset.url));
+    });
 
     $$('.emr-blur-btn').forEach(btn => {
         btn.onclick = async (e) => {
@@ -4672,12 +5841,18 @@ async function renderEmrRecordDetail(id) {
             btn.textContent = '识别中...';
             try {
                 const mime = emrMimeForName(entry.url.split('?')[0]);
-                const blob = await emrBlurNameInImage(entry.url, mime);
-                if (!blob) { alert('未检测到「姓名：...」文字'); return; }
+                const blob = await emrMaskSensitiveInImage(entry.url, mime, { names: [r.patient_name] });
+                if (!blob) {
+                    await emrMarkImageMasked(entry.id);
+                    alert('未检测到姓名或证件号，已标记为无需打码');
+                    await renderEmrRecordDetail(r.id);
+                    return;
+                }
                 const fd = new FormData();
-                fd.append('file', blob, 'blurred.' + (mime === 'image/png' ? 'png' : 'jpg'));
+                fd.append('file', blob, 'masked.' + (mime === 'image/png' ? 'png' : 'jpg'));
                 const resp = await fetch(`/api/emr/images/${entry.id}/replace`, { method: 'POST', body: fd });
                 if (!resp.ok) throw new Error(await resp.text());
+                await emrMarkImageMasked(entry.id);
                 await renderEmrRecordDetail(r.id);
             } catch (err) {
                 alert('打码失败：' + ((err && (err.message || String(err))) || '未知错误'));
@@ -4686,6 +5861,39 @@ async function renderEmrRecordDetail(id) {
             }
         };
     });
+
+    // 打开详情页时自动为未处理照片打码（姓名 / 证件号）
+    const pendingMask = photos.filter(x => Number(x.masked) !== 1);
+    if (pendingMask.length) {
+        const aiBtn = $('#emr-detail-ai-btn');
+        const note = document.createElement('div');
+        note.className = 'mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 flex items-center gap-2';
+        note.innerHTML = '<span class="w-3.5 h-3.5 border-2 border-amber-300 border-t-amber-600 rounded-full animate-spin shrink-0"></span><span></span>';
+        const label = note.querySelector('span:last-child');
+        label.textContent = `正在自动打码 ${pendingMask.length} 张照片的姓名和证件号...`;
+        $('#emr-detail-ai-result').insertAdjacentElement('beforebegin', note);
+        aiBtn.disabled = true;
+        aiBtn.textContent = '正在打码照片...';
+        try {
+            const res = await emrMaskImageEntries(pendingMask, {
+                onProgress: (i, n) => { label.textContent = `正在自动打码 ${i}/${n}（姓名、证件号）...`; },
+                names: [r.patient_name],
+            });
+            if (res.changed > 0 && !res.failed) {
+                await renderEmrRecordDetail(id);
+                return;
+            }
+            note.remove();
+            aiBtn.disabled = false;
+            aiBtn.textContent = 'AI 分析此记录';
+            if (res.failed) alert(`${res.failed} 张照片自动打码失败，可点击图片手动重试`);
+        } catch (err) {
+            note.remove();
+            aiBtn.disabled = false;
+            aiBtn.textContent = 'AI 分析此记录';
+            alert('自动打码失败：' + (err.message || err));
+        }
+    }
 }
 
 async function renderEmrTags() {
@@ -4707,29 +5915,49 @@ async function renderEmrTags() {
         });
     });
 
-    const renderList = () => `
-    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-        ${tags.map(t => {
-            const used = tagUsage[t.name] || 0;
-            return `<div class="bg-white rounded-xl border border-gray-200 p-3 hover:shadow-md transition group" data-tag="${t.id}">
-                <div class="flex items-center gap-2">
-                    <span class="w-3 h-3 rounded-full border border-white shadow shrink-0" style="background:${t.color || '#2196F3'}"></span>
-                    <span class="font-medium text-gray-800 truncate flex-1" title="${t.name}">${t.name}</span>
-                </div>
-                <div class="flex items-center justify-between mt-2">
-                    <span class="text-[11px] text-gray-400">${used ? `用于 ${used} 条记录` : '未使用'}</span>
-                    <div class="opacity-0 group-hover:opacity-100 transition flex gap-1">
-                        <button onclick="editTag(${t.id})" class="text-xs px-2 py-1 text-blue-600 hover:bg-blue-50 rounded">编辑</button>
-                        <button onclick="deleteTag(${t.id})" class="text-xs px-2 py-1 text-red-500 hover:bg-red-50 rounded">删除</button>
-                    </div>
-                </div>
+    const categoryNames = () => [...new Set(tags.map(t => (t.category || '').trim()).filter(Boolean))];
+    const renderList = () => {
+        if (!tags.length) {
+            return `<div class="text-center py-10 text-gray-400 text-sm">
+                <div class="text-5xl mb-3">🏷️</div>
+                <div>还没有标签，点右上角"添加标签"开始吧</div>
             </div>`;
-        }).join('')}
-        ${tags.length === 0 ? `<div class="col-span-full text-center py-10 text-gray-400 text-sm">
-            <div class="text-5xl mb-3">🏷️</div>
-            <div>还没有标签，点右上角"添加标签"开始吧</div>
-        </div>` : ''}
-    </div>`;
+        }
+        // 按分类分组，未分类排在最后
+        const groupMap = new Map();
+        tags.forEach(t => {
+            const cat = (t.category || '').trim() || '未分类';
+            if (!groupMap.has(cat)) groupMap.set(cat, []);
+            groupMap.get(cat).push(t);
+        });
+        const cats = [...groupMap.keys()].sort((a, b) => (a === '未分类' ? 1 : 0) - (b === '未分类' ? 1 : 0));
+        return cats.map(cat => `
+        <div class="mb-6">
+            <div class="flex items-center gap-2 mb-3">
+                <h2 class="text-sm font-semibold text-gray-700">${emrEscapeHtml(cat)}</h2>
+                <span class="text-xs text-gray-400">${groupMap.get(cat).length} 个标签</span>
+                <div class="flex-1 border-t border-gray-100"></div>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                ${groupMap.get(cat).map(t => {
+                    const used = tagUsage[t.name] || 0;
+                    return `<div class="bg-white rounded-xl border border-gray-200 p-3 hover:shadow-md transition group" data-tag="${t.id}">
+                        <div class="flex items-center gap-2">
+                            <span class="w-3 h-3 rounded-full border border-white shadow shrink-0" style="background:${t.color || '#2196F3'}"></span>
+                            <span class="font-medium text-gray-800 truncate flex-1" title="${emrEscapeHtml(t.name)}">${emrEscapeHtml(t.name)}</span>
+                        </div>
+                        <div class="flex items-center justify-between mt-2">
+                            <span class="text-[11px] text-gray-400">${used ? `用于 ${used} 条记录` : '未使用'}</span>
+                            <div class="opacity-0 group-hover:opacity-100 transition flex gap-1">
+                                <button onclick="editTag(${t.id})" class="text-xs px-2 py-1 text-blue-600 hover:bg-blue-50 rounded">编辑</button>
+                                <button onclick="deleteTag(${t.id})" class="text-xs px-2 py-1 text-red-500 hover:bg-red-50 rounded">删除</button>
+                            </div>
+                        </div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>`).join('');
+    };
 
     view.innerHTML = `
     <div class="flex items-center justify-between mb-5">
@@ -4756,6 +5984,13 @@ async function renderEmrTags() {
                     <input id="tagInputName" type="text" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none" placeholder="如：体检 / 复诊 / 急诊">
                 </div>
                 <div>
+                    <label class="text-xs text-gray-500 mb-1 block">所属分类</label>
+                    <input id="tagInputCategory" list="tagCategoryOptions" type="text" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none" placeholder="如：检查报告 / 慢性病；留空为未分类">
+                    <datalist id="tagCategoryOptions">
+                        ${categoryNames().map(c => `<option value="${emrEscapeHtml(c)}">`).join('')}
+                    </datalist>
+                </div>
+                <div>
                     <label class="text-xs text-gray-500 mb-2 block">标签颜色</label>
                     <div class="flex flex-wrap gap-2">
                         ${COLOR_PRESETS.map((c,i) => `<button type="button" onclick="selectTagColor('${c}')" class="tag-color-swatch w-7 h-7 rounded-full border-2 border-white shadow hover:scale-110 transition" style="background:${c}"></button>`).join('')}
@@ -4780,13 +6015,18 @@ async function renderEmrTags() {
         editingId = id || null;
         document.getElementById('tagModalTitle').textContent = id ? '编辑标签' : '添加标签';
         const nameInput = document.getElementById('tagInputName');
+        const catInput = document.getElementById('tagInputCategory');
         const colorInput = document.getElementById('tagInputColor');
+        const datalist = document.getElementById('tagCategoryOptions');
+        if (datalist) datalist.innerHTML = categoryNames().map(c => `<option value="${emrEscapeHtml(c)}">`).join('');
         if (id) {
             const t = tags.find(x => x.id === id);
             nameInput.value = t?.name || '';
+            catInput.value = t?.category || '';
             selectedColor = t?.color || '#2196F3';
         } else {
             nameInput.value = '';
+            catInput.value = '';
             selectedColor = '#2196F3';
         }
         colorInput.value = selectedColor;
@@ -4805,7 +6045,8 @@ async function renderEmrTags() {
     window.saveTag = async function() {
         const name = document.getElementById('tagInputName').value.trim();
         if (!name) { alert('请输入标签名称'); return; }
-        const body = { name, color: selectedColor };
+        const category = document.getElementById('tagInputCategory').value.trim();
+        const body = { name, color: selectedColor, category };
         try {
             if (editingId) {
                 await api('PUT', `/api/emr/tags/${editingId}`, body);
@@ -4951,6 +6192,18 @@ async function renderEmrStats() {
 
 // ========== 版本更新记录 ==========
 const CHANGELOG = [
+    { date: '2026-12-06', title: '🔐 健康档案打码修复 + 就诊列表筛选', items: [
+        '🩺 就诊记录支持音视频附件（上传、预览、删除）',
+        '🔍 就诊列表新增搜索框 + 标签筛选，实时显示匹配条数，只保留有结果的年份分组',
+        '🤖 AI 分析改为先点按钮再显示勾选框，勾选至少一项后再次点击才执行',
+        '🖼️ 照片自动打码：按拍摄方向摆正 + 页眉放大识别 + 真实姓名兜底，修复横拍/小图漏打',
+        '📁 就诊列表按年份分组；标签按名称固定配色，标签管理支持跳转过滤',
+        '🏷️ 标签管理新增分类（网页端 + 手机端同步）：所有标签按分类分组展示，未设置分类的归入「未分类」',
+        '🎾 约球记录增加性别图标；场地管理保留瀑布流，美食/网球照片改横向网格',
+        '🧭 仪表盘增加返回按钮、周末表头高亮、最近出行同日取最晚一条、饮食用餐方式标签',
+        '✈️ 旅行统计口径与手机端对齐；子页面统一「返回旅行统计」按钮',
+        '🛠️ 修复场地/球友编辑后图片被清空；旧快照导入不再覆盖网页端图片关联与打码标记',
+    ]},
     { date: '2026-12-03', title: '🧬 EMR 健康档案', items: [
         '📋 新增健康档案模块 — 患者卡片、就诊记录列表、详情页、健康统计',
         '🔧 后端新增 emr.db + 4 张表（patients / medical_records / tags / medical_images）',
@@ -5016,6 +6269,493 @@ function renderChangelogPage() {
             </ul>
         </div>`).join('')}
     </div>`;
+}
+
+// ========== 专题管理（仅网页端本地照片，不与手机端同步） ==========
+let _topicEditID = null;
+
+function escTopic(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// 视频封面：滚动到可见区域时才加载元数据，并用媒体片段定位到首帧，
+// 避免一次性请求大量视频；元素需带 data-cover-video 属性。
+function lazyVideoCovers(scope) {
+    const els = (scope || document).querySelectorAll('video[data-cover-video]');
+    if (!els.length) return;
+    const loadCover = (v) => {
+        if (v.getAttribute('src')) return;
+        v.src = v.dataset.coverVideo + '#t=0.1';
+        v.load();
+    };
+    if (!('IntersectionObserver' in window)) {
+        els.forEach(loadCover);
+        return;
+    }
+    const io = new IntersectionObserver((entries) => {
+        entries.forEach(en => {
+            if (!en.isIntersecting) return;
+            io.unobserve(en.target);
+            loadCover(en.target);
+        });
+    }, { rootMargin: '300px' });
+    els.forEach(v => io.observe(v));
+}
+
+function topicEditorModal() {
+    return `
+    <div id="topicModal" class="hidden fixed inset-0 z-50 flex items-center justify-center modal-backdrop">
+        <div class="bg-white rounded-2xl shadow-2xl w-96 max-w-[92vw]" onclick="event.stopPropagation()">
+            <div class="px-5 py-4 border-b border-gray-100">
+                <h3 id="topicModalTitle" class="font-semibold text-gray-800">新建专题</h3>
+            </div>
+            <div class="p-5 space-y-4">
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">专题名称</label>
+                    <input id="topicNameInput" type="text" maxlength="50" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none" placeholder="如：家庭合照 / 装修记录">
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">描述（可选）</label>
+                    <textarea id="topicDescInput" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none" placeholder="简单说明这个专题"></textarea>
+                </div>
+            </div>
+            <div class="px-5 py-4 border-t border-gray-100 flex justify-end gap-2">
+                <button id="topicCancel" class="px-4 py-2 text-sm text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>
+                <button id="topicSave" class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">保存</button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function showTopicEditor(id, name, desc) {
+    _topicEditID = id || null;
+    const m = $('#topicModal');
+    if (!m) return;
+    $('#topicModalTitle').textContent = id ? '编辑专题' : '新建专题';
+    $('#topicNameInput').value = name || '';
+    $('#topicDescInput').value = desc || '';
+    m.classList.remove('hidden');
+    m.classList.add('flex');
+    m.onclick = (e) => { if (e.target === m) { m.classList.add('hidden'); m.classList.remove('flex'); } };
+    $('#topicCancel').onclick = () => { m.classList.add('hidden'); m.classList.remove('flex'); };
+    $('#topicSave').onclick = async () => {
+        const nm = $('#topicNameInput').value.trim();
+        if (!nm) { alert('请填写专题名称'); return; }
+        const body = { name: nm, description: $('#topicDescInput').value.trim() };
+        try {
+            if (_topicEditID) await api('PUT', `/api/topics/${_topicEditID}`, body);
+            else await api('POST', '/api/topics', body);
+            m.classList.add('hidden');
+            m.classList.remove('flex');
+            route();
+        } catch (err) {
+            alert('保存失败：' + (err.message || err));
+        }
+    };
+    setTimeout(() => $('#topicNameInput').focus(), 50);
+}
+
+async function renderTopics() {
+    const view = $('#view');
+    const topics = await api('GET', '/api/topics').catch(() => []) || [];
+    const fmt = ts => ts ? new Date(ts * 1000).toLocaleDateString('zh-CN') : '';
+
+    view.innerHTML = `
+    <div class="flex items-start justify-between gap-4 mb-5">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">📁 专题管理</h1>
+            <p class="text-gray-400 text-sm mt-1">电脑端本地照片专题，仅保存在本服务器，不与手机端同步或恢复</p>
+        </div>
+        <button id="topic-new" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建专题</button>
+    </div>
+    ${topics.length === 0 ? `
+    <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center">
+        <div class="text-6xl mb-4">📁</div>
+        <h2 class="text-lg font-semibold text-gray-700 mb-2">还没有专题</h2>
+        <p class="text-gray-400 text-sm mb-6">新建一个专题，然后往里面添加照片</p>
+        <button onclick="showTopicEditor()" class="inline-block px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">+ 新建专题</button>
+    </div>` : `
+    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+        ${topics.map(t => `
+        <div class="group bg-white rounded-2xl border border-gray-100 overflow-hidden hover:shadow-md transition cursor-pointer" onclick="location.hash='#/topic/detail/${t.id}'">
+            <div class="aspect-[4/3] bg-gray-100 flex items-center justify-center overflow-hidden">
+                ${t.cover_url
+                    ? `<img src="${t.cover_url}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'">`
+                    : `<span class="text-4xl text-gray-300">🖼️</span>`}
+            </div>
+            <div class="p-3">
+                <div class="flex items-center gap-2">
+                    <h3 class="font-semibold text-gray-800 truncate flex-1">${escTopic(t.name)}</h3>
+                    <span class="text-[11px] text-gray-400 shrink-0">${t.item_count} 项</span>
+                </div>
+                <div class="text-[11px] text-gray-400 mt-1 truncate">${t.description ? escTopic(t.description) : '&nbsp;'}</div>
+                <div class="flex items-center justify-between mt-2">
+                    <span class="text-[11px] text-gray-300">${fmt(t.created_at)}</span>
+                    <div class="flex gap-1 opacity-0 group-hover:opacity-100 transition">
+                        <button data-act="edit" data-id="${t.id}" data-name="${escTopic(t.name)}" data-desc="${escTopic(t.description || '')}" class="text-xs px-2 py-1 text-blue-600 hover:bg-blue-50 rounded">编辑</button>
+                        <button data-act="del" data-id="${t.id}" data-name="${escTopic(t.name)}" class="text-xs px-2 py-1 text-red-500 hover:bg-red-50 rounded">删除</button>
+                    </div>
+                </div>
+            </div>
+        </div>`).join('')}
+    </div>`}
+    ${topicEditorModal()}`;
+
+    $('#topic-new') && ($('#topic-new').onclick = () => showTopicEditor());
+    $$('[data-act="edit"]').forEach(b => b.onclick = (e) => {
+        e.stopPropagation();
+        showTopicEditor(+b.dataset.id, b.dataset.name, b.dataset.desc);
+    });
+    $$('[data-act="del"]').forEach(b => b.onclick = async (e) => {
+        e.stopPropagation();
+        if (!confirm(`确定删除专题「${b.dataset.name}」？\n专题内所有照片将一并删除，且不可恢复。`)) return;
+        try {
+            await api('DELETE', `/api/topics/${b.dataset.id}`);
+            renderTopics();
+        } catch (err) {
+            alert('删除失败：' + (err.message || err));
+        }
+    });
+}
+
+async function renderTopicDetail(id) {
+    const view = $('#view');
+    let topic, items;
+    try {
+        topic = await api('GET', `/api/topics/${id}`);
+        items = await api('GET', `/api/topics/${id}/items`).catch(() => []) || [];
+    } catch (e) {
+        view.innerHTML = `<div class="text-center py-20 text-gray-400">
+            <div class="text-5xl mb-3">📁</div>
+            <div>专题不存在或已被删除</div>
+            <a href="#/topic" class="inline-block mt-4 text-blue-500 text-sm hover:underline">← 返回专题列表</a>
+        </div>`;
+        return;
+    }
+    const imgItems = items.filter(i => i.kind === 'image' && i.exists);
+    const imgUrls = imgItems.map(i => i.url);
+    const videoCount = items.filter(i => i.kind === 'video').length;
+
+    // 按拍摄时间（年-月）分组，未知日期单独归组
+    const groups = {};
+    items.forEach((it, i) => {
+        let key = 'unknown';
+        if (it.taken_at) {
+            const d = new Date(it.taken_at * 1000);
+            key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        }
+        (groups[key] = groups[key] || []).push({ it, i });
+    });
+    const groupKeys = Object.keys(groups).sort((a, b) => {
+        if (a === 'unknown') return 1;
+        if (b === 'unknown') return -1;
+        return b.localeCompare(a);
+    });
+    const tileHtml = (it, i) => `
+        <div class="group relative bg-white rounded-xl border border-gray-100 overflow-hidden ${it.exists ? 'cursor-pointer' : 'opacity-60'}" data-idx="${i}">
+            <div class="aspect-square bg-gray-100 flex items-center justify-center overflow-hidden">
+                ${it.kind === 'image' && it.exists
+                    ? `<img src="${it.url}?thumb=1" class="w-full h-full object-cover" loading="lazy">`
+                    : it.kind === 'video' && it.exists
+                    ? `<video data-cover-video="${it.url}" muted playsinline preload="metadata" class="w-full h-full object-cover bg-black pointer-events-none"></video>`
+                    : `<div class="text-center text-gray-400"><div class="text-3xl">⚠️</div><div class="text-[11px] mt-1">文件缺失</div></div>`}
+            </div>
+            <div class="px-2 py-1.5 cursor-pointer" data-info="${i}" title="${escTopic(it.note || '')}">
+                <div class="text-xs font-medium text-gray-700 truncate">${escTopic(it.title || it.file_name)}</div>
+                ${it.note ? `<div class="text-[11px] text-gray-400 leading-snug line-clamp-2 mt-0.5">${escTopic(it.note)}</div>` : ''}
+            </div>
+            <div class="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition">
+                <button data-edit="${it.id}" class="w-7 h-7 rounded-full bg-black/55 text-white text-xs" title="编辑标题/备注">✎</button>
+                <button data-del="${it.id}" class="w-7 h-7 rounded-full bg-black/55 text-white text-xs" title="从专题移除">✕</button>
+            </div>
+            ${it.kind === 'video' && it.exists ? `<span class="absolute bottom-[46px] left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">▶ 视频</span>` : ''}
+        </div>`;
+
+    view.innerHTML = `
+    <div class="flex items-center justify-between gap-4 mb-5">
+        <div class="flex items-center gap-3 min-w-0">
+            <a href="#/topic" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 flex items-center justify-center shrink-0">←</a>
+            <div class="min-w-0">
+                <h1 class="text-2xl font-bold text-gray-800 truncate">📁 ${escTopic(topic.name)}</h1>
+                <p class="text-gray-400 text-sm mt-1">${items.length} 项（${imgItems.length} 图 / ${videoCount} 视频）${topic.description ? ' · ' + escTopic(topic.description) : ''}</p>
+            </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+            <button id="topic-edit" class="px-4 py-2 border border-gray-200 text-gray-600 rounded-lg hover:bg-gray-50 text-sm">编辑</button>
+            <button id="topic-add" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium">＋ 添加文件</button>
+        </div>
+    </div>
+    ${items.length === 0 ? `
+    <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center">
+        <div class="text-6xl mb-4">🖼️</div>
+        <p class="text-gray-400 text-sm mb-1">这个专题还没有内容</p>
+        <p class="text-gray-300 text-xs mb-6">添加时只记录文件路径，不复制文件，不占额外空间</p>
+        <button id="topic-add2" class="px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">添加本地照片 / 视频</button>
+    </div>` : `
+    ${groupKeys.map(k => `
+    <div class="mb-7">
+        <div class="flex items-center gap-2 mb-2.5">
+            <h2 class="text-sm font-semibold text-gray-700">${k === 'unknown' ? '📅 未识别日期' : '📅 ' + k.replace('-', ' 年 ') + ' 月'}</h2>
+            <span class="text-[11px] text-gray-400">${groups[k].length} 项</span>
+            <div class="flex-1 h-px bg-gray-100"></div>
+        </div>
+        <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+            ${groups[k].map(g => tileHtml(g.it, g.i)).join('')}
+        </div>
+    </div>`).join('')}`}
+    ${topicEditorModal()}`;
+
+    const openPicker = () => openTopicFilePicker(topic.id);
+    $('#topic-add').onclick = openPicker;
+    if ($('#topic-add2')) $('#topic-add2').onclick = openPicker;
+    $('#topic-edit').onclick = () => showTopicEditor(topic.id, topic.name, topic.description || '');
+    lazyVideoCovers(view);
+
+    $$('[data-idx]').forEach(el => {
+        el.onclick = (e) => {
+            if (e.target.dataset.del || e.target.dataset.edit) return;
+            const it = items[+el.dataset.idx];
+            if (!it.exists) { alert('源文件已不存在：' + it.file_path); return; }
+            if (it.kind === 'video') { openTopicVideo(it); return; }
+            const metas = imgItems.map(x => ({ id: x.id, title: x.title || x.file_name, note: x.note }));
+            openImagePreview(imgUrls, imgItems.findIndex(x => x.id === it.id), metas, (m) => {
+                const target = imgItems.find(x => x.id === m.id);
+                if (target) showTopicItemEditor(target);
+            });
+        };
+    });
+    $$('[data-edit]').forEach(b => b.onclick = (e) => {
+        e.stopPropagation();
+        const it = items.find(x => String(x.id) === b.dataset.edit);
+        if (it) showTopicItemEditor(it);
+    });
+    $$('[data-del]').forEach(b => b.onclick = async (e) => {
+        e.stopPropagation();
+        if (!confirm('从专题中移除这一项？\n（只移除引用，不会删除磁盘上的源文件）')) return;
+        try {
+            await api('DELETE', `/api/topic-items/${b.dataset.del}`);
+            renderTopicDetail(id);
+        } catch (err) {
+            alert('移除失败：' + (err.message || err));
+        }
+    });
+}
+
+// 本地文件选择器：浏览磁盘目录，多选照片/视频，仅登记路径
+function openTopicFilePicker(topicId) {
+    const state = {
+        dir: localStorage.getItem('topic-last-dir') || '',
+        sel: new Set(),
+        entries: [],
+    };
+    const wrap = document.createElement('div');
+    wrap.className = 'fixed inset-0 z-[70] flex items-center justify-center modal-backdrop';
+    wrap.innerHTML = `
+    <div class="bg-white rounded-2xl shadow-2xl w-[880px] max-w-[96vw] h-[80vh] flex flex-col" onclick="event.stopPropagation()">
+        <div class="flex items-center justify-between px-5 py-3 border-b border-gray-100 shrink-0">
+            <div>
+                <h3 class="font-semibold text-gray-800">添加本地照片 / 视频</h3>
+                <p class="text-[11px] text-gray-400 mt-0.5">只记录文件路径，不复制源文件</p>
+            </div>
+            <button data-close class="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+        </div>
+        <div class="px-4 py-2 border-b border-gray-100 flex items-center gap-2 shrink-0">
+            <button data-up class="px-2.5 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 shrink-0">← 上级</button>
+            <input data-dir class="flex-1 px-3 py-1.5 text-xs border border-gray-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-300" placeholder="可直接粘贴目录路径后回车，如 F:\Photos">
+        </div>
+        <div data-list class="flex-1 overflow-y-auto p-2 text-sm"></div>
+        <div class="px-4 py-3 border-t border-gray-100 flex items-center justify-between shrink-0">
+            <span data-count class="text-xs text-gray-500">已选 0 项</span>
+            <div class="flex gap-2">
+                <button data-cancel class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>
+                <button data-ok class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:opacity-40" disabled>添加</button>
+            </div>
+        </div>
+    </div>`;
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    document.body.appendChild(wrap);
+
+    const q = s => wrap.querySelector(s);
+    const close = () => wrap.remove();
+
+    const fmtSize = n => {
+        if (!n) return '';
+        if (n > 1024 * 1024 * 1024) return (n / 1073741824).toFixed(1) + ' GB';
+        if (n > 1024 * 1024) return (n / 1048576).toFixed(1) + ' MB';
+        return Math.max(1, Math.round(n / 1024)) + ' KB';
+    };
+
+    const syncFooter = () => {
+        q('[data-count]').textContent = `已选 ${state.sel.size} 项`;
+        q('[data-ok]').disabled = state.sel.size === 0;
+    };
+
+    const renderList = () => {
+        const box = q('[data-list]');
+        const dirs = state.entries.filter(e => e.is_dir);
+        const files = state.entries.filter(e => !e.is_dir);
+        if (!dirs.length && !files.length) {
+            box.innerHTML = `<div class="text-center text-gray-400 py-14 text-xs">该目录下没有子文件夹或支持的照片/视频</div>`;
+            return;
+        }
+        box.innerHTML = `
+        ${dirs.length ? `
+        <div class="px-2 pt-1 pb-1 text-[11px] text-gray-400">文件夹</div>
+        <div class="space-y-0.5">
+            ${dirs.map(e => `<div class="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-50 cursor-pointer" data-dir-open="${escTopic(e.path)}">
+                <span>📁</span><span class="truncate text-gray-700">${escTopic(e.name)}</span>
+            </div>`).join('')}
+        </div>` : ''}
+        ${files.length ? `
+        <div class="px-2 pt-3 pb-1 text-[11px] text-gray-400">照片 / 视频（点击缩略图选择，可多选）</div>
+        <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2 p-1">
+            ${files.map(e => {
+                const on = state.sel.has(e.path);
+                const src = `/api/fspick/file?path=${encodeURIComponent(e.path)}`;
+                const thumb = `/api/fspick/thumb?path=${encodeURIComponent(e.path)}`;
+                return `<div class="relative aspect-square rounded-lg overflow-hidden bg-gray-100 border-2 ${on ? 'border-blue-500' : 'border-transparent'} cursor-pointer select-none" data-tile="${escTopic(e.path)}" title="${escTopic(e.name)}">
+                    ${e.kind === 'video'
+                        ? `<video data-cover-video="${src}" muted playsinline preload="metadata" class="w-full h-full object-cover bg-black pointer-events-none"></video>`
+                        : `<img src="${thumb}" class="w-full h-full object-cover" loading="lazy" decoding="async">`}
+                    <span data-check class="absolute top-1.5 left-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[11px] ${on ? 'bg-blue-500 text-white' : 'bg-black/40 text-transparent'}">✓</span>
+                    ${e.kind === 'video' ? `<span class="absolute top-1.5 right-1.5 px-1 py-0.5 rounded bg-black/60 text-white text-[10px]">▶ 视频</span>` : ''}
+                    <div class="absolute bottom-0 inset-x-0 bg-black/55 px-1.5 py-1">
+                        <div class="text-white text-[10px] truncate">${escTopic(e.name)}</div>
+                        <div class="text-white/60 text-[10px]">${fmtSize(e.size)}</div>
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>` : ''}`;
+
+        box.querySelectorAll('[data-dir-open]').forEach(row => {
+            row.onclick = () => { state.dir = row.dataset.dirOpen; refresh(); };
+        });
+        lazyVideoCovers(box);
+        box.querySelectorAll('[data-tile]').forEach(tile => {
+            const p = tile.dataset.tile;
+            tile.onclick = () => {
+                const on = !state.sel.has(p);
+                if (on) state.sel.add(p); else state.sel.delete(p);
+                tile.classList.toggle('border-blue-500', on);
+                tile.classList.toggle('border-transparent', !on);
+                const mk = tile.querySelector('[data-check]');
+                mk.classList.toggle('bg-blue-500', on);
+                mk.classList.toggle('text-white', on);
+                mk.classList.toggle('bg-black/40', !on);
+                mk.classList.toggle('text-transparent', !on);
+                syncFooter();
+            };
+        });
+    };
+
+    const refresh = async () => {
+        q('[data-dir]').value = state.dir;
+        q('[data-list]').innerHTML = `<div class="text-center text-gray-400 py-14 text-xs">加载中...</div>`;
+        try {
+            const d = await api('GET', `/api/fspick/list?dir=${encodeURIComponent(state.dir)}`);
+            state.dir = d.dir || '';
+            state.entries = d.entries || [];
+            q('[data-dir]').value = state.dir;
+            q('[data-up]').disabled = !d.parent && state.dir === '';
+            q('[data-up]').dataset.parent = d.parent || '';
+            if (state.dir) localStorage.setItem('topic-last-dir', state.dir);
+            renderList();
+        } catch (err) {
+            q('[data-list]').innerHTML = `<div class="text-center text-red-500 py-14 text-xs">${escTopic(err.message || String(err))}</div>`;
+        }
+    };
+
+    q('[data-close]').onclick = close;
+    q('[data-cancel]').onclick = close;
+    q('[data-up]').onclick = () => {
+        const p = q('[data-up]').dataset.parent;
+        if (p !== undefined && p !== null) { state.dir = p; refresh(); }
+    };
+    q('[data-dir]').onkeydown = (e) => {
+        if (e.key === 'Enter') { state.dir = q('[data-dir]').value.trim(); refresh(); }
+    };
+    q('[data-ok]').onclick = async () => {
+        if (!state.sel.size) return;
+        const btn = q('[data-ok]');
+        btn.disabled = true;
+        btn.textContent = '添加中...';
+        try {
+            const res = await api('POST', `/api/topics/${topicId}/items`, { paths: Array.from(state.sel) });
+            close();
+            route();
+            if (res && res.length === 0) alert('所选文件都已在专题中，未重复添加');
+        } catch (err) {
+            alert('添加失败：' + (err.message || err));
+            btn.disabled = false;
+            btn.textContent = '添加';
+        }
+    };
+    syncFooter();
+    refresh();
+}
+
+// 视频播放浮层
+function openTopicVideo(item) {
+    const el = document.createElement('div');
+    el.className = 'fixed inset-0 z-[70] bg-black/90 flex items-center justify-center';
+    el.innerHTML = `
+    <div class="relative max-w-[95vw]">
+        <video src="${item.url}" controls autoplay class="max-w-[95vw] max-h-[84vh] rounded" style="background:#000"></video>
+        <div class="text-white/85 text-sm text-center mt-2">${escTopic(item.title || item.file_name)}</div>
+        <button data-close class="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-white text-gray-700">✕</button>
+    </div>`;
+    const close = () => { el.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    el.onclick = (e) => { if (e.target === el) close(); };
+    el.querySelector('[data-close]').onclick = close;
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(el);
+}
+
+// 单项标题/备注编辑
+function showTopicItemEditor(item) {
+    const el = document.createElement('div');
+    el.className = 'fixed inset-0 z-[70] flex items-center justify-center modal-backdrop';
+    el.innerHTML = `
+    <div class="bg-white rounded-2xl shadow-2xl w-[420px] max-w-[92vw]" onclick="event.stopPropagation()">
+        <div class="px-5 py-4 border-b border-gray-100">
+            <h3 class="font-semibold text-gray-800">编辑信息</h3>
+            <p class="text-[11px] text-gray-400 mt-0.5 break-all">${escTopic(item.file_name)}</p>
+        </div>
+        <div class="p-5 space-y-4">
+            <div>
+                <label class="text-xs text-gray-500 mb-1 block">标题</label>
+                <input data-title type="text" maxlength="80" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" value="${escTopic(item.title || '')}" placeholder="给这张照片/视频起个标题">
+            </div>
+            <div>
+                <label class="text-xs text-gray-500 mb-1 block">备注</label>
+                <textarea data-note rows="3" maxlength="500" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-300" placeholder="补充说明">${escTopic(item.note || '')}</textarea>
+            </div>
+        </div>
+        <div class="px-5 py-4 border-t border-gray-100 flex justify-end gap-2">
+            <button data-cancel class="px-4 py-2 text-sm text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>
+            <button data-save class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">保存</button>
+        </div>
+    </div>`;
+    const close = () => el.remove();
+    el.onclick = (e) => { if (e.target === el) close(); };
+    el.querySelector('[data-cancel]').onclick = close;
+    el.querySelector('[data-save]').onclick = async () => {
+        try {
+            await api('PUT', `/api/topic-items/${item.id}`, {
+                title: el.querySelector('[data-title]').value,
+                note: el.querySelector('[data-note]').value,
+            });
+            close();
+            route();
+        } catch (err) {
+            alert('保存失败：' + (err.message || err));
+        }
+    };
+    document.body.appendChild(el);
+    setTimeout(() => el.querySelector('[data-title]').focus(), 50);
 }
 
 // ========== 启动 ==========
