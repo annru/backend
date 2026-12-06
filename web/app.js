@@ -6203,6 +6203,8 @@ const CHANGELOG = [
         '🧭 仪表盘增加返回按钮、周末表头高亮、最近出行同日取最晚一条、饮食用餐方式标签',
         '✈️ 旅行统计口径与手机端对齐；子页面统一「返回旅行统计」按钮',
         '🛠️ 修复场地/球友编辑后图片被清空；旧快照导入不再覆盖网页端图片关联与打码标记',
+        '📁 专题管理改为源文件副本模式：添加时自动复制到专题库，历史文件已全部复制；移除条目只删副本，不影响原文件',
+        '💾 工作区整体从 F 盘迁移到 E:\\myLifeWorkspace（含后端与安卓项目）',
     ]},
     { date: '2026-12-03', title: '🧬 EMR 健康档案', items: [
         '📋 新增健康档案模块 — 患者卡片、就诊记录列表、详情页、健康统计',
@@ -6491,7 +6493,7 @@ async function renderTopicDetail(id) {
     <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center">
         <div class="text-6xl mb-4">🖼️</div>
         <p class="text-gray-400 text-sm mb-1">这个专题还没有内容</p>
-        <p class="text-gray-300 text-xs mb-6">添加时只记录文件路径，不复制文件，不占额外空间</p>
+        <p class="text-gray-300 text-xs mb-6">添加时会复制一份到专题库，之后不再依赖原文件</p>
         <button id="topic-add2" class="px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">添加本地照片 / 视频</button>
     </div>` : `
     ${groupKeys.map(k => `
@@ -6517,7 +6519,7 @@ async function renderTopicDetail(id) {
         el.onclick = (e) => {
             if (e.target.dataset.del || e.target.dataset.edit) return;
             const it = items[+el.dataset.idx];
-            if (!it.exists) { alert('源文件已不存在：' + it.file_path); return; }
+            if (!it.exists) { alert('专题库中的文件已不存在：' + it.file_name); return; }
             if (it.kind === 'video') { openTopicVideo(it); return; }
             const metas = imgItems.map(x => ({ id: x.id, title: x.title || x.file_name, note: x.note }));
             openImagePreview(imgUrls, imgItems.findIndex(x => x.id === it.id), metas, (m) => {
@@ -6533,7 +6535,7 @@ async function renderTopicDetail(id) {
     });
     $$('[data-del]').forEach(b => b.onclick = async (e) => {
         e.stopPropagation();
-        if (!confirm('从专题中移除这一项？\n（只移除引用，不会删除磁盘上的源文件）')) return;
+        if (!confirm('从专题中移除这一项？\n（会删除专题库中的副本，不影响原始文件）')) return;
         try {
             await api('DELETE', `/api/topic-items/${b.dataset.del}`);
             renderTopicDetail(id);
@@ -6557,7 +6559,7 @@ function openTopicFilePicker(topicId) {
         <div class="flex items-center justify-between px-5 py-3 border-b border-gray-100 shrink-0">
             <div>
                 <h3 class="font-semibold text-gray-800">添加本地照片 / 视频</h3>
-                <p class="text-[11px] text-gray-400 mt-0.5">只记录文件路径，不复制源文件</p>
+                <p class="text-[11px] text-gray-400 mt-0.5">选中后会复制到专题库，原文件可随意移动</p>
             </div>
             <button data-close class="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
         </div>

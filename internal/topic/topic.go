@@ -1,11 +1,13 @@
 // Package topic 提供网页端专用的「专题管理」功能：
-// 专题内以「引用本地文件路径」的方式管理照片/视频，不复制源文件，
+// 添加照片/视频时把源文件复制到专题库目录，之后不再依赖原始文件，
 // 与手机端无任何同步/恢复逻辑。
 package topic
 
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -19,6 +21,8 @@ import (
 
 const (
 	mediaURLPrefix = "/api/media/topic/"
+	// 专题媒体副本目录（相对 storageRoot）
+	managedSubdir = "healthydietlog/topic_media"
 )
 
 var imageExts = map[string]bool{
@@ -31,15 +35,20 @@ var videoExts = map[string]bool{
 	".avi": true, ".wmv": true, ".flv": true, ".ts": true, ".3gp": true,
 }
 
-// Register 注册专题管理接口。图片/视频仅记录路径，不复制文件。
+// Register 注册专题管理接口。图片/视频在选择后复制到专题库目录。
 func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 	InitSchema(db)
-	log.Println("  📁 专题管理模块已注册（引用本地文件模式）")
+	if err := os.MkdirAll(managedDir(storageRoot), 0o755); err != nil {
+		log.Printf("[topic] 创建专题库目录失败: %v", err)
+	}
+	// 历史数据：把仍指向源文件的记录复制一份到专题库
+	migrateToManaged(db, storageRoot)
+	log.Println("  📁 专题管理模块已注册（源文件副本模式）")
 
 	mux.HandleFunc("/api/topics", topicsList(db))
-	mux.HandleFunc("/api/topics/", topicRoutes(db))
-	mux.HandleFunc("/api/topic-items/", topicItemRoutes(db))
-	mux.HandleFunc(mediaURLPrefix, topicMedia(db))
+	mux.HandleFunc("/api/topics/", topicRoutes(db, storageRoot))
+	mux.HandleFunc("/api/topic-items/", topicItemRoutes(db, storageRoot))
+	mux.HandleFunc(mediaURLPrefix, topicMedia(db, storageRoot))
 	mux.HandleFunc("/api/fspick/list", fsList())
 	mux.HandleFunc("/api/fspick/file", fsFile())
 	mux.HandleFunc("/api/fspick/thumb", fsThumb())
@@ -75,6 +84,8 @@ func InitSchema(db *sql.DB) {
 	// 旧库补字段
 	ensureColumn(db, "topic_items", "taken_at", "INTEGER NOT NULL DEFAULT 0")
 	ensureColumn(db, "topic_items", "date_source", "TEXT NOT NULL DEFAULT ''")
+	// 源文件原始路径，用于去重和迁移判断
+	ensureColumn(db, "topic_items", "source_path", "TEXT NOT NULL DEFAULT ''")
 }
 
 func ensureColumn(db *sql.DB, table, col, ddl string) {
@@ -96,6 +107,139 @@ func ensureColumn(db *sql.DB, table, col, ddl string) {
 		}
 	}
 	db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + col + ` ` + ddl)
+}
+
+// managedDir 专题库副本目录的绝对路径。
+func managedDir(storageRoot string) string {
+	return filepath.Join(storageRoot, filepath.FromSlash(managedSubdir))
+}
+
+// resolveStoredPath 把数据库中的相对路径还原为绝对路径；绝对路径原样返回（兼容旧数据）。
+func resolveStoredPath(storageRoot, p string) string {
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(storageRoot, filepath.FromSlash(p))
+}
+
+// isManagedPath 判断路径是否位于专题库目录内。
+func isManagedPath(storageRoot, resolved string) bool {
+	base := filepath.Clean(managedDir(storageRoot))
+	target := filepath.Clean(resolved)
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+var fileNameReplacer = strings.NewReplacer(
+	`\`, "_", `/`, "_", `:`, "_", `*`, "_", `?`, "_",
+	`"`, "_", `<`, "_", `>`, "_", `|`, "_",
+)
+
+// copyToManaged 把源文件复制进专题库，返回相对 storageRoot 的路径。
+func copyToManaged(src, storageRoot string) (string, error) {
+	dir := managedDir(storageRoot)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	base := fileNameReplacer.Replace(filepath.Base(src))
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = "media"
+	}
+	name := fmt.Sprintf("%s_%d%s", stem, time.Now().UnixNano(), ext)
+	dst := filepath.Join(dir, name)
+
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(dst)
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(dst)
+		return "", err
+	}
+	return filepath.ToSlash(filepath.Join(managedSubdir, name)), nil
+}
+
+// removeManaged 删除专题库内的副本；不在专题库内的路径不处理，避免误删源文件。
+func removeManaged(storageRoot, p string) {
+	resolved := resolveStoredPath(storageRoot, p)
+	if resolved == "" || !isManagedPath(storageRoot, resolved) {
+		return
+	}
+	if err := os.Remove(resolved); err != nil && !os.IsNotExist(err) {
+		log.Printf("[topic] 删除专题副本失败 %s: %v", resolved, err)
+	}
+}
+
+// migrateToManaged 把旧记录中仍指向源文件的条目复制到专题库，并改写为相对路径。
+func migrateToManaged(db *sql.DB, storageRoot string) {
+	rows, err := db.Query(`SELECT id, file_path FROM topic_items WHERE source_path = ''`)
+	if err != nil {
+		return
+	}
+	type legacy struct {
+		id int64
+		p  string
+	}
+	var list []legacy
+	for rows.Next() {
+		var it legacy
+		if err := rows.Scan(&it.id, &it.p); err == nil {
+			list = append(list, it)
+		}
+	}
+	rows.Close()
+	if len(list) == 0 {
+		return
+	}
+	copied, skipped := 0, 0
+	for _, it := range list {
+		if strings.TrimSpace(it.p) == "" {
+			continue
+		}
+		resolved := resolveStoredPath(storageRoot, it.p)
+		if isManagedPath(storageRoot, resolved) {
+			// 已经是副本，只补记原始路径
+			db.Exec(`UPDATE topic_items SET source_path = ? WHERE id = ?`, it.p, it.id)
+			continue
+		}
+		st, statErr := os.Stat(resolved)
+		if statErr != nil || st.IsDir() {
+			skipped++
+			log.Printf("[topic] 历史文件不存在，保留原记录: %s", resolved)
+			continue
+		}
+		rel, copyErr := copyToManaged(resolved, storageRoot)
+		if copyErr != nil {
+			skipped++
+			log.Printf("[topic] 复制历史文件失败 %s: %v", resolved, copyErr)
+			continue
+		}
+		if _, err := db.Exec(`UPDATE topic_items SET file_path = ?, source_path = ? WHERE id = ?`, rel, resolved, it.id); err != nil {
+			removeManaged(storageRoot, rel)
+			skipped++
+			continue
+		}
+		copied++
+	}
+	log.Printf("[topic] 历史文件迁移完成：复制 %d 个，跳过 %d 个", copied, skipped)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -183,7 +327,7 @@ func topicsList(db *sql.DB) http.HandlerFunc {
 }
 
 // topicRoutes 处理 /api/topics/{id} 及 /api/topics/{id}/items。
-func topicRoutes(db *sql.DB) http.HandlerFunc {
+func topicRoutes(db *sql.DB, storageRoot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/api/topics/")
 		parts := strings.Split(strings.Trim(path, "/"), "/")
@@ -193,7 +337,7 @@ func topicRoutes(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		if len(parts) >= 2 && parts[1] == "items" {
-			topicItems(db, id)(w, r)
+			topicItems(db, storageRoot, id)(w, r)
 			return
 		}
 
@@ -229,9 +373,23 @@ func topicRoutes(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, 200, map[string]string{"status": "ok"})
 
 		case http.MethodDelete:
+			// 先取出副本路径，删除记录后再清理专题库文件
+			var paths []string
+			if rows, err := db.Query(`SELECT file_path FROM topic_items WHERE topic_id = ?`, id); err == nil {
+				for rows.Next() {
+					var p string
+					if rows.Scan(&p) == nil {
+						paths = append(paths, p)
+					}
+				}
+				rows.Close()
+			}
 			if _, err := db.Exec(`DELETE FROM topic_items WHERE topic_id = ?`, id); err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
+			}
+			for _, p := range paths {
+				removeManaged(storageRoot, p)
 			}
 			if _, err := db.Exec(`DELETE FROM topics WHERE id = ?`, id); err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -245,8 +403,8 @@ func topicRoutes(db *sql.DB) http.HandlerFunc {
 	}
 }
 
-// topicItems 处理 /api/topics/{id}/items：GET 列表，POST 添加本地文件引用。
-func topicItems(db *sql.DB, topicID int64) http.HandlerFunc {
+// topicItems 处理 /api/topics/{id}/items：GET 列表，POST 添加本地文件（复制到专题库）。
+func topicItems(db *sql.DB, storageRoot string, topicID int64) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var exists int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM topics WHERE id = ?`, topicID).Scan(&exists); err != nil || exists == 0 {
@@ -256,7 +414,7 @@ func topicItems(db *sql.DB, topicID int64) http.HandlerFunc {
 
 		switch r.Method {
 		case http.MethodGet:
-			list, err := listItems(db, topicID)
+			list, err := listItems(db, storageRoot, topicID)
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
@@ -291,13 +449,19 @@ func topicItems(db *sql.DB, topicID int64) http.HandlerFunc {
 					return
 				}
 				var dup int
-				db.QueryRow(`SELECT COUNT(*) FROM topic_items WHERE topic_id = ? AND file_path = ?`, topicID, p).Scan(&dup)
+				db.QueryRow(`SELECT COUNT(*) FROM topic_items WHERE topic_id = ? AND (source_path = ? OR file_path = ?)`, topicID, p, p).Scan(&dup)
 				if dup > 0 {
 					continue
 				}
 				takenAt, dateSource := mediaTakenAt(p, kind)
-				res, err := db.Exec(`INSERT INTO topic_items(topic_id, file_path, kind, title, note, taken_at, date_source, sort_order, created_at)
-					VALUES(?,?,?,?,?,?,?,?,?)`, topicID, p, kind, "", "", takenAt, dateSource, maxSort+int64(i)+1, time.Now().Unix())
+				// 复制源文件到专题库，之后不再依赖原始路径
+				rel, err := copyToManaged(p, storageRoot)
+				if err != nil {
+					writeJSON(w, 500, map[string]string{"error": "复制文件失败: " + filepath.Base(p) + "（" + err.Error() + "）"})
+					return
+				}
+				res, err := db.Exec(`INSERT INTO topic_items(topic_id, file_path, source_path, kind, title, note, taken_at, date_source, sort_order, created_at)
+					VALUES(?,?,?,?,?,?,?,?,?,?)`, topicID, rel, p, kind, "", "", takenAt, dateSource, maxSort+int64(i)+1, time.Now().Unix())
 				if err != nil {
 					writeJSON(w, 500, map[string]string{"error": err.Error()})
 					return
@@ -313,7 +477,7 @@ func topicItems(db *sql.DB, topicID int64) http.HandlerFunc {
 	}
 }
 
-func listItems(db *sql.DB, topicID int64) ([]map[string]any, error) {
+func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any, error) {
 	rows, err := db.Query(`SELECT id, file_path, kind, title, note, taken_at, date_source, sort_order, created_at
 		FROM topic_items WHERE topic_id = ? ORDER BY sort_order ASC, id ASC`, topicID)
 	if err != nil {
@@ -327,14 +491,15 @@ func listItems(db *sql.DB, topicID int64) ([]map[string]any, error) {
 		if err := rows.Scan(&id, &filePath, &kind, &title, &note, &takenAt, &dateSource, &sortOrder, &createdAt); err != nil {
 			continue
 		}
-		info, statErr := os.Stat(filePath)
+		resolved := resolveStoredPath(storageRoot, filePath)
+		info, statErr := os.Stat(resolved)
 		var size int64
 		if statErr == nil && !info.IsDir() {
 			size = info.Size()
 		}
 		// 旧数据或新增后未取到时间的，补算一次并落库
 		if takenAt == 0 && statErr == nil && !info.IsDir() {
-			if t, src := mediaTakenAt(filePath, kind); t > 0 {
+			if t, src := mediaTakenAt(resolved, kind); t > 0 {
 				db.Exec(`UPDATE topic_items SET taken_at = ?, date_source = ? WHERE id = ?`, t, src, id)
 				takenAt, dateSource = t, src
 			}
@@ -358,8 +523,8 @@ func listItems(db *sql.DB, topicID int64) ([]map[string]any, error) {
 	return list, rows.Err()
 }
 
-// topicItemRoutes 处理 /api/topic-items/{id}：PUT 标题/备注，DELETE 移除引用。
-func topicItemRoutes(db *sql.DB) http.HandlerFunc {
+// topicItemRoutes 处理 /api/topic-items/{id}：PUT 标题/备注，DELETE 移除条目并清理副本。
+func topicItemRoutes(db *sql.DB, storageRoot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/topic-items/"), "/"), 10, 64)
 		if err != nil {
@@ -384,10 +549,13 @@ func topicItemRoutes(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, 200, map[string]string{"status": "ok"})
 
 		case http.MethodDelete:
+			var filePath string
+			db.QueryRow(`SELECT file_path FROM topic_items WHERE id = ?`, id).Scan(&filePath)
 			if _, err := db.Exec(`DELETE FROM topic_items WHERE id = ?`, id); err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
+			removeManaged(storageRoot, filePath)
 			writeJSON(w, 200, map[string]string{"status": "ok"})
 
 		default:
@@ -396,8 +564,8 @@ func topicItemRoutes(db *sql.DB) http.HandlerFunc {
 	}
 }
 
-// topicMedia 按记录 ID 流式读取本地文件（支持 Range，可播放视频）。
-func topicMedia(db *sql.DB) http.HandlerFunc {
+// topicMedia 按记录 ID 流式读取专题库副本（支持 Range，可播放视频）。
+func topicMedia(db *sql.DB, storageRoot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			writeJSON(w, 405, map[string]string{"error": "method not allowed"})
@@ -413,10 +581,11 @@ func topicMedia(db *sql.DB) http.HandlerFunc {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return
 		}
-		if r.URL.Query().Get("thumb") == "1" && serveThumb(w, filePath) {
+		resolved := resolveStoredPath(storageRoot, filePath)
+		if r.URL.Query().Get("thumb") == "1" && serveThumb(w, resolved) {
 			return
 		}
-		serveLocalFile(w, r, filePath)
+		serveLocalFile(w, r, resolved)
 	}
 }
 
