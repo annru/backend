@@ -597,6 +597,26 @@ func tennisGenericOne(db *sql.DB, table string) http.HandlerFunc {
 				return
 			}
 			// 新记录：INSERT
+			// 保护：id <= 0 时拒绝插入，防止脏数据
+			if id <= 0 {
+				http.Error(w, "invalid id", 400)
+				return
+			}
+			// 如果没传 timestamp，自动用当前时间戳（毫秒）
+			hasTS := false
+			for i, c := range cols {
+				if c == "timestamp" {
+					hasTS = true
+					if args[i] == nil {
+						args[i] = time.Now().UnixMilli()
+					}
+					break
+				}
+			}
+			if !hasTS {
+				cols = append(cols, "timestamp")
+				args = append(args, time.Now().UnixMilli())
+			}
 			qmarks := make([]string, len(cols))
 			for i := range qmarks {
 				qmarks[i] = "?"

@@ -167,11 +167,16 @@ func snapshotUploadHandler(db *sql.DB, snapDir, mediaRoot string) http.HandlerFu
 			}
 		}
 
-		if err := ImportSnapshotZip(db, zipPath, mediaRoot); err != nil {
+		stats, err := ImportSnapshotZip(db, zipPath, mediaRoot)
+		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true})
+		writeJSON(w, 200, map[string]any{
+			"ok":      true,
+			"stats":   stats,
+			"message": fmt.Sprintf("合并完成：新增 %d 条，覆盖 %d 条（共 %d 条）", stats.Inserted, stats.Replaced, stats.Total),
+		})
 	}
 }
 

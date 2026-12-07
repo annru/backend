@@ -53,12 +53,20 @@ func InitSchema(db *sql.DB) error {
 	return nil
 }
 
+// ImportStats 快照导入合并统计
+type ImportStats struct {
+	Total    int `json:"total"`    // 快照里多少条
+	Inserted int `json:"inserted"` // 新增多少条（服务器原本没有这些 id）
+	Replaced int `json:"replaced"` // 覆盖多少条（服务器已有相同 id）
+}
+
 // ImportSnapshotZip 从 myTrip 手机端导出的 zip 导入数据
 // zip 内含 backup.json（BackupPayload v3）和 photos/ 目录
-func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
+func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStats, error) {
+	var stats ImportStats
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return fmt.Errorf("open zip: %w", err)
+		return stats, fmt.Errorf("open zip: %w", err)
 	}
 	defer zr.Close()
 
@@ -86,25 +94,32 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	if dataJSON == nil {
-		return fmt.Errorf("backup.json not found in zip")
+		return stats, fmt.Errorf("backup.json not found in zip")
 	}
 
 	var doc map[string]any
 	if err := json.Unmarshal(dataJSON, &doc); err != nil {
-		return fmt.Errorf("parse backup.json: %w", err)
+		return stats, fmt.Errorf("parse backup.json: %w", err)
 	}
 
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return stats, err
 	}
 	defer tx.Rollback()
 
-	// 清空旧数据
-	tx.Exec("DELETE FROM tickets")
+	// 导入前先查出现有所有 ticket id，用于统计新增 vs 覆盖
+	existingIDs := make(map[int64]bool)
+	if rows, err := tx.Query("SELECT id FROM tickets"); err == nil {
+		for rows.Next() {
+			var id int64
+			rows.Scan(&id)
+			existingIDs[id] = true
+		}
+		rows.Close()
+	}
 
-	// tickets
-	var ticketCount int
+	// tickets — INSERT OR REPLACE 实现"新记录插入、同ID覆盖"的合并策略
 	if arr, ok := doc["tickets"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tickets
 			(id,type,travel_date,check_out_date,departure_time,arrival_time,
@@ -120,6 +135,12 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 				continue
 			}
 			id := int64(digFloat(m, "id"))
+			stats.Total++
+			if existingIDs[id] {
+				stats.Replaced++
+			} else {
+				stats.Inserted++
+			}
 			stmt.Exec(
 				id,
 				digStr(m, "type"),
@@ -144,7 +165,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 				boolToInt(m["isPointsExchange"]),
 				int64(digFloat(m, "createdAt")),
 			)
-			ticketCount++
 		}
 	}
 
@@ -154,12 +174,12 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		exportedAt = currentMillis()
 	}
 	tx.Exec("INSERT INTO trip_snapshots(created_at,ticket_count,file_name) VALUES(?,?,?)",
-		exportedAt, ticketCount, filepath.Base(zipPath))
+		exportedAt, stats.Total, filepath.Base(zipPath))
 
 	if err := tx.Commit(); err != nil {
-		return err
+		return stats, err
 	}
-	return nil
+	return stats, nil
 }
 
 func extractZipFile(zf *zip.File, dst string) {

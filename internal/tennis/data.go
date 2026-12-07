@@ -89,6 +89,55 @@ func InitSchema(db *sql.DB) {
 			log.Printf("[tennis] InitSchema: %v", err)
 		}
 	}
+
+	// === 迁移：确保旧表有新增列 ===
+	migrations := []struct {
+		table, col, def string
+	}{
+		{"tennis_records", "tags", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "match_mode", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "score", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "is_cancelled", "INTEGER NOT NULL DEFAULT 0"},
+		{"tennis_records", "court_name_custom", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "opponent_name", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "transportation_mode", "TEXT NOT NULL DEFAULT '小电驴'"},
+		{"tennis_records", "transportation_fee", "REAL NOT NULL DEFAULT 0"},
+		{"tennis_records", "match_participant_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"tennis_records", "match_result", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "discount_percentage", "INTEGER NOT NULL DEFAULT 100"},
+		{"tennis_records", "used_stringing_record_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"tennis_records", "training_intensity", "TEXT NOT NULL DEFAULT ''"},
+		{"tennis_records", "travel_minutes", "INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, m := range migrations {
+		if !columnExists(db, m.table, m.col) {
+			sql := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", m.table, m.col, m.def)
+			if _, err := db.Exec(sql); err != nil {
+				log.Printf("[tennis] migrate %s.%s: %v", m.table, m.col, err)
+			} else {
+				log.Printf("[tennis] migrated: added %s.%s", m.table, m.col)
+			}
+		}
+	}
+}
+
+func columnExists(db *sql.DB, table, col string) bool {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk)
+		if name == col {
+			return true
+		}
+	}
+	return false
 }
 
 // ImportSnapshotZip 解析快照 zip，解压媒体文件并写入 DB。
@@ -136,8 +185,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 	defer tx.Rollback()
 
-	// 1. tennis_records
-	tx.Exec("DELETE FROM tennis_records")
+	// 1. tennis_records — 不再全表删除，INSERT OR REPLACE 自动合并
 	if arr, ok := doc["records"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tennis_records
 			(id,timestamp,duration_minutes,court_id,partner,type,appoint_type,fee,notes,tags,
@@ -173,7 +221,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	// 2. courts
-	tx.Exec("DELETE FROM courts")
 	if arr, ok := doc["courts"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO courts
 			(id,name,location,type,notes,rating,image_paths,facilities,other_tags,distance)
@@ -194,7 +241,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	// 3. partners
-	tx.Exec("DELETE FROM partners")
 	if arr, ok := doc["partners"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO partners
 			(id,name,gender,partner_type,note)
@@ -213,7 +259,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	// 4. match_watching_records
-	tx.Exec("DELETE FROM match_watching_records")
 	if arr, ok := doc["matchWatchingRecords"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO match_watching_records
 			(id,timestamp,title,location,price,description,image_paths,cover_image_path,notes)
@@ -236,7 +281,6 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	// 5. ai_reports
-	tx.Exec("DELETE FROM ai_reports")
 	if arr, ok := doc["aiReports"].([]any); ok {
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO ai_reports
 			(id,timestamp,content,summary)
