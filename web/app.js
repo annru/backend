@@ -332,12 +332,18 @@ async function renderTripDetail(id) {
     const meta = tripTypeMeta(t.type);
     const actual = actualCost(t);
     const isHotelOrTicket = t.type === 'HOTEL' || t.type === 'TICKET';
+    const trEsc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+    const ic = 'w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-400 focus:outline-none';
+    const tripPhotos = (() => { try { const a = JSON.parse(t.photos || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } })();
+    const photoURL = p => '/api/media/stored/mytrip/trip/photos/' + encodeURIComponent(String(p).split('/').pop());
+    let editPhotos = [...tripPhotos];
     view.innerHTML = `
     <div class="mb-5 flex items-center gap-3">
         ${(!window.__routePrevHash || window.__routePrevHash.replace(/^\//, '').startsWith('home'))
             ? `<a href="#/home" class="text-sm text-gray-400 hover:text-gray-600">← 返回仪表盘</a>`
             : `<a href="#/trip" class="text-sm text-gray-400 hover:text-gray-600">← 返回票根</a>`}
         <h1 class="text-2xl font-bold text-gray-800">${meta.icon} ${meta.label}</h1>
+        <button onclick="openTripEdit()" class="ml-auto px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600 shadow-sm">✏️ 编辑</button>
     </div>
     <div class="bg-white rounded-2xl border border-gray-100 p-6">
         <div class="text-lg font-semibold mb-4">${t.from_name || '—'}${isHotelOrTicket ? '' : ` → ${t.to_name || '—'}`}</div>
@@ -353,7 +359,135 @@ async function renderTripDetail(id) {
             ${isRefundedOrRebooked(t) ? `<div><span class="text-gray-400">📉 ${t.refund_fee_percent!=null?'退票':'改签'}费率</span><div class="text-red-500">${t.refund_fee_percent ?? t.rebook_fee_percent}%</div></div>` : ''}
         </div>
         ${t.note? `<div class="mt-4 p-3 bg-amber-50 rounded-lg text-sm">📝 ${t.note}</div>`:''}
+        ${tripPhotos.length ? `
+        <div class="mt-5">
+            <div class="text-sm text-gray-400 mb-2">📷 照片 (${tripPhotos.length})</div>
+            <div class="grid grid-cols-3 md:grid-cols-5 gap-2">
+                ${tripPhotos.map((p,i) => `<img src="${photoURL(p)}" loading="lazy" class="w-full h-24 object-cover rounded-lg border border-gray-100 cursor-pointer hover:opacity-90" onclick="openTripPhoto(${i})">`).join('')}
+            </div>
+        </div>` : ''}
+    </div>
+    <div id="tripPhotoModal" class="hidden fixed inset-0 z-50 flex items-center justify-center modal-backdrop p-4" onclick="closeTripPhoto()">
+        <img id="tripPhotoImg" class="max-w-full max-h-full rounded-lg shadow-2xl" onclick="event.stopPropagation()">
+    </div>
+
+    <!-- 编辑弹窗（字段与手机端 myTrip 一致） -->
+    <div id="tripEditModal" class="hidden fixed inset-0 z-50 flex items-center justify-center modal-backdrop p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                <h3 class="font-semibold text-gray-800">✏️ 编辑票务</h3>
+                <button onclick="closeTripEdit()" class="text-gray-400 hover:text-gray-600 text-lg">✕</button>
+            </div>
+            <div class="p-5 grid grid-cols-2 gap-4 text-sm">
+                <div>
+                    <label class="text-xs text-gray-500 mb-1 block">类型</label>
+                    <select id="teType" onchange="syncTripEditType()" class="${ic}">
+                        ${Object.entries(TRIP_TYPE_META).map(([k,v]) => `<option value="${k}">${v.icon} ${v.label}</option>`).join('')}
+                    </select>
+                </div>
+                <div><label class="text-xs text-gray-500 mb-1 block">乘客 / 入住人</label><input id="tePassenger" class="${ic}" value="${trEsc(t.passenger_name)}"></div>
+                <div><label class="text-xs text-gray-500 mb-1 block">出行日期</label><input id="teDate" type="date" class="${ic}" value="${trEsc(t.travel_date)}"></div>
+                <div data-hotel><label class="text-xs text-gray-500 mb-1 block">退房日期</label><input id="teCheckout" type="date" class="${ic}" value="${trEsc(t.check_out_date)}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">出发时间</label><input id="teDep" class="${ic}" placeholder="HH:MM" value="${trEsc(t.departure_time)}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">到达时间</label><input id="teArr" class="${ic}" placeholder="HH:MM" value="${trEsc(t.arrival_time)}"></div>
+                <div><label class="text-xs text-gray-500 mb-1 block">出发地 / 酒店 / 景点名称</label><input id="teFrom" class="${ic}" value="${trEsc(t.from_name)}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">目的地</label><input id="teTo" class="${ic}" value="${trEsc(t.to_name)}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">车次 / 航班号</label><input id="teNumber" class="${ic}" value="${trEsc(t.number)}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">距离 (km)</label><input id="teDistance" type="number" step="0.1" class="${ic}" value="${t.distance_km || ''}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">座位等级</label><input id="teSeatClass" class="${ic}" value="${trEsc(t.seat_class)}"></div>
+                <div data-transport><label class="text-xs text-gray-500 mb-1 block">座位号</label><input id="teSeatNumber" class="${ic}" value="${trEsc(t.seat_number)}"></div>
+                <div><label class="text-xs text-gray-500 mb-1 block">原价 (¥)</label><input id="tePrice" type="number" step="0.01" class="${ic}" value="${t.price ?? ''}"></div>
+                <div><label class="text-xs text-gray-500 mb-1 block">航站楼 / 站台（可选）</label><input id="teTerminal" class="${ic}" value="${trEsc(t.terminal)}"></div>
+                <div><label class="text-xs text-gray-500 mb-1 block">退票费率 %（留空表示无）</label><input id="teRefund" type="number" min="0" max="100" class="${ic}" value="${t.refund_fee_percent ?? ''}"></div>
+                <div><label class="text-xs text-gray-500 mb-1 block">改签费率 %（留空表示无）</label><input id="teRebook" type="number" min="0" max="100" class="${ic}" value="${t.rebook_fee_percent ?? ''}"></div>
+                <label class="flex items-center gap-2 text-sm text-gray-700 mt-5"><input id="tePoints" type="checkbox" ${t.is_points_exchange ? 'checked' : ''}> 积分兑换</label>
+                <label class="flex items-center gap-2 text-sm text-gray-700 mt-5"><input id="teArchived" type="checkbox" ${t.is_archived ? 'checked' : ''}> 已归档</label>
+                <div class="col-span-2">
+                    <label class="text-xs text-gray-500 mb-1 block">照片</label>
+                    <div id="tePhotos" class="flex flex-wrap gap-2"></div>
+                    <input id="tePhotoInput" type="file" accept="image/*" multiple class="hidden" onchange="uploadTripPhotos(this)">
+                    <button type="button" id="tePhotoBtn" onclick="document.getElementById('tePhotoInput').click()" class="mt-2 px-3 py-1.5 text-xs border border-dashed border-gray-300 rounded-lg text-gray-500 hover:border-blue-400 hover:text-blue-500">＋ 添加照片</button>
+                </div>
+                <div class="col-span-2"><label class="text-xs text-gray-500 mb-1 block">备注</label><textarea id="teNote" rows="2" class="${ic}">${trEsc(t.note)}</textarea></div>
+            </div>
+            <div class="px-5 py-4 border-t border-gray-100 flex justify-end gap-2">
+                <button onclick="closeTripEdit()" class="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
+                <button onclick="saveTripEdit()" class="px-5 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">保存</button>
+            </div>
+        </div>
     </div>`;
+
+    const teVal = eid => document.getElementById(eid).value.trim();
+    window.openTripPhoto = i => {
+        document.getElementById('tripPhotoImg').src = photoURL(tripPhotos[i]);
+        document.getElementById('tripPhotoModal').classList.remove('hidden');
+    };
+    window.closeTripPhoto = () => document.getElementById('tripPhotoModal').classList.add('hidden');
+    const renderEditPhotos = () => {
+        document.getElementById('tePhotos').innerHTML = editPhotos.length ? editPhotos.map((p,i) => `
+            <div class="relative w-20 h-20">
+                <img src="${photoURL(p)}" class="w-20 h-20 object-cover rounded-lg border border-gray-200">
+                <button type="button" onclick="removeTripPhoto(${i})" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white text-xs leading-none">✕</button>
+            </div>`).join('') : '<span class="text-xs text-gray-400">暂无照片</span>';
+    };
+    window.removeTripPhoto = i => { editPhotos.splice(i, 1); renderEditPhotos(); };
+    window.uploadTripPhotos = async input => {
+        if (!input.files.length) return;
+        const fd = new FormData();
+        [...input.files].forEach(f => fd.append('files', f));
+        const btn = document.getElementById('tePhotoBtn');
+        btn.textContent = '上传中…'; btn.disabled = true;
+        try {
+            const resp = await fetch('/api/trip/photos/upload', { method: 'POST', body: fd });
+            if (!resp.ok) throw new Error(await resp.text());
+            const data = await resp.json();
+            editPhotos = editPhotos.concat(data.photos || []);
+            renderEditPhotos();
+        } catch(e) { alert('上传失败: ' + e.message); }
+        finally { btn.textContent = '＋ 添加照片'; btn.disabled = false; input.value = ''; }
+    };
+    window.openTripEdit = () => {
+        document.getElementById('teType').value = t.type;
+        syncTripEditType();
+        renderEditPhotos();
+        document.getElementById('tripEditModal').classList.remove('hidden');
+    };
+    window.closeTripEdit = () => document.getElementById('tripEditModal').classList.add('hidden');
+    window.syncTripEditType = () => {
+        const transport = !['HOTEL','TICKET'].includes(teVal('teType'));
+        $$('#tripEditModal [data-transport]').forEach(el => el.classList.toggle('hidden', !transport));
+        $$('#tripEditModal [data-hotel]').forEach(el => el.classList.toggle('hidden', transport));
+    };
+    window.saveTripEdit = async () => {
+        const body = {
+            type: teVal('teType'),
+            travel_date: teVal('teDate'),
+            check_out_date: teVal('teCheckout') || null,
+            departure_time: teVal('teDep'),
+            arrival_time: teVal('teArr'),
+            number: teVal('teNumber'),
+            from_name: teVal('teFrom'),
+            to_name: teVal('teTo'),
+            seat_class: teVal('teSeatClass'),
+            seat_number: teVal('teSeatNumber'),
+            passenger_name: teVal('tePassenger'),
+            price: parseFloat(teVal('tePrice')) || 0,
+            distance_km: parseFloat(teVal('teDistance')) || 0,
+            terminal: teVal('teTerminal') || null,
+            note: teVal('teNote') || null,
+            photos: JSON.stringify(editPhotos),
+            is_archived: document.getElementById('teArchived').checked ? 1 : 0,
+            refund_fee_percent: teVal('teRefund') === '' ? null : parseInt(teVal('teRefund'), 10),
+            rebook_fee_percent: teVal('teRebook') === '' ? null : parseInt(teVal('teRebook'), 10),
+            is_points_exchange: document.getElementById('tePoints').checked ? 1 : 0,
+        };
+        if (!body.travel_date) { alert('请填写出行日期'); return; }
+        try {
+            await api('PUT', `/api/trip/tickets/${t.id}`, body);
+            closeTripEdit();
+            renderTripDetail(t.id);
+        } catch(e) { alert('保存失败: ' + e.message); }
+    };
 }
 
 // ========== 统计首页 ==========
@@ -6650,6 +6784,7 @@ async function renderTopics() {
     const view = $('#view');
     const topics = await api('GET', '/api/topics').catch(() => []) || [];
     const fmt = ts => ts ? new Date(ts * 1000).toLocaleDateString('zh-CN') : '';
+    const mode = localStorage.getItem('topic-view-mode') || 'grid';
 
     view.innerHTML = `
     <div class="flex items-start justify-between gap-4 mb-5">
@@ -6657,7 +6792,13 @@ async function renderTopics() {
             <h1 class="text-2xl font-bold text-gray-800">📁 专题管理</h1>
             <p class="text-gray-400 text-sm mt-1">电脑端本地照片专题，仅保存在本服务器，不与手机端同步或恢复</p>
         </div>
-        <button id="topic-new" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建专题</button>
+        <div class="flex items-center gap-2 shrink-0">
+            <div class="flex bg-gray-100 rounded-lg p-0.5">
+                <button id="topic-view-grid" class="px-3 py-1.5 text-sm rounded-md ${mode === 'grid' ? 'bg-white shadow-sm text-blue-600' : 'text-gray-500 hover:text-gray-700'}" title="卡片模式">▦ 卡片</button>
+                <button id="topic-view-list" class="px-3 py-1.5 text-sm rounded-md ${mode === 'list' ? 'bg-white shadow-sm text-blue-600' : 'text-gray-500 hover:text-gray-700'}" title="列表模式">☰ 列表</button>
+            </div>
+            <button id="topic-new" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium shrink-0">+ 新建专题</button>
+        </div>
     </div>
     ${topics.length === 0 ? `
     <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center">
@@ -6665,6 +6806,32 @@ async function renderTopics() {
         <h2 class="text-lg font-semibold text-gray-700 mb-2">还没有专题</h2>
         <p class="text-gray-400 text-sm mb-6">新建一个专题，然后往里面添加照片</p>
         <button onclick="showTopicEditor()" class="inline-block px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">+ 新建专题</button>
+    </div>` : mode === 'list' ? `
+    <div class="bg-white rounded-xl border border-gray-100 divide-y divide-gray-100">
+        ${topics.map(t => `
+        <div class="group flex items-center gap-3 px-4 py-2.5 hover:bg-gray-50 cursor-pointer transition" onclick="location.hash='#/topic/detail/${t.id}'">
+            <div class="w-12 h-12 rounded-lg bg-gray-100 overflow-hidden shrink-0 flex items-center justify-center relative">
+                ${t.cover_url
+                    ? (t.cover_kind === 'video'
+                        ? `<span class="text-xl">🎬</span>`
+                        : t.cover_kind === 'audio'
+                        ? `<span class="text-xl">🎵</span><img src="${t.cover_url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">`
+                        : `<img src="${t.cover_url}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'">`)
+                    : `<span class="text-xl text-gray-300">🖼️</span>`}
+            </div>
+            <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-2">
+                    <h3 class="font-medium text-sm text-gray-800 truncate">${escTopic(t.name)}</h3>
+                    <span class="text-[11px] text-gray-400 shrink-0">${t.item_count} 项</span>
+                </div>
+                <div class="text-[11px] text-gray-400 truncate">${t.description ? escTopic(t.description) : ''}</div>
+            </div>
+            <span class="text-[11px] text-gray-300 shrink-0 hidden sm:block">${fmt(t.created_at)}</span>
+            <div class="flex gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition">
+                <button data-act="edit" data-id="${t.id}" data-name="${escTopic(t.name)}" data-desc="${escTopic(t.description || '')}" class="text-xs px-2 py-1 text-blue-600 hover:bg-blue-50 rounded">编辑</button>
+                <button data-act="del" data-id="${t.id}" data-name="${escTopic(t.name)}" class="text-xs px-2 py-1 text-red-500 hover:bg-red-50 rounded">删除</button>
+            </div>
+        </div>`).join('')}
     </div>` : `
     <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
         ${topics.map(t => `
@@ -6705,6 +6872,10 @@ async function renderTopics() {
 
     lazyVideoCovers(view);
     $('#topic-new') && ($('#topic-new').onclick = () => showTopicEditor());
+    ['grid', 'list'].forEach(m => {
+        const b = $('#topic-view-' + m);
+        if (b) b.onclick = () => { localStorage.setItem('topic-view-mode', m); renderTopics(); };
+    });
     $$('[data-act="edit"]').forEach(b => b.onclick = (e) => {
         e.stopPropagation();
         showTopicEditor(+b.dataset.id, b.dataset.name, b.dataset.desc);
