@@ -35,6 +35,11 @@ var videoExts = map[string]bool{
 	".avi": true, ".wmv": true, ".flv": true, ".ts": true, ".3gp": true,
 }
 
+var audioExts = map[string]bool{
+	".mp3": true, ".m4a": true, ".aac": true, ".wav": true, ".flac": true,
+	".ogg": true, ".oga": true, ".opus": true, ".wma": true, ".amr": true,
+}
+
 // Register 注册专题管理接口。图片/视频在选择后复制到专题库目录。
 func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 	InitSchema(db)
@@ -258,6 +263,9 @@ func kindOf(path string) string {
 	if videoExts[ext] {
 		return "video"
 	}
+	if audioExts[ext] {
+		return "audio"
+	}
 	return ""
 }
 
@@ -268,7 +276,9 @@ func topicsList(db *sql.DB) http.HandlerFunc {
 		case http.MethodGet:
 			rows, err := db.Query(`SELECT t.id, t.name, t.description, t.created_at,
 				(SELECT COUNT(*) FROM topic_items WHERE topic_id = t.id) AS cnt,
-				COALESCE((SELECT id FROM topic_items WHERE topic_id = t.id AND kind = 'image' ORDER BY sort_order ASC, id ASC LIMIT 1), 0) AS cover_id
+				COALESCE((SELECT id FROM topic_items WHERE topic_id = t.id AND kind = 'image' ORDER BY sort_order ASC, id ASC LIMIT 1), 0) AS cover_img_id,
+				COALESCE((SELECT id FROM topic_items WHERE topic_id = t.id ORDER BY sort_order ASC, id ASC LIMIT 1), 0) AS cover_any_id,
+				COALESCE((SELECT kind FROM topic_items WHERE topic_id = t.id ORDER BY sort_order ASC, id ASC LIMIT 1), '') AS cover_any_kind
 				FROM topics t ORDER BY t.created_at DESC, t.id DESC`)
 			if err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -282,16 +292,23 @@ func topicsList(db *sql.DB) http.HandlerFunc {
 				CreatedAt   int64  `json:"created_at"`
 				ItemCount   int    `json:"item_count"`
 				CoverURL    string `json:"cover_url"`
+				CoverKind   string `json:"cover_kind"`
 			}
 			list := []T{}
 			for rows.Next() {
 				var t T
-				var coverID int64
-				if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.ItemCount, &coverID); err != nil {
+				var coverImgID, coverAnyID int64
+				var coverAnyKind string
+				if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.ItemCount, &coverImgID, &coverAnyID, &coverAnyKind); err != nil {
 					continue
 				}
-				if coverID > 0 {
-					t.CoverURL = mediaURLPrefix + strconv.FormatInt(coverID, 10)
+				// 优先用第一张图片做封面；没有图片时退回第一个视频/音频，由前端展示
+				if coverImgID > 0 {
+					t.CoverURL = mediaURLPrefix + strconv.FormatInt(coverImgID, 10)
+					t.CoverKind = "image"
+				} else if coverAnyID > 0 {
+					t.CoverURL = mediaURLPrefix + strconv.FormatInt(coverAnyID, 10)
+					t.CoverKind = coverAnyKind
 				}
 				list = append(list, t)
 			}
@@ -576,12 +593,20 @@ func topicMedia(db *sql.DB, storageRoot string) http.HandlerFunc {
 			writeJSON(w, 400, map[string]string{"error": "bad id"})
 			return
 		}
-		var filePath string
-		if err := db.QueryRow(`SELECT file_path FROM topic_items WHERE id = ?`, id).Scan(&filePath); err != nil {
+		var filePath, kind string
+		if err := db.QueryRow(`SELECT file_path, kind FROM topic_items WHERE id = ?`, id).Scan(&filePath, &kind); err != nil {
 			writeJSON(w, 404, map[string]string{"error": "not found"})
 			return
 		}
 		resolved := resolveStoredPath(storageRoot, filePath)
+		// 音频内嵌专辑封面
+		if r.URL.Query().Get("art") == "1" {
+			if kind == "audio" && serveAudioArt(w, resolved) {
+				return
+			}
+			writeJSON(w, 404, map[string]string{"error": "no embedded art"})
+			return
+		}
 		if r.URL.Query().Get("thumb") == "1" && serveThumb(w, resolved) {
 			return
 		}

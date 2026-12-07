@@ -1,6 +1,9 @@
-2026/12/03 11:27:37   ⚙️  开发模式：从磁盘加载前端 → E:\myProject\backend\web
-2026/12/03 11:27:37 HomeServer v0.2.0 listening on :8080
-2026/12/03 11:27:37   网页端  → http://localhost:8080
-2026/12/03 11:27:37   STORAGE_ROOT      = E:\myProject\backend\storage
-2026/12/03 11:27:37   TENNIS_VIDEO_ROOT = 
-2026/12/03 11:27:37   AUTH_TOKEN        = disabled
+2026/12/06 23:43:36   ⚙️  配置文件 → E:\myLifeWorkspace\backend\config.json
+2026/12/06 23:43:36   📋 EMR 健康档案模块已注册
+2026/12/06 23:43:36   📁 专题管理模块已注册（源文件副本模式）
+2026/12/06 23:43:36   ⚙️  开发模式：从磁盘加载前端 → E:\myLifeWorkspace\backend\web
+2026/12/06 23:43:36 HomeServer v0.2.0 listening on :8080
+2026/12/06 23:43:36   网页端  → http://localhost:8080
+2026/12/06 23:43:36   STORAGE_ROOT      = E:\myLifeWorkspace\backend\storage
+2026/12/06 23:43:36   TENNIS_VIDEO_ROOT = 
+2026/12/06 23:43:36   AUTH_TOKEN        = disabled

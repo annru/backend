@@ -6384,7 +6384,18 @@ async function renderTopics() {
         <div class="group bg-white rounded-2xl border border-gray-100 overflow-hidden hover:shadow-md transition cursor-pointer" onclick="location.hash='#/topic/detail/${t.id}'">
             <div class="aspect-[4/3] bg-gray-100 flex items-center justify-center overflow-hidden">
                 ${t.cover_url
-                    ? `<img src="${t.cover_url}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'">`
+                    ? (t.cover_kind === 'video'
+                        ? `<div class="relative w-full h-full bg-black">
+                               <video data-cover-video="${t.cover_url}" muted playsinline preload="metadata" class="w-full h-full object-cover pointer-events-none"></video>
+                               <span class="absolute inset-0 flex items-center justify-center pointer-events-none"><span class="w-11 h-11 rounded-full bg-black/45 text-white flex items-center justify-center text-base">▶</span></span>
+                           </div>`
+                        : t.cover_kind === 'audio'
+                        ? `<div class="relative w-full h-full bg-gradient-to-br from-indigo-400 to-blue-500 flex items-center justify-center overflow-hidden">
+                               <span class="text-5xl">🎵</span>
+                               <img src="${t.cover_url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">
+                               <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/35 text-white text-[10px]">音频专题</span>
+                           </div>`
+                        : `<img src="${t.cover_url}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'">`)
                     : `<span class="text-4xl text-gray-300">🖼️</span>`}
             </div>
             <div class="p-3">
@@ -6405,6 +6416,7 @@ async function renderTopics() {
     </div>`}
     ${topicEditorModal()}`;
 
+    lazyVideoCovers(view);
     $('#topic-new') && ($('#topic-new').onclick = () => showTopicEditor());
     $$('[data-act="edit"]').forEach(b => b.onclick = (e) => {
         e.stopPropagation();
@@ -6439,6 +6451,7 @@ async function renderTopicDetail(id) {
     const imgItems = items.filter(i => i.kind === 'image' && i.exists);
     const imgUrls = imgItems.map(i => i.url);
     const videoCount = items.filter(i => i.kind === 'video').length;
+    const audioCount = items.filter(i => i.kind === 'audio').length;
 
     // 按拍摄时间（年-月）分组，未知日期单独归组
     const groups = {};
@@ -6462,6 +6475,11 @@ async function renderTopicDetail(id) {
                     ? `<img src="${it.url}?thumb=1" class="w-full h-full object-cover" loading="lazy">`
                     : it.kind === 'video' && it.exists
                     ? `<video data-cover-video="${it.url}" muted playsinline preload="metadata" class="w-full h-full object-cover bg-black pointer-events-none"></video>`
+                    : it.kind === 'audio' && it.exists
+                    ? `<div class="relative w-full h-full bg-gradient-to-br from-indigo-50 to-blue-50 pointer-events-none">
+                           <div class="w-full h-full flex flex-col items-center justify-center gap-1"><span class="text-4xl">🎵</span><span class="text-[10px] text-indigo-400">${escTopic((it.file_name.split('.').pop() || '').toUpperCase())}</span></div>
+                           <img src="${it.url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">
+                       </div>`
                     : `<div class="text-center text-gray-400"><div class="text-3xl">⚠️</div><div class="text-[11px] mt-1">文件缺失</div></div>`}
             </div>
             <div class="px-2 py-1.5 cursor-pointer" data-info="${i}" title="${escTopic(it.note || '')}">
@@ -6473,6 +6491,7 @@ async function renderTopicDetail(id) {
                 <button data-del="${it.id}" class="w-7 h-7 rounded-full bg-black/55 text-white text-xs" title="从专题移除">✕</button>
             </div>
             ${it.kind === 'video' && it.exists ? `<span class="absolute bottom-[46px] left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">▶ 视频</span>` : ''}
+            ${it.kind === 'audio' && it.exists ? `<span class="absolute bottom-[46px] left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">🎵 音频</span>` : ''}
         </div>`;
 
     view.innerHTML = `
@@ -6481,7 +6500,7 @@ async function renderTopicDetail(id) {
             <a href="#/topic" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 flex items-center justify-center shrink-0">←</a>
             <div class="min-w-0">
                 <h1 class="text-2xl font-bold text-gray-800 truncate">📁 ${escTopic(topic.name)}</h1>
-                <p class="text-gray-400 text-sm mt-1">${items.length} 项（${imgItems.length} 图 / ${videoCount} 视频）${topic.description ? ' · ' + escTopic(topic.description) : ''}</p>
+                <p class="text-gray-400 text-sm mt-1">${items.length} 项（${imgItems.length} 图 / ${videoCount} 视频${audioCount ? ' / ' + audioCount + ' 音频' : ''}）${topic.description ? ' · ' + escTopic(topic.description) : ''}</p>
             </div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
@@ -6494,7 +6513,7 @@ async function renderTopicDetail(id) {
         <div class="text-6xl mb-4">🖼️</div>
         <p class="text-gray-400 text-sm mb-1">这个专题还没有内容</p>
         <p class="text-gray-300 text-xs mb-6">添加时会复制一份到专题库，之后不再依赖原文件</p>
-        <button id="topic-add2" class="px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">添加本地照片 / 视频</button>
+        <button id="topic-add2" class="px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">添加本地照片 / 视频 / 音频</button>
     </div>` : `
     ${groupKeys.map(k => `
     <div class="mb-7">
@@ -6520,7 +6539,8 @@ async function renderTopicDetail(id) {
             if (e.target.dataset.del || e.target.dataset.edit) return;
             const it = items[+el.dataset.idx];
             if (!it.exists) { alert('专题库中的文件已不存在：' + it.file_name); return; }
-            if (it.kind === 'video') { openTopicVideo(it); return; }
+                if (it.kind === 'video') { openTopicVideo(it); return; }
+                if (it.kind === 'audio') { openTopicAudio(it); return; }
             const metas = imgItems.map(x => ({ id: x.id, title: x.title || x.file_name, note: x.note }));
             openImagePreview(imgUrls, imgItems.findIndex(x => x.id === it.id), metas, (m) => {
                 const target = imgItems.find(x => x.id === m.id);
@@ -6558,7 +6578,7 @@ function openTopicFilePicker(topicId) {
     <div class="bg-white rounded-2xl shadow-2xl w-[880px] max-w-[96vw] h-[80vh] flex flex-col" onclick="event.stopPropagation()">
         <div class="flex items-center justify-between px-5 py-3 border-b border-gray-100 shrink-0">
             <div>
-                <h3 class="font-semibold text-gray-800">添加本地照片 / 视频</h3>
+                <h3 class="font-semibold text-gray-800">添加本地照片 / 视频 / 音频</h3>
                 <p class="text-[11px] text-gray-400 mt-0.5">选中后会复制到专题库，原文件可随意移动</p>
             </div>
             <button data-close class="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
@@ -6566,6 +6586,7 @@ function openTopicFilePicker(topicId) {
         <div class="px-4 py-2 border-b border-gray-100 flex items-center gap-2 shrink-0">
             <button data-up class="px-2.5 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 shrink-0">← 上级</button>
             <input data-dir class="flex-1 px-3 py-1.5 text-xs border border-gray-200 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-blue-300" placeholder="可直接粘贴目录路径后回车，如 F:\Photos">
+            <button data-select-all class="px-3 py-1.5 text-sm border border-gray-200 rounded-lg hover:bg-gray-50 shrink-0 disabled:opacity-40" disabled>全选</button>
         </div>
         <div data-list class="flex-1 overflow-y-auto p-2 text-sm"></div>
         <div class="px-4 py-3 border-t border-gray-100 flex items-center justify-between shrink-0">
@@ -6594,12 +6615,25 @@ function openTopicFilePicker(topicId) {
         q('[data-ok]').disabled = state.sel.size === 0;
     };
 
+    // 当前目录下的照片/视频（不含文件夹）
+    const fileEntries = () => state.entries.filter(e => !e.is_dir);
+
+    // 同步「全选/取消全选」按钮的可用状态和文案
+    const syncSelectAll = () => {
+        const files = fileEntries();
+        const btn = q('[data-select-all]');
+        btn.disabled = files.length === 0;
+        const all = files.length > 0 && files.every(e => state.sel.has(e.path));
+        btn.textContent = all ? '取消全选' : '全选';
+    };
+
     const renderList = () => {
         const box = q('[data-list]');
         const dirs = state.entries.filter(e => e.is_dir);
         const files = state.entries.filter(e => !e.is_dir);
         if (!dirs.length && !files.length) {
-            box.innerHTML = `<div class="text-center text-gray-400 py-14 text-xs">该目录下没有子文件夹或支持的照片/视频</div>`;
+            box.innerHTML = `<div class="text-center text-gray-400 py-14 text-xs">该目录下没有子文件夹或支持的照片/视频/音频</div>`;
+            syncSelectAll();
             return;
         }
         box.innerHTML = `
@@ -6611,7 +6645,7 @@ function openTopicFilePicker(topicId) {
             </div>`).join('')}
         </div>` : ''}
         ${files.length ? `
-        <div class="px-2 pt-3 pb-1 text-[11px] text-gray-400">照片 / 视频（点击缩略图选择，可多选）</div>
+        <div class="px-2 pt-3 pb-1 text-[11px] text-gray-400">照片 / 视频 / 音频（点击卡片选择，可多选）</div>
         <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2 p-1">
             ${files.map(e => {
                 const on = state.sel.has(e.path);
@@ -6620,9 +6654,12 @@ function openTopicFilePicker(topicId) {
                 return `<div class="relative aspect-square rounded-lg overflow-hidden bg-gray-100 border-2 ${on ? 'border-blue-500' : 'border-transparent'} cursor-pointer select-none" data-tile="${escTopic(e.path)}" title="${escTopic(e.name)}">
                     ${e.kind === 'video'
                         ? `<video data-cover-video="${src}" muted playsinline preload="metadata" class="w-full h-full object-cover bg-black pointer-events-none"></video>`
+                        : e.kind === 'audio'
+                        ? `<div class="w-full h-full flex flex-col items-center justify-center gap-1 bg-gray-50 pointer-events-none"><span class="text-4xl">🎵</span><span class="text-[10px] text-gray-400">${escTopic((e.name.split('.').pop() || '').toUpperCase())}</span></div>`
                         : `<img src="${thumb}" class="w-full h-full object-cover" loading="lazy" decoding="async">`}
                     <span data-check class="absolute top-1.5 left-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[11px] ${on ? 'bg-blue-500 text-white' : 'bg-black/40 text-transparent'}">✓</span>
                     ${e.kind === 'video' ? `<span class="absolute top-1.5 right-1.5 px-1 py-0.5 rounded bg-black/60 text-white text-[10px]">▶ 视频</span>` : ''}
+                    ${e.kind === 'audio' ? `<span class="absolute top-1.5 right-1.5 px-1 py-0.5 rounded bg-black/60 text-white text-[10px]">🎵 音频</span>` : ''}
                     <div class="absolute bottom-0 inset-x-0 bg-black/55 px-1.5 py-1">
                         <div class="text-white text-[10px] truncate">${escTopic(e.name)}</div>
                         <div class="text-white/60 text-[10px]">${fmtSize(e.size)}</div>
@@ -6648,8 +6685,10 @@ function openTopicFilePicker(topicId) {
                 mk.classList.toggle('bg-black/40', !on);
                 mk.classList.toggle('text-transparent', !on);
                 syncFooter();
+                syncSelectAll();
             };
         });
+        syncSelectAll();
     };
 
     const refresh = async () => {
@@ -6677,6 +6716,14 @@ function openTopicFilePicker(topicId) {
     };
     q('[data-dir]').onkeydown = (e) => {
         if (e.key === 'Enter') { state.dir = q('[data-dir]').value.trim(); refresh(); }
+    };
+    q('[data-select-all]').onclick = () => {
+        const files = fileEntries();
+        if (!files.length) return;
+        const all = files.every(e => state.sel.has(e.path));
+        files.forEach(e => { if (all) state.sel.delete(e.path); else state.sel.add(e.path); });
+        renderList();
+        syncFooter();
     };
     q('[data-ok]').onclick = async () => {
         if (!state.sel.size) return;
@@ -6709,6 +6756,31 @@ function openTopicVideo(item) {
         <button data-close class="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-white text-gray-700">✕</button>
     </div>`;
     const close = () => { el.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    el.onclick = (e) => { if (e.target === el) close(); };
+    el.querySelector('[data-close]').onclick = close;
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(el);
+}
+
+// 音频播放弹层
+function openTopicAudio(item) {
+    const el = document.createElement('div');
+    el.className = 'fixed inset-0 z-[70] bg-black/80 flex items-center justify-center';
+    el.innerHTML = `
+    <div class="relative w-[420px] max-w-[92vw] bg-white rounded-2xl p-6">
+        <div class="text-5xl text-center mb-3">🎵</div>
+        <div class="text-gray-800 text-sm font-medium text-center break-all mb-4">${escTopic(item.title || item.file_name)}</div>
+        <audio src="${item.url}" controls autoplay class="w-full"></audio>
+        <div class="text-[11px] text-gray-400 text-center mt-3">浏览器不支持的格式（如 wma/amr）可能无法播放</div>
+        <button data-close class="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-white text-gray-700 shadow">✕</button>
+    </div>`;
+    const close = () => {
+        const a = el.querySelector('audio');
+        if (a) a.pause();
+        el.remove();
+        document.removeEventListener('keydown', onKey);
+    };
     const onKey = e => { if (e.key === 'Escape') close(); };
     el.onclick = (e) => { if (e.target === el) close(); };
     el.querySelector('[data-close]').onclick = close;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,10 +22,17 @@ type Config struct {
 }
 
 func loadConfig() Config {
+	// 相对路径统一以 config.json 所在目录为基准（找不到配置文件时用 exe 所在目录），
+	// 避免启动时工作目录不同（如快捷方式“起始位置”失效）把 storage 写到别的地方。
+	baseDir, fileCfg, hasFile := findConfigFile()
+	if hasFile {
+		log.Printf("  ⚙️  配置文件 → %s", filepath.Join(baseDir, "config.json"))
+	}
+
 	cfg := Config{
 		Port:                 envOr("PORT", "8080"),
-		StorageRoot:          mustAbs(envOr("STORAGE_ROOT", "storage")),
-		TennisVideoRoot:      mustAbs(envOr("TENNIS_VIDEO_ROOT", "")),
+		StorageRoot:          resolvePath(baseDir, envOr("STORAGE_ROOT", "storage")),
+		TennisVideoRoot:      resolvePath(baseDir, envOr("TENNIS_VIDEO_ROOT", "")),
 		AuthToken:            envOr("AUTH_TOKEN", ""),
 		WeatherKey:           envOr("WEATHER_KEY", ""),
 		WeatherLocation:      envOr("WEATHER_LOCATION", "101020100"),
@@ -34,44 +42,85 @@ func loadConfig() Config {
 		OpenAITimeoutSeconds: envIntOr("OPENAI_TIMEOUT_SECONDS", 120),
 	}
 
-	// 优先读 config.json（允许用户把 key 写在文件里，不硬编码进源码）
-	if data, err := os.ReadFile("config.json"); err == nil {
-		var fileCfg Config
-		if err := json.Unmarshal(data, &fileCfg); err == nil {
-			if fileCfg.Port != "" {
-				cfg.Port = fileCfg.Port
-			}
-			if fileCfg.StorageRoot != "" {
-				cfg.StorageRoot = mustAbs(fileCfg.StorageRoot)
-			}
-			if fileCfg.TennisVideoRoot != "" {
-				cfg.TennisVideoRoot = mustAbs(fileCfg.TennisVideoRoot)
-			}
-			if fileCfg.AuthToken != "" {
-				cfg.AuthToken = fileCfg.AuthToken
-			}
-			if fileCfg.WeatherKey != "" {
-				cfg.WeatherKey = fileCfg.WeatherKey
-			}
-			if fileCfg.WeatherLocation != "" {
-				cfg.WeatherLocation = fileCfg.WeatherLocation
-			}
-			if fileCfg.OpenAIBaseURL != "" {
-				cfg.OpenAIBaseURL = fileCfg.OpenAIBaseURL
-			}
-			if fileCfg.OpenAIAPIKey != "" {
-				cfg.OpenAIAPIKey = fileCfg.OpenAIAPIKey
-			}
-			if fileCfg.OpenAIModel != "" {
-				cfg.OpenAIModel = fileCfg.OpenAIModel
-			}
-			if fileCfg.OpenAITimeoutSeconds > 0 {
-				cfg.OpenAITimeoutSeconds = fileCfg.OpenAITimeoutSeconds
-			}
+	if hasFile {
+		if fileCfg.Port != "" {
+			cfg.Port = fileCfg.Port
+		}
+		if fileCfg.StorageRoot != "" {
+			cfg.StorageRoot = resolvePath(baseDir, fileCfg.StorageRoot)
+		}
+		if fileCfg.TennisVideoRoot != "" {
+			cfg.TennisVideoRoot = resolvePath(baseDir, fileCfg.TennisVideoRoot)
+		}
+		if fileCfg.AuthToken != "" {
+			cfg.AuthToken = fileCfg.AuthToken
+		}
+		if fileCfg.WeatherKey != "" {
+			cfg.WeatherKey = fileCfg.WeatherKey
+		}
+		if fileCfg.WeatherLocation != "" {
+			cfg.WeatherLocation = fileCfg.WeatherLocation
+		}
+		if fileCfg.OpenAIBaseURL != "" {
+			cfg.OpenAIBaseURL = fileCfg.OpenAIBaseURL
+		}
+		if fileCfg.OpenAIAPIKey != "" {
+			cfg.OpenAIAPIKey = fileCfg.OpenAIAPIKey
+		}
+		if fileCfg.OpenAIModel != "" {
+			cfg.OpenAIModel = fileCfg.OpenAIModel
+		}
+		if fileCfg.OpenAITimeoutSeconds > 0 {
+			cfg.OpenAITimeoutSeconds = fileCfg.OpenAITimeoutSeconds
 		}
 	}
 
 	return cfg
+}
+
+// findConfigFile 依次在当前工作目录、exe 所在目录查找 config.json。
+// 返回相对路径的基准目录、解析结果、是否找到配置文件。
+func findConfigFile() (string, Config, bool) {
+	exeDir := executableDir()
+	var candidates []string
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, cwd)
+	}
+	candidates = append(candidates, exeDir)
+	for _, dir := range candidates {
+		data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+		if err != nil {
+			continue
+		}
+		var fc Config
+		if err := json.Unmarshal(data, &fc); err != nil {
+			continue
+		}
+		return dir, fc, true
+	}
+	return exeDir, Config{}, false
+}
+
+// executableDir 当前可执行文件所在目录；取不到时退回当前工作目录。
+func executableDir() string {
+	if p, err := os.Executable(); err == nil {
+		return filepath.Dir(p)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return cwd
+	}
+	return "."
+}
+
+// resolvePath 把相对路径按 baseDir 解析成绝对路径，绝对路径原样返回。
+func resolvePath(baseDir, p string) string {
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(baseDir, p)
 }
 
 func envOr(key, def string) string {
@@ -86,15 +135,4 @@ func envIntOr(key string, def int) int {
 		return v
 	}
 	return def
-}
-
-func mustAbs(p string) string {
-	if p == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return p
-	}
-	return abs
 }
