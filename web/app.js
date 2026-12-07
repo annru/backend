@@ -1075,6 +1075,14 @@ const WMO = {
 
 function wmo(code){ return WMO[code] || {icon:'🌤️',d:'—'}; }
 
+// km/h → 蒲福风级（0-12）
+function beaufort(kmh) {
+    if (kmh == null) return 0;
+    const thresholds = [1,5,11,19,28,38,49,61,74,88,102,117];
+    for (let i = 0; i < thresholds.length; i++) if (kmh < thresholds[i]) return i;
+    return 12;
+}
+
 // 天气卡片（Open-Meteo JSON）
 function renderWeatherCard(w) {
     if (!w || !w.current || !w.daily || !w.daily.time?.length) {
@@ -1082,6 +1090,7 @@ function renderWeatherCard(w) {
     }
     const cur = w.current;
     const ck = wmo(cur.weather_code);
+    const curWind = Math.round(cur.wind_speed_10m);
 
     // daily 数组里，w.daily.time[0] 是昨天，中间的是今天，后面是未来
     const daily = w.daily.time.map((dateStr, i) => ({
@@ -1113,7 +1122,7 @@ function renderWeatherCard(w) {
                     <span class="text-5xl font-bold text-gray-800">${Math.round(cur.temperature_2m)}°</span>
                     <div>
                         <div class="text-sm text-gray-700 font-medium">${ck.icon} ${ck.d}</div>
-                        <div class="text-xs text-gray-400 mt-0.5">体感 ${Math.round(cur.apparent_temperature)}° · 💨 ${Math.round(cur.wind_speed_10m)} km/h · 💧 ${cur.relative_humidity_2m}%</div>
+                        <div class="text-xs text-gray-400 mt-0.5">体感 ${Math.round(cur.apparent_temperature)}° · 💨 ${curWind} km/h · ${beaufort(curWind)}级 · 💧 ${cur.relative_humidity_2m}%</div>
                     </div>
                 </div>
             </div>
