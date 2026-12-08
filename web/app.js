@@ -94,6 +94,7 @@ async function route() {
         if (page === 'tennis') {
             if (sub === 'courts') return renderTennisCourts();
             if (sub === 'partners') return renderTennisPartners();
+            if (sub === 'coach-analysis') return renderCoachAnalysis();
             if (sub === 'tags') return renderTennisTags();
             if (sub === 'match-watching') return renderMatchWatching();
             if (sub === 'match-watching-detail') return renderMatchWatchingDetail(id);
@@ -3072,8 +3073,9 @@ async function renderTennisDetail(id) {
 
 // 网球记录编辑弹窗
 async function openTennisEditForm(rec, courts) {
-    const courtList = courts || [];
-    const courtNameEdit = rec.court_name_custom || courtList.find(c => c.id === rec.court_id)?.name || '';
+    const courtList = courts || await api('GET', '/api/tennis/courts').catch(() => []) || [];
+    const matchedCourt = courtList.find(c => c.id === rec.court_id);
+    const customCourt = rec.court_name_custom || '';
     // 从标签管理拿标签列表
     const tagsRaw = await api('GET', '/api/tennis/tags').catch(() => []);
     const tagsAgg = tagsRaw.value || tagsRaw || [];
@@ -3093,7 +3095,13 @@ async function openTennisEditForm(rec, courts) {
                 <div class="px-5 py-4 max-h-[70vh] overflow-y-auto">
                     <div class="grid grid-cols-2 gap-3 text-sm">
                         <div><label class="block text-gray-500 text-xs mb-1">球友</label><input id="t_edit_partner" class="w-full border rounded px-2 py-1.5" value="${escTopic(rec.partner || '')}"></div>
-                        <div><label class="block text-gray-500 text-xs mb-1">场地</label><input id="t_edit_court" class="w-full border rounded px-2 py-1.5" value="${escTopic(courtNameEdit)}"></div>
+                        <div><label class="block text-gray-500 text-xs mb-1">场地（来自场地管理）</label>
+                            <select id="t_edit_court" class="w-full border rounded px-2 py-1.5 bg-white">
+                                ${courtList.map(c => `<option value="${c.id}" ${!customCourt && matchedCourt && matchedCourt.id === c.id ? 'selected' : ''}>${escTopic(c.name)}</option>`).join('')}
+                                ${customCourt ? `<option value="__custom" selected>${escTopic(customCourt)}（原有自定义）</option>` : ''}
+                                ${!courtList.length && !customCourt ? '<option value="" selected>（场地管理为空，请先添加场地）</option>' : ''}
+                            </select>
+                        </div>
                         <div><label class="block text-gray-500 text-xs mb-1">约球类型</label>
                             <select id="t_edit_appoint" class="w-full border rounded px-2 py-1.5 bg-white">
                                 ${['约球','陪练'].map(t => `<option ${(rec.appoint_type || '') === t ? 'selected' : ''}>${t}</option>`).join('')}
@@ -3142,9 +3150,11 @@ async function openTennisEditForm(rec, courts) {
     $('#t_edit_save').onclick = async () => {
         const tagsArr = Array.from(selected);
         const tagsStr = tagsArr.join(',');
+        const courtVal = $('#t_edit_court').value;
         const body = {
             partner: $('#t_edit_partner').value.trim(),
-            court_name_custom: $('#t_edit_court').value.trim(),
+            court_id: courtVal && courtVal !== '__custom' ? parseInt(courtVal, 10) : (rec.court_id || 0),
+            court_name_custom: courtVal === '__custom' ? customCourt : '',
             appoint_type: $('#t_edit_appoint').value,
             type: tagsArr[0] || '',
             duration_minutes: parseInt($('#t_edit_duration').value) || 0,
@@ -3814,6 +3824,100 @@ function showTennisCourtEditor(c) {
             alert('保存失败：' + (err.message || err));
         }
     };
+}
+
+// 陪练分析：陪练球友单选（按约球次数降序）+ 月历展示当日收入
+async function renderCoachAnalysis() {
+    const view = $('#view');
+    const records = await api('GET', '/api/tennis/records').catch(() => []);
+    // 只统计「陪练」类型且未取消的记录
+    const coachRecs = records.filter(r => r.appoint_type === '陪练' && !r.is_cancelled && r.partner);
+    // 顶部球友只展示有收费（费 > 0）记录的，免费的不展示；场次也按收费场次计
+    const paidRecs = coachRecs.filter(r => (r.fee || 0) > 0);
+    const countBy = {};
+    paidRecs.forEach(r => { countBy[r.partner] = (countBy[r.partner] || 0) + 1; });
+    const names = Object.keys(countBy).sort((a, b) => countBy[b] - countBy[a]);
+
+    const st = window.__coachAnalysis || (window.__coachAnalysis = { partner: '', month: null });
+    if (!st.partner || !names.includes(st.partner)) st.partner = names[0] || '';
+    if (!st.month) { const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); }
+
+    const y = st.month.getFullYear(), m = st.month.getMonth();
+    const startWeekday = (new Date(y, m, 1).getDay() + 6) % 7; // 周一开头
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+
+    // 选中球友当月每天的场次与收入（免费场同样不显示）
+    const dayMap = {};
+    paidRecs.filter(r => r.partner === st.partner).forEach(r => {
+        const d = new Date(r.timestamp);
+        if (d.getFullYear() !== y || d.getMonth() !== m) return;
+        const dd = d.getDate();
+        if (!dayMap[dd]) dayMap[dd] = { count: 0, fee: 0 };
+        dayMap[dd].count++;
+        dayMap[dd].fee += r.fee || 0;
+    });
+    const totalFee = Object.values(dayMap).reduce((s, x) => s + x.fee, 0);
+    const totalCount = Object.values(dayMap).reduce((s, x) => s + x.count, 0);
+
+    const today = new Date();
+    const cells = [];
+    for (let i = 0; i < startWeekday; i++) cells.push('<div class="h-24 rounded-lg bg-gray-50/60"></div>');
+    for (let d = 1; d <= daysInMonth; d++) {
+        const info = dayMap[d];
+        const isToday = today.getFullYear() === y && today.getMonth() === m && today.getDate() === d;
+        cells.push(`
+        <div class="h-24 rounded-lg border p-2 flex flex-col ${info ? 'border-emerald-200 bg-emerald-50/60' : 'border-gray-100 bg-white'} ${isToday ? 'ring-2 ring-blue-400' : ''}">
+            <div class="text-xs ${isToday ? 'text-blue-600 font-bold' : 'text-gray-400'}">${d}</div>
+            ${info ? `<div class="flex-1 flex flex-col items-center justify-center">
+                <div class="text-emerald-600 font-bold text-lg">¥${formatMoney(info.fee)}</div>
+                <div class="text-[10px] text-gray-400">${info.count} 场</div>
+            </div>` : ''}
+        </div>`);
+    }
+
+    view.innerHTML = `
+    <div class="mb-5">
+        <h1 class="text-2xl font-bold">💰 陪练分析</h1>
+        <p class="text-gray-400 text-sm mt-1">仅统计「陪练」类型且未取消的约球记录，顶部只显示有收费记录的球友</p>
+    </div>
+    ${names.length === 0 ? `
+    <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center text-gray-400">暂无陪练记录</div>` : `
+    <div class="bg-white rounded-xl border border-gray-100 p-4 mb-5">
+        <div class="flex flex-wrap gap-2">
+            ${names.map(n => `
+            <label class="cursor-pointer">
+                <input type="radio" name="coachPartner" value="${escTopic(n)}" class="hidden peer" ${n === st.partner ? 'checked' : ''}>
+                <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
+                    ${escTopic(n)}<span class="text-xs opacity-70">${countBy[n]} 场</span>
+                </span>
+            </label>`).join('')}
+        </div>
+    </div>
+    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+        <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
+            <div class="flex items-center gap-3">
+                <button id="coach-prev" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">‹</button>
+                <div class="text-lg font-semibold">${y} 年 ${m + 1} 月</div>
+                <button id="coach-next" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">›</button>
+                <button id="coach-today" class="text-xs text-blue-500 hover:underline">回到本月</button>
+            </div>
+            <div class="text-sm text-gray-500">本月 <span class="font-semibold text-gray-700">${totalCount}</span> 场 · 收入 <span class="text-emerald-600 font-bold">¥${formatMoney(totalFee)}</span></div>
+        </div>
+        <div class="grid grid-cols-7 gap-1 mb-1 text-center text-xs text-gray-400">
+            ${['一', '二', '三', '四', '五', '六', '日'].map(w => `<div class="py-1">周${w}</div>`).join('')}
+        </div>
+        <div class="grid grid-cols-7 gap-1">${cells.join('')}</div>
+    </div>`}`;
+
+    $$('input[name="coachPartner"]').forEach(radio => {
+        radio.onchange = () => { st.partner = radio.value; renderCoachAnalysis(); };
+    });
+    const nav = (offset) => { st.month = new Date(y, m + offset, 1); renderCoachAnalysis(); };
+    $('#coach-prev') && ($('#coach-prev').onclick = () => nav(-1));
+    $('#coach-next') && ($('#coach-next').onclick = () => nav(1));
+    $('#coach-today') && ($('#coach-today').onclick = () => {
+        const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); renderCoachAnalysis();
+    });
 }
 
 // 球友管理（筛选 + 排序 + 统计）
