@@ -576,11 +576,13 @@ async function renderTripStatsTrend() {
     });
     $('#prevYear')?.addEventListener('click', () => {
         const el = $('#trendYear'); const y = parseInt(el.value) - 1;
-        el.value = y; renderChartOnly(tickets, 'month', y, currentChartType());
+        el.value = y; $('#trendYearLabel').textContent = y + ' 年';
+        renderChartOnly(tickets, 'month', y, currentChartType());
     });
     $('#nextYear')?.addEventListener('click', () => {
         const el = $('#trendYear'); const y = parseInt(el.value) + 1;
-        el.value = y; renderChartOnly(tickets, 'month', y, currentChartType());
+        el.value = y; $('#trendYearLabel').textContent = y + ' 年';
+        renderChartOnly(tickets, 'month', y, currentChartType());
     });
 }
 let __currentChartType = 'bar';
@@ -605,7 +607,7 @@ function buildTrendHTML(tickets) {
 
     const yearSelector = `<div class="flex items-center justify-center gap-3">
         <button id="prevYear" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">‹</button>
-        <div class="text-lg font-semibold text-gray-700">${selectedYear} 年</div>
+        <div id="trendYearLabel" class="text-lg font-semibold text-gray-700">${selectedYear} 年</div>
         <button id="nextYear" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">›</button>
         <input type="hidden" id="trendYear" value="${selectedYear}">
     </div>`;
@@ -745,9 +747,13 @@ function buildPreferences(tickets) {
     }
 
     // 出行月份
-    const monthTop = Array.prototype.groupBy.call(valid, t => t.travel_date?.slice(5,7))
-        .sort((a,b) => b.length - a.length)[0];
-    if (monthTop && monthTop.length >= 2) out.push(['你最喜欢哪个月出行？', `${parseInt(monthTop[0])} 月（${monthTop.length} 次）`]);
+    const monthGroups = Array.prototype.groupBy.call(valid, t => t.travel_date?.slice(5,7) || '');
+    const monthTop = monthGroups.sort((a,b) => b.length - a.length)[0];
+    if (monthTop && monthTop.length >= 2) {
+        const monthNum = parseInt(monthTop[0].travel_date.slice(5,7));
+        const cnMonths = ['一','二','三','四','五','六','七','八','九','十','十一','十二'];
+        out.push(['你最喜欢哪个月出行？', `${cnMonths[monthNum-1]}月（${monthTop.length} 次）`]);
+    }
 
     // 平均花费
     out.push(['平均每段旅程花费', `¥${formatMoney(valid.reduce((s,t)=>s+actualCost(t),0)/valid.length)}`]);
@@ -2280,7 +2286,7 @@ async function renderIngredients() {
     view.innerHTML = `
     <div class="mb-5 flex items-center justify-between">
         <div>
-            <h1 class="text-2xl font-bold text-gray-800">🥬 食材管理</h1>
+            <h1 class="text-2xl font-bold text-gray-800">🥬 库存管理</h1>
             <p class="text-sm text-gray-500 mt-1">食材库 · 采购记录（${ingredients.length} 种食材 · ${purchases.length} 条购买）</p>
         </div>
         <button id="add-ingredient-btn" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium">+ 新增食材</button>
@@ -2288,39 +2294,12 @@ async function renderIngredients() {
 
     <!-- Tab 切换 -->
     <div class="flex gap-1 mb-4 bg-gray-100 p-1 rounded-lg w-fit">
-        <button id="tab-ing" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm">食材库</button>
-        <button id="tab-pur" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">采购记录</button>
+        <button id="tab-pur" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm">采购记录</button>
+        <button id="tab-ing" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">库存</button>
+        <button id="tab-set" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">设置</button>
     </div>
 
-    <div id="pane-ing">
-        ${ingredients.length ? `
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-            ${groupBy(ingredients, 'category').map(([cat, list]) => `
-            <div class="col-span-full">
-                <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2 mt-2">${cat} · ${list.length}</h3>
-            </div>
-            ${list.map(ing => `
-            <div class="ing-card bg-white rounded-xl border border-gray-100 p-3 hover:border-emerald-300 transition flex gap-3" data-id="${ing.id}">
-                ${imageThumbHtml(ing.imageUris||'', 'shrink-0', 60)}
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-start justify-between">
-                        <div class="font-medium text-gray-800 truncate">${ing.name}</div>
-                        <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
-                            <button class="ing-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
-                            <button class="ing-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
-                        </div>
-                    </div>
-                    <div class="text-xs text-gray-400 mt-0.5">默认 ${ing.defaultUnit}</div>
-                    ${ing.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">${ing.note}</div>` : ''}
-                </div>
-            </div>
-            `).join('')}
-            `).join('')}
-        </div>
-        ` : '<div class="text-center text-gray-400 py-16">还没有食材，点右上角 + 新增吧</div>'}
-    </div>
-
-    <div id="pane-pur" hidden>
+    <div id="pane-pur">
         <div class="mb-3 flex justify-end">
             <button id="add-pur-btn" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium">+ 新增采购</button>
         </div>
@@ -2358,19 +2337,61 @@ async function renderIngredients() {
             }).join('')}
         </div>
         ` : '<div class="text-center text-gray-400 py-16">还没有采购记录</div>'}
+    </div>
+
+    <div id="pane-ing" hidden>
+        ${ingredients.length ? `
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+            ${groupBy(ingredients, 'category').map(([cat, list]) => `
+            <div class="col-span-full">
+                <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2 mt-2">${cat} · ${list.length}</h3>
+            </div>
+            ${list.map(ing => `
+            <div class="ing-card bg-white rounded-xl border border-gray-100 p-3 hover:border-emerald-300 transition flex gap-3" data-id="${ing.id}">
+                ${imageThumbHtml(ing.imageUris||'', 'shrink-0', 60)}
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-start justify-between">
+                        <div class="font-medium text-gray-800 truncate">${ing.name}</div>
+                        <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
+                            <button class="ing-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
+                            <button class="ing-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
+                        </div>
+                    </div>
+                    <div class="text-xs text-gray-400 mt-0.5">默认 ${ing.defaultUnit}</div>
+                    ${ing.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">${ing.note}</div>` : ''}
+                </div>
+            </div>
+            `).join('')}
+            `).join('')}
+        </div>
+        ` : '<div class="text-center text-gray-400 py-16">还没有食材，点右上角 + 新增吧</div>'}
+    </div>
+
+    <div id="pane-set" hidden>
+        <div class="max-w-lg bg-white rounded-xl border border-gray-100 p-6">
+            <h3 class="font-semibold text-gray-700 mb-4">🥬 库存管理设置</h3>
+            <p class="text-sm text-gray-400">设置项开发中，敬请期待...</p>
+        </div>
     </div>`;
 
     // Tab 切换
-    $('#tab-ing').onclick = () => {
-        $('#pane-ing').hidden = false; $('#pane-pur').hidden = true;
-        $('#tab-ing').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm';
-        $('#tab-pur').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700';
+    const activateTab = (active) => {
+        ['pur','ing','set'].forEach(k => {
+            const pane = $(`#pane-${k}`);
+            const btn = $(`#tab-${k}`);
+            if (!pane || !btn) return;
+            if (k === active) {
+                pane.hidden = false;
+                btn.className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm';
+            } else {
+                pane.hidden = true;
+                btn.className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700';
+            }
+        });
     };
-    $('#tab-pur').onclick = () => {
-        $('#pane-ing').hidden = true; $('#pane-pur').hidden = false;
-        $('#tab-pur').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm';
-        $('#tab-ing').className = 'tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700';
-    };
+    $('#tab-pur').onclick = () => activateTab('pur');
+    $('#tab-ing').onclick = () => activateTab('ing');
+    $('#tab-set').onclick = () => activateTab('set');
 
     // 食材 CRUD
     $('#add-ingredient-btn').onclick = () => openIngredientForm(null, ingredients);
@@ -3392,7 +3413,7 @@ async function renderMatchWatchingDetail(id) {
     </div>
 
     <div class="bg-white rounded-2xl border border-gray-100 overflow-hidden">
-        ${topCover || '<div class="h-32 bg-gradient-to-r from-blue-400 to-purple-400"></div>'}
+        ${topCover || '<div class="h-[104px] bg-gradient-to-r from-blue-400 to-purple-400"></div>'}
 
         <div class="p-6">
             <div class="grid grid-cols-2 gap-6 mb-6">
@@ -3829,66 +3850,135 @@ function showTennisCourtEditor(c) {
 // 陪练分析：陪练球友单选（按约球次数降序）+ 月历展示当日收入
 async function renderCoachAnalysis() {
     const view = $('#view');
-    const records = await api('GET', '/api/tennis/records').catch(() => []);
+    const [records, partners] = await Promise.all([
+        api('GET', '/api/tennis/records').catch(() => []),
+        api('GET', '/api/tennis/partners').catch(() => []),
+    ]);
+    // partner 名称 → 性别符号映射（partners 表按 name 匹配）
+    const partnerGender = {};
+    partners.forEach(p => {
+        if (p.gender === '男') partnerGender[p.name] = { sym: '♂', color: 'text-blue-500' };
+        else if (p.gender === '女') partnerGender[p.name] = { sym: '♀', color: 'text-pink-500' };
+    });
+    const partnerLabel = (name) => {
+        const g = partnerGender[name];
+        if (!g) return name;
+        return `${name}<span class="${g.color}">${g.sym}</span>`;
+    };
+    // 轮播定时器更新用的纯文本（带颜色符号需要 innerHTML）
+    const partnerColor = (name) => partnerGender[name]?.color || '';
+    // 拆分 partner 字段里的多人（中文顿号、逗号、或空格分隔）
+    const splitPartners = (raw) => {
+        if (!raw) return [];
+        return raw.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean);
+    };
+    // 渲染多人 partner，每个独立带颜色符号
+    const partnerLabelMulti = (raw) => splitPartners(raw).map(partnerLabel).join(' ');
     // 只统计「陪练」类型且未取消的记录
     const coachRecs = records.filter(r => r.appoint_type === '陪练' && !r.is_cancelled && r.partner);
     // 顶部球友只展示有收费（费 > 0）记录的，免费的不展示；场次也按收费场次计
     const paidRecs = coachRecs.filter(r => (r.fee || 0) > 0);
+    // 多人记录拆分后分别计数（一条一对二算两个人各一场）
     const countBy = {};
-    paidRecs.forEach(r => { countBy[r.partner] = (countBy[r.partner] || 0) + 1; });
+    paidRecs.forEach(r => { splitPartners(r.partner).forEach(name => { countBy[name] = (countBy[name] || 0) + 1; }); });
     const names = Object.keys(countBy).sort((a, b) => countBy[b] - countBy[a]);
 
     const st = window.__coachAnalysis || (window.__coachAnalysis = { partner: '', month: null });
-    if (!st.partner || !names.includes(st.partner)) st.partner = names[0] || '';
+    // 默认 "全部"；如果之前选中的是单个球友且还存在，保留；否则 fallback 到全部
+    if (!st.partner || (st.partner !== '__all__' && !names.includes(st.partner))) st.partner = '__all__';
     if (!st.month) { const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); }
 
     const y = st.month.getFullYear(), m = st.month.getMonth();
-    const startWeekday = (new Date(y, m, 1).getDay() + 6) % 7; // 周一开头
+    const startWeekday = new Date(y, m, 1).getDay(); // 周日开头（0=周日）
     const daysInMonth = new Date(y, m + 1, 0).getDate();
 
-    // 选中球友当月每天的场次与收入（免费场同样不显示）
+    // 选中范围：全部 or 单个球友（多人记录用 includes 匹配，选 Annie 也能命中 partner="我身边有风、Annie."）
+    const filteredRecs = st.partner === '__all__' ? paidRecs : paidRecs.filter(r => splitPartners(r.partner).includes(st.partner));
+
+    // 当月每天的每场记录（不聚合，保留每场 partner + fee）
     const dayMap = {};
-    paidRecs.filter(r => r.partner === st.partner).forEach(r => {
+    filteredRecs.forEach(r => {
         const d = new Date(r.timestamp);
         if (d.getFullYear() !== y || d.getMonth() !== m) return;
         const dd = d.getDate();
-        if (!dayMap[dd]) dayMap[dd] = { count: 0, fee: 0 };
-        dayMap[dd].count++;
-        dayMap[dd].fee += r.fee || 0;
+        if (!dayMap[dd]) dayMap[dd] = [];
+        dayMap[dd].push({ partner: r.partner || '', fee: r.fee || 0 });
     });
-    const totalFee = Object.values(dayMap).reduce((s, x) => s + x.fee, 0);
-    const totalCount = Object.values(dayMap).reduce((s, x) => s + x.count, 0);
+    const totalFee = filteredRecs.reduce((s, r) => {
+        const d = new Date(r.timestamp);
+        if (d.getFullYear() === y && d.getMonth() === m) return s + (r.fee || 0);
+        return s;
+    }, 0);
+    const totalCount = filteredRecs.filter(r => {
+        const d = new Date(r.timestamp);
+        return d.getFullYear() === y && d.getMonth() === m;
+    }).length;
 
     const today = new Date();
     const cells = [];
-    for (let i = 0; i < startWeekday; i++) cells.push('<div class="h-24 rounded-lg bg-gray-50/60"></div>');
+    const carouselDays = []; // 需要轮播的日期列表
+    for (let i = 0; i < startWeekday; i++) cells.push('<div class="h-[104px] rounded-lg bg-gray-50/60"></div>');
     for (let d = 1; d <= daysInMonth; d++) {
-        const info = dayMap[d];
+        const recs = dayMap[d];
         const isToday = today.getFullYear() === y && today.getMonth() === m && today.getDate() === d;
+        const dow = new Date(y, m, d).getDay(); // 0=周日 6=周六
+        const isWeekend = dow === 0 || dow === 6;
+        let inner = '';
+        if (recs && recs.length) {
+            // 多场：轮播（2场及以上）
+            if (recs.length >= 2) {
+                carouselDays.push(d);
+                inner = `<div class="flex-1 flex flex-col items-center justify-center leading-tight">
+                    <div id="carl_${d}" class="text-emerald-600 font-bold text-2xl">¥${formatMoney(recs[0].fee)}</div>
+                    <div id="carlp_${d}" class="select-none cursor-default text-sm text-gray-500 truncate w-full text-center">${partnerLabelMulti(recs[0].partner)}</div>
+                    <div class="flex gap-1 mt-1.5">
+                        ${recs.map((_, idx) => `<span id="carl_dot_${d}_${idx}" class="w-2 h-2 rounded-full ${idx === 0 ? 'bg-emerald-500' : 'bg-emerald-200'}"></span>`).join('')}
+                    </div>
+                </div>`;
+            } else {
+                // 单场：居中
+                const r = recs[0];
+                inner = `<div class="flex-1 flex flex-col items-center justify-center leading-tight">
+                    <div class="text-emerald-600 font-bold text-2xl">¥${formatMoney(r.fee)}</div>
+                    <div class="select-none cursor-default text-sm text-gray-500 truncate w-full text-center">${partnerLabelMulti(r.partner)}</div>
+                </div>`;
+            }
+        }
         cells.push(`
-        <div class="h-24 rounded-lg border p-2 flex flex-col ${info ? 'border-emerald-200 bg-emerald-50/60' : 'border-gray-100 bg-white'} ${isToday ? 'ring-2 ring-blue-400' : ''}">
-            <div class="text-xs ${isToday ? 'text-blue-600 font-bold' : 'text-gray-400'}">${d}</div>
-            ${info ? `<div class="flex-1 flex flex-col items-center justify-center">
-                <div class="text-emerald-600 font-bold text-lg">¥${formatMoney(info.fee)}</div>
-                <div class="text-[10px] text-gray-400">${info.count} 场</div>
-            </div>` : ''}
+        <div class="h-[104px] rounded-lg border p-2 flex flex-col ${isToday ? 'border-blue-400 bg-blue-50 ring-2 ring-blue-300 shadow-sm' : recs && recs.length ? 'border-emerald-200 bg-emerald-50/60' : 'border-gray-100 bg-white'}">
+            <div class="text-base ${isToday ? 'text-blue-600' : isWeekend ? 'text-red-400' : 'text-gray-400'}">${d}</div>
+            ${inner}
         </div>`);
     }
+
+    // ---- 时间范围统计（基于 filteredRecs）----
+    const now = Date.now();
+    const weekAgo = now - 7 * 24 * 3600 * 1000;
+    const monthAgo = now - 30 * 24 * 3600 * 1000;
+    const threeMonthsAgo = now - 90 * 24 * 3600 * 1000;
+    const rangeCount = (since) => filteredRecs.filter(r => r.timestamp >= since).length;
+    const totalAllTimeFee = filteredRecs.reduce((s, r) => s + (r.fee || 0), 0);
 
     view.innerHTML = `
     <div class="mb-5">
         <h1 class="text-2xl font-bold">💰 陪练分析</h1>
-        <p class="text-gray-400 text-sm mt-1">仅统计「陪练」类型且未取消的约球记录，顶部只显示有收费记录的球友</p>
+        <p class="text-gray-400 text-sm mt-1">仅统计「陪练」类型且未取消的收费记录</p>
     </div>
     ${names.length === 0 ? `
     <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center text-gray-400">暂无陪练记录</div>` : `
     <div class="bg-white rounded-xl border border-gray-100 p-4 mb-5">
         <div class="flex flex-wrap gap-2">
+            <label class="cursor-pointer">
+                <input type="radio" name="coachPartner" value="__all__" class="hidden peer" ${st.partner === '__all__' ? 'checked' : ''}>
+                <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
+                    全部<span class="text-xs opacity-70">${filteredRecs.length} 场</span>
+                </span>
+            </label>
             ${names.map(n => `
             <label class="cursor-pointer">
                 <input type="radio" name="coachPartner" value="${escTopic(n)}" class="hidden peer" ${n === st.partner ? 'checked' : ''}>
                 <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
-                    ${escTopic(n)}<span class="text-xs opacity-70">${countBy[n]} 场</span>
+                    ${partnerLabel(n)}<span class="text-xs opacity-70">${countBy[n]} 场</span>
                 </span>
             </label>`).join('')}
         </div>
@@ -3904,9 +3994,13 @@ async function renderCoachAnalysis() {
             <div class="text-sm text-gray-500">本月 <span class="font-semibold text-gray-700">${totalCount}</span> 场 · 收入 <span class="text-emerald-600 font-bold">¥${formatMoney(totalFee)}</span></div>
         </div>
         <div class="grid grid-cols-7 gap-1 mb-1 text-center text-xs text-gray-400">
-            ${['一', '二', '三', '四', '五', '六', '日'].map(w => `<div class="py-1">周${w}</div>`).join('')}
+            ${['日', '一', '二', '三', '四', '五', '六'].map((w, i) => `<div class="py-1 ${i === 0 || i === 6 ? 'text-red-400 font-semibold' : ''}">周${w}</div>`).join('')}
         </div>
-        <div class="grid grid-cols-7 gap-1">${cells.join('')}</div>
+        <div class="grid grid-cols-7 gap-1 select-none cursor-default">${cells.join('')}</div>
+        <div class="mt-3 text-sm text-gray-500 space-y-1">
+            <div>总合计收入 <span class="text-emerald-600 font-bold text-base">¥${formatMoney(totalAllTimeFee)}</span></div>
+            <div>最近一周陪练 <span class="font-semibold text-gray-700">${rangeCount(weekAgo)}</span> 次，最近一月 <span class="font-semibold text-gray-700">${rangeCount(monthAgo)}</span> 次，最近三个月 <span class="font-semibold text-gray-700">${rangeCount(threeMonthsAgo)}</span> 次</div>
+        </div>
     </div>`}`;
 
     $$('input[name="coachPartner"]').forEach(radio => {
@@ -3917,6 +4011,31 @@ async function renderCoachAnalysis() {
     $('#coach-next') && ($('#coach-next').onclick = () => nav(1));
     $('#coach-today') && ($('#coach-today').onclick = () => {
         const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); renderCoachAnalysis();
+    });
+
+    // 清理之前的轮播定时器
+    if (window.__coachCarouselTimers) {
+        window.__coachCarouselTimers.forEach(t => clearInterval(t));
+    }
+    window.__coachCarouselTimers = [];
+    // 多场日自动轮播（每 2.5 秒切换一次）
+    carouselDays.forEach(d => {
+        const recs = dayMap[d];
+        let idx = 0;
+        const timer = setInterval(() => {
+            idx = (idx + 1) % recs.length;
+            const feeEl = document.getElementById(`carl_${d}`);
+            const partnerEl = document.getElementById(`carlp_${d}`);
+            if (!feeEl) { clearInterval(timer); return; } // DOM 已销毁
+            feeEl.textContent = `¥${formatMoney(recs[idx].fee)}`;
+            partnerEl.innerHTML = partnerLabelMulti(recs[idx].partner || '');
+            // 更新小圆点
+            for (let i = 0; i < recs.length; i++) {
+                const dot = document.getElementById(`carl_dot_${d}_${i}`);
+                if (dot) dot.className = `w-1 h-1 rounded-full ${i === idx ? 'bg-emerald-500' : 'bg-emerald-200'}`;
+            }
+        }, 2500);
+        window.__coachCarouselTimers.push(timer);
     });
 }
 
@@ -6238,7 +6357,7 @@ async function openEmrRecordForm(presetPatientId, existing) {
             wrap.className = 'relative border border-gray-200 rounded-lg p-2 bg-gray-50';
             wrap.innerHTML = `
                 ${kind === 'video'
-                    ? `<video src="${m.url}" controls class="w-52 max-h-32 rounded"></video>`
+                    ? `<video src="${m.url}" controls class="w-52 max-h-[104px] rounded"></video>`
                     : `<audio src="${m.url}" controls class="w-64"></audio>`}
                 <button type="button" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="删除">✕</button>`;
             wrap.querySelector('button').onclick = async () => {
@@ -6259,7 +6378,7 @@ async function openEmrRecordForm(presetPatientId, existing) {
             wrap.className = 'relative border border-purple-200 rounded-lg p-2 bg-purple-50';
             wrap.innerHTML = `
                 ${isVideo
-                    ? `<video src="${localUrl}" controls class="w-52 max-h-32 rounded"></video>`
+                    ? `<video src="${localUrl}" controls class="w-52 max-h-[104px] rounded"></video>`
                     : `<audio src="${localUrl}" controls class="w-64"></audio>`}
                 <button type="button" class="absolute -top-1.5 -right-1.5 w-5 h-5 bg-red-500 text-white rounded-full text-xs leading-none" title="移除">✕</button>`;
             wrap.querySelector('button').onclick = () => { selectedMedia.splice(idx, 1); renderMediaPreviews(); };
@@ -6385,7 +6504,7 @@ async function renderEmrRecordDetail(id) {
             ${r.tags ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${r.tags.split(',').filter(Boolean).map(t=>`<span class="text-xs px-2 py-1 ${emrTagColor(t.trim())} rounded">#${t.trim()}</span>`).join('')}</div></div>` : ''}
             ${photos.length ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🖼️ 照片 <span class="text-white/40">（点击图片可手动打码敏感信息）</span></div><div class="flex flex-wrap gap-2">${photos.map(img => `
                 <div class="relative group">
-                    <img src="${img.url}" data-url="${img.url}" loading="lazy" class="emr-img-view cursor-zoom-in w-28 h-28 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition" onerror="this.outerHTML='<div class=&quot;w-28 h-28 rounded-lg border border-dashed border-gray-300 bg-gray-50 text-gray-400 text-[10px] leading-5 flex items-center justify-center text-center p-2&quot;>原图片文件缺失<br>请重新上传</div>'">
+                    <img src="${img.url}" data-url="${img.url}" loading="lazy" class="emr-img-view cursor-zoom-in w-28 h-[104px] object-cover rounded-lg border border-gray-100 hover:opacity-90 transition" onerror="this.outerHTML='<div class=&quot;w-28 h-[104px] rounded-lg border border-dashed border-gray-300 bg-gray-50 text-gray-400 text-[10px] leading-5 flex items-center justify-center text-center p-2&quot;>原图片文件缺失<br>请重新上传</div>'">
                 </div>`).join('')}</div></div>` : ''}
             ${medias.length ? `<div><div class="text-xs text-gray-400 font-semibold mb-2">🎬 音频 / 视频</div><div class="flex flex-wrap gap-3">${medias.map(m => emrMediaKind(m.url) === 'video'
                 ? `<video src="${m.url}" controls class="w-72 max-h-48 rounded-lg border border-gray-100 bg-black"></video>`

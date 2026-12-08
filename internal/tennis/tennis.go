@@ -402,7 +402,7 @@ func tennisRecordsList(db *sql.DB) http.HandlerFunc {
 }
 
 func tennisRecordOne(db *sql.DB) http.HandlerFunc {
-	return tennisGenericOne(db, "tennis_records")
+	return tennisGenericOne(db, "tennis_records", "/api/tennis/records/")
 }
 
 // ---- 场地 CRUD ----
@@ -421,7 +421,7 @@ func tennisCourtsList(db *sql.DB) http.HandlerFunc {
 }
 
 func tennisCourtOne(db *sql.DB) http.HandlerFunc {
-	return tennisGenericOne(db, "courts")
+	return tennisGenericOne(db, "courts", "/api/tennis/courts/")
 }
 
 // ---- 球友 CRUD ----
@@ -461,7 +461,7 @@ func tennisPartnersList(db *sql.DB) http.HandlerFunc {
 }
 
 func tennisPartnerOne(db *sql.DB) http.HandlerFunc {
-	return tennisGenericOne(db, "partners")
+	return tennisGenericOne(db, "partners", "/api/tennis/partners/")
 }
 
 // tennisPartnersStats 返回每个球友在 tennis_records 中的统计：总场次 + 最近一场时间
@@ -557,10 +557,11 @@ func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
 }
 
 // tennisGenericOne 通用 upsert/delete handler。Body JSON 必须带 id 字段。
-// SQLite 表列名规则：Go 字段 camelCase → DB snake_case。
-func tennisGenericOne(db *sql.DB, table string) http.HandlerFunc {
+// routePrefix 是实际注册的路由前缀（如 "/api/tennis/records/"），
+// table 是真实的数据库表名（如 "tennis_records"），两者不一定一致。
+func tennisGenericOne(db *sql.DB, table string, routePrefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		idStr := strings.TrimPrefix(r.URL.Path, "/api/tennis/"+table+"/")
+		idStr := strings.TrimPrefix(r.URL.Path, routePrefix)
 		idStr = strings.TrimSuffix(idStr, "/")
 		id, _ := strconv.ParseInt(idStr, 10, 64)
 		switch r.Method {
