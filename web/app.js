@@ -3277,10 +3277,11 @@ async function renderTennisTags() {
 
     view.innerHTML = html;
 
-    // 绑定点击 → 跳转到约球记录并自动搜索该标签
+    // 绑定点击 → 跳转到约球记录并自动过滤该标签
     const goSearch = name => {
         window.__tennisRecordsState = window.__tennisRecordsState || {};
-        window.__tennisRecordsState.keyword = name;
+        window.__tennisRecordsState.tag_filter = name;
+        window.__tennisRecordsState.keyword = '';
         window.__tennisRecordsState.from_tag = name; // 标记来源：从标签管理点进来，用于显示"返回标签管理"
         location.hash = '#/tennis';
     };

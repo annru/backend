@@ -797,7 +797,8 @@ func tennisTagsList(db *sql.DB) http.HandlerFunc {
 			if cancelled == 1 {
 				continue
 			}
-			// 从 type 和 tags 两个字段都提取
+			// 从 type 和 tags 两个字段都提取，但同一条记录内去重
+			seen := map[string]bool{}
 			sources := []string{}
 			if tp.Valid && strings.TrimSpace(tp.String) != "" {
 				sources = append(sources, tp.String)
@@ -808,9 +809,10 @@ func tennisTagsList(db *sql.DB) http.HandlerFunc {
 			for _, src := range sources {
 				for _, tag := range splitTags(src) {
 					tag = strings.TrimSpace(tag)
-					if tag == "" {
+					if tag == "" || seen[tag] {
 						continue
 					}
+					seen[tag] = true
 					if _, ok := agg[tag]; !ok {
 						agg[tag] = &info{IDs: []int{}}
 					}
