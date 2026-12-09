@@ -114,8 +114,9 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 		}
 	})
 
-	// === 标签聚合（从 records.type + records.tags 提取） ===
-	mux.HandleFunc("/api/tennis/tags", tennisTagsList(db))
+	// === 标签（独立 tags 表 + CRUD） ===
+	mux.HandleFunc("/api/tennis/tags", tennisTagsHandler(db))
+	mux.HandleFunc("/api/tennis/tags/", tennisTagsItemHandler(db))
 
 	// === 比赛观看 ===
 	mux.HandleFunc("/api/tennis/match-watching", tennisMatchWatchingList(db))
@@ -201,18 +202,26 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 	id, _ := res.LastInsertId()
 	cleanupOldSnapshots(db, storageDir, "tennis", MAX_BACKUPS)
 
-	// 异步导入（不阻塞响应）
-	go func() {
-		if err := ImportSnapshotZip(db, finalPath, mediaRoot); err != nil {
-			log.Printf("[tennis] auto import fail: %v", err)
-		} else {
-			log.Printf("[tennis] auto import ok: %s", fileName)
-		}
-	}()
+	// 同步导入，把统计结果返回给客户端
+	stats, importErr := ImportSnapshotZip(db, finalPath, mediaRoot)
+	if importErr != nil {
+		log.Printf("[tennis] import fail: %v", importErr)
+		util.WriteJSON(w, 200, map[string]any{
+			"id": id, "fileName": fileName, "sizeBytes": n, "createdAt": now,
+			"importing": false, "error": importErr.Error(),
+		})
+		return
+	}
+	log.Printf("[tennis] import ok: %s, new=%d update=%d courts=%d partners=%d",
+		fileName, stats.RecordsNew, stats.RecordsUpdate, stats.CourtsTotal, stats.PartnersTotal)
 
 	util.WriteJSON(w, 200, map[string]any{
 		"id": id, "fileName": fileName, "sizeBytes": n, "createdAt": now,
-		"importing": true,
+		"importing": false,
+		"recordsNew": stats.RecordsNew,
+		"recordsUpdate": stats.RecordsUpdate,
+		"courtsTotal": stats.CourtsTotal,
+		"partnersTotal": stats.PartnersTotal,
 	})
 }
 
@@ -771,33 +780,119 @@ func sendFile(w http.ResponseWriter, r *http.Request, absPath, fileName string) 
 	http.ServeFile(w, r, absPath)
 }
 
-// tennisTagsList 从 records 的 type + tags 字段聚合出所有标签及使用次数。
+// tennisTagsHandler GET=列表, POST=新增
+func tennisTagsHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			var body struct {
+				Name  string `json:"name"`
+				Color string `json:"color"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "bad json", 400)
+				return
+			}
+			body.Name = strings.TrimSpace(body.Name)
+			if body.Name == "" {
+				http.Error(w, "name required", 400)
+				return
+			}
+			if body.Color == "" {
+				body.Color = "#FF9800"
+			}
+			res, err := db.Exec(`INSERT OR IGNORE INTO tags (name, color) VALUES (?, ?)`, body.Name, body.Color)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			id, _ := res.LastInsertId()
+			util.WriteJSON(w, 200, map[string]any{"id": id, "name": body.Name, "color": body.Color})
+		case http.MethodGet:
+			// 复用原来的聚合逻辑
+			tennisTagsList(db)(w, r)
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	}
+}
+
+// tennisTagsItemHandler PUT=更新, DELETE=删除
+func tennisTagsItemHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/tennis/tags/")
+		path = strings.TrimSuffix(path, "/")
+		id, err := strconv.ParseInt(path, 10, 64)
+		if err != nil {
+			http.Error(w, "invalid id", 400)
+			return
+		}
+		switch r.Method {
+		case http.MethodPut:
+			var body struct {
+				Name  string `json:"name"`
+				Color string `json:"color"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "bad json", 400)
+				return
+			}
+			if _, err := db.Exec(`UPDATE tags SET name=?, color=? WHERE id=?`,
+				strings.TrimSpace(body.Name), body.Color, id); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+		case http.MethodDelete:
+			if _, err := db.Exec(`DELETE FROM tags WHERE id=?`, id); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	}
+}
+
 func tennisTagsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query(`SELECT id, type, tags, is_cancelled FROM tennis_records`)
+		// 1. 先查独立 tags 表（手机端同步过来的）
+		type tagBase struct {
+			ID    int    `json:"id"`
+			Name  string `json:"name"`
+			Color string `json:"color"`
+		}
+		tagMap := map[string]*tagBase{}
+		if rows, err := db.Query(`SELECT id, name, color FROM tags`); err == nil {
+			for rows.Next() {
+				var id int
+				var name, color string
+				if rows.Scan(&id, &name, &color) == nil {
+					tagMap[name] = &tagBase{ID: id, Name: name, Color: color}
+				}
+			}
+			rows.Close()
+		}
+
+		// 2. 从 tennis_records 动态聚合 count
+		rows, err := db.Query(`SELECT type, tags, is_cancelled FROM tennis_records`)
 		if err != nil {
 			http.Error(w, "db error", 500)
 			return
 		}
 		defer rows.Close()
 
-		type info struct {
-			Count int   `json:"count"`
-			IDs   []int `json:"ids"`
-		}
-		agg := map[string]*info{}
-
+		counts := map[string]int{}
 		for rows.Next() {
-			var id int64
 			var tp, tgs sql.NullString
 			var cancelled int
-			if rows.Scan(&id, &tp, &tgs, &cancelled) != nil {
+			if rows.Scan(&tp, &tgs, &cancelled) != nil {
 				continue
 			}
 			if cancelled == 1 {
 				continue
 			}
-			// 从 type 和 tags 两个字段都提取，但同一条记录内去重
 			seen := map[string]bool{}
 			sources := []string{}
 			if tp.Valid && strings.TrimSpace(tp.String) != "" {
@@ -813,25 +908,33 @@ func tennisTagsList(db *sql.DB) http.HandlerFunc {
 						continue
 					}
 					seen[tag] = true
-					if _, ok := agg[tag]; !ok {
-						agg[tag] = &info{IDs: []int{}}
-					}
-					agg[tag].Count++
-					agg[tag].IDs = append(agg[tag].IDs, int(id))
+					counts[tag]++
 				}
 			}
 		}
 
-		// 排序：count DESC
+		// 3. 合并：tags 表里的全部返回 + 动态聚合里但 tags 表没有的也返回
 		type row struct {
+			ID    int    `json:"id"`
 			Name  string `json:"name"`
+			Color string `json:"color"`
 			Count int    `json:"count"`
 		}
 		list := []row{}
-		for k, v := range agg {
-			list = append(list, row{Name: k, Count: v.Count})
+		for name, base := range tagMap {
+			list = append(list, row{ID: base.ID, Name: name, Color: base.Color, Count: counts[name]})
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].Count > list[j].Count })
+		for name, cnt := range counts {
+			if _, ok := tagMap[name]; !ok {
+				list = append(list, row{ID: 0, Name: name, Color: "#FF9800", Count: cnt})
+			}
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Count != list[j].Count {
+				return list[i].Count > list[j].Count
+			}
+			return list[i].Name < list[j].Name
+		})
 
 		util.WriteJSON(w, 200, list)
 	}

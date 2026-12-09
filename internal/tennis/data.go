@@ -83,6 +83,12 @@ func InitSchema(db *sql.DB) {
 			content TEXT NOT NULL DEFAULT '',
 			summary TEXT NOT NULL DEFAULT ''
 		);`,
+
+		`CREATE TABLE IF NOT EXISTS tags (
+			id INTEGER PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			color TEXT NOT NULL DEFAULT '#FF9800'
+		);`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -141,10 +147,18 @@ func columnExists(db *sql.DB, table, col string) bool {
 }
 
 // ImportSnapshotZip 解析快照 zip，解压媒体文件并写入 DB。
-func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
+// ImportStats 导入快照后的统计信息
+type ImportStats struct {
+	RecordsNew    int `json:"recordsNew"`
+	RecordsUpdate int `json:"recordsUpdate"`
+	CourtsTotal   int `json:"courtsTotal"`
+	PartnersTotal int `json:"partnersTotal"`
+}
+
+func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStats, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return fmt.Errorf("open zip: %w", err)
+		return ImportStats{}, fmt.Errorf("open zip: %w", err)
 	}
 	defer zr.Close()
 
@@ -171,22 +185,54 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 	}
 
 	if dataJSON == nil {
-		return fmt.Errorf("data.json not found in zip")
+		return ImportStats{}, fmt.Errorf("data.json not found in zip")
 	}
 
 	var doc map[string]any
 	if err := json.Unmarshal(dataJSON, &doc); err != nil {
-		return fmt.Errorf("parse data.json: %w", err)
+		return ImportStats{}, fmt.Errorf("parse data.json: %w", err)
 	}
 
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return ImportStats{}, err
 	}
 	defer tx.Rollback()
 
-	// 1. tennis_records — 不再全表删除，INSERT OR REPLACE 自动合并
+	// 导入前先查现存 records id 集合，用来区分新增 vs 更新
+	existingIDs := map[int64]bool{}
+	if rows, err := tx.Query(`SELECT id FROM tennis_records`); err == nil {
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				existingIDs[id] = true
+			}
+		}
+		rows.Close()
+	}
+
+	stats := ImportStats{}
+
+	// 1. tennis_records — INSERT OR REPLACE，同时统计新增/更新
 	if arr, ok := doc["records"].([]any); ok {
+		// 收集 zip 里所有 id
+		zipIDs := map[int64]bool{}
+		for _, item := range arr {
+			if o, ok := item.(map[string]any); ok {
+				id := int64d(o["id"])
+				if id > 0 {
+					zipIDs[id] = true
+				}
+			}
+		}
+		for id := range zipIDs {
+			if existingIDs[id] {
+				stats.RecordsUpdate++
+			} else {
+				stats.RecordsNew++
+			}
+		}
+
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tennis_records
 			(id,timestamp,duration_minutes,court_id,partner,type,appoint_type,fee,notes,tags,
 			 match_mode,score,is_cancelled,court_name_custom,image_paths,opponent_name,
@@ -222,6 +268,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 
 	// 2. courts
 	if arr, ok := doc["courts"].([]any); ok {
+		stats.CourtsTotal = len(arr)
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO courts
 			(id,name,location,type,notes,rating,image_paths,facilities,other_tags,distance)
 			VALUES(?,?,?,?,?,?,?,?,?,?)`)
@@ -242,6 +289,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 
 	// 3. partners
 	if arr, ok := doc["partners"].([]any); ok {
+		stats.PartnersTotal = len(arr)
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO partners
 			(id,name,gender,partner_type,note)
 			VALUES(?,?,?,?,?)`)
@@ -298,7 +346,27 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 		}
 	}
 
-	return tx.Commit()
+	// 6. tags — 手机端独立标签表
+	if arr, ok := doc["tags"].([]any); ok {
+		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO tags (id,name,color) VALUES(?,?,?)`)
+		defer stmt.Close()
+		for _, item := range arr {
+			o, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			stmt.Exec(
+				int64d(o["id"]),
+				strd(o["name"]),
+				strd(o["colorHex"], "#FF9800"),
+			)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return ImportStats{}, err
+	}
+	return stats, nil
 }
 
 func rewriteTenantPaths(raw string) string {
