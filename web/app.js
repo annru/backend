@@ -7040,7 +7040,7 @@ async function renderTopics() {
                         ? `<span class="text-xl">🎬</span>`
                         : t.cover_kind === 'audio'
                         ? `<span class="text-xl">🎵</span><img src="${t.cover_url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">`
-                        : `<img src="${t.cover_url}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'">`)
+                        : `<img src="${t.cover_url}?thumb=1" class="w-full h-full object-cover" loading="lazy" decoding="async" onerror="this.style.display='none'">`)
                     : `<span class="text-xl text-gray-300">🖼️</span>`}
             </div>
             <div class="flex-1 min-w-0">
@@ -7073,7 +7073,7 @@ async function renderTopics() {
                                <img src="${t.cover_url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">
                                <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/35 text-white text-[10px]">音频专题</span>
                            </div>`
-                        : `<img src="${t.cover_url}" class="w-full h-full object-cover" loading="lazy" onerror="this.style.display='none'">`)
+                        : `<img src="${t.cover_url}?thumb=1" class="w-full h-full object-cover" loading="lazy" decoding="async" onerror="this.style.display='none'">`)
                     : `<span class="text-4xl text-gray-300">🖼️</span>`}
             </div>
             <div class="p-3">
