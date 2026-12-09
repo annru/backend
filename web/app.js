@@ -2763,11 +2763,45 @@ async function renderTennisRecords(opts = {}) {
         </div>
 
         <!-- 筛选工具栏 -->
-        <div class="bg-white rounded-xl border border-gray-100 p-4">
-            <div class="flex flex-wrap gap-4 items-end">
-                <!-- 搜索框 -->
-                <div class="flex-1 min-w-[260px]">
-                    <div class="text-xs text-gray-500 mb-1.5">搜索</div>
+        <div class="bg-white rounded-xl border border-gray-100 p-4 space-y-3">
+            <!-- 第一行：类型 chips + 右侧工具 -->
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-xs text-gray-400 mr-1">类型</span>
+                ${typeOptions.map(t => `
+                <button data-chip="type" data-value="${t}" class="chip ${state.appoint_type === t ? 'chip-active' : 'chip-normal'}">${t}</button>
+                `).join('')}
+                <div class="flex-1"></div>
+                <!-- 右侧小工具 -->
+                <div class="flex items-center gap-1.5">
+                    ${cancelledCount > 0 ? `
+                    <label class="flex items-center gap-1.5 text-sm text-gray-500 cursor-pointer select-none">
+                        <input type="checkbox" id="toggleCancelled" ${state.showCancelled ? 'checked' : ''} class="rounded border-gray-300">
+                        含取消
+                    </label>` : ''}
+                    ${(state.keyword || state.appoint_type !== '全部' || state.tag_filter || state.showCancelled || state.court_id) ? `
+                    <button id="recReset" class="text-xs text-gray-400 hover:text-gray-600 transition px-2 py-1 rounded hover:bg-gray-100">
+                        ✕ 清除
+                    </button>` : ''}
+                </div>
+            </div>
+            <!-- 第二行：标签 chips + 搜索图标 -->
+            <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-xs text-gray-400 mr-1">标签</span>
+                <button data-chip="tag" data-value="" class="chip ${!state.tag_filter ? 'chip-active' : 'chip-normal'}">全部</button>
+                ${allTagNames.map(t => `
+                <button data-chip="tag" data-value="${escTopic(t)}" class="chip ${state.tag_filter === escTopic(t) ? 'chip-active' : 'chip-normal'}">${escTopic(t)}</button>
+                `).join('')}
+                ${state.court_id ? `
+                <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-blue-50 text-blue-600 border border-blue-100">
+                    🏟️ ${escTopic(state.court_name || courtMap[state.court_id] || '未知')}
+                    <button id="courtClear" class="w-3.5 h-3.5 rounded-full bg-blue-200 hover:bg-blue-300 text-blue-700 text-[9px] flex items-center justify-center">✕</button>
+                </span>` : ''}
+                <div class="flex-1"></div>
+                <button id="toggleSearch" class="w-8 h-8 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition" title="搜索">🔍</button>
+            </div>
+            <!-- 搜索展开区（在标签下面） -->
+            <div id="searchExpand" class="${state.keyword ? '' : 'hidden'} flex items-center gap-2">
+                <div class="flex-1 max-w-md">
                     <div class="relative">
                         <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">🔍</span>
                         <input id="recSearch" type="text" value="${state.keyword}" placeholder="搜索球友、场地、备注、比分..."
@@ -2775,41 +2809,6 @@ async function renderTennisRecords(opts = {}) {
                         ${state.keyword ? '<button id="recClear" class="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-gray-200 hover:bg-gray-300 text-gray-500 text-xs flex items-center justify-center transition">✕</button>' : ''}
                     </div>
                 </div>
-                <!-- 类型筛选 -->
-                <div>
-                    <div class="text-xs text-gray-500 mb-1.5">类型</div>
-                    <select id="recType" class="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-200 min-w-[100px]">
-                        ${typeOptions.map(t => `<option value="${t}" ${state.appoint_type === t ? 'selected' : ''}>${t}</option>`).join('')}
-                    </select>
-                </div>
-                <!-- 标签筛选 -->
-                <div>
-                    <div class="text-xs text-gray-500 mb-1.5">标签</div>
-                    <select id="recTag" class="px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-200 min-w-[120px]">
-                        <option value="">全部</option>
-                        ${allTagNames.map(t => `<option value="${escTopic(t)}" ${state.tag_filter === t ? 'selected' : ''}>${escTopic(t)}</option>`).join('')}
-                    </select>
-                </div>
-                <!-- 球场筛选（从场地列表点进来） -->
-                ${state.court_id ? `
-                <div class="flex items-center gap-1.5 pb-1">
-                    <span class="text-xs text-gray-400">场地</span>
-                    <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-blue-50 text-blue-600">
-                        🏟️ ${escTopic(state.court_name || courtMap[state.court_id] || '未知')}
-                        <button id="courtClear" class="w-4 h-4 rounded-full bg-blue-200 hover:bg-blue-300 text-blue-700 text-[10px] flex items-center justify-center">✕</button>
-                    </span>
-                </div>` : ''}
-                <!-- 显示已取消 -->
-                ${cancelledCount > 0 ? `
-                <label class="flex items-center gap-2 text-sm text-gray-600 cursor-pointer select-none pb-1">
-                    <input type="checkbox" id="toggleCancelled" ${state.showCancelled ? 'checked' : ''} class="rounded border-gray-300">
-                    包含已取消
-                </label>` : ''}
-                <!-- 重置 -->
-                ${(state.keyword || state.appoint_type !== '全部' || state.tag_filter || state.showCancelled || state.court_id) ? `
-                <button id="recReset" class="text-sm text-gray-400 hover:text-gray-600 transition pb-1">
-                    清除筛选
-                </button>` : ''}
             </div>
         </div>
     </div>
@@ -2833,6 +2832,21 @@ async function renderTennisRecords(opts = {}) {
         window.__tennisReturnScroll = document.querySelector('main').scrollTop; // 记录滚动位置（滚动容器是 main，非 window）
         location.hash = '#/tennis/detail/' + a.dataset.trid;
     });
+
+    // 🔍 图标：点击展开/收起搜索框
+    const toggleBtn = $('#toggleSearch');
+    const expandEl = $('#searchExpand');
+    if (toggleBtn && expandEl) {
+        toggleBtn.onclick = () => {
+            expandEl.classList.toggle('hidden');
+            if (!expandEl.classList.contains('hidden')) {
+                setTimeout(() => {
+                    const input = $('#recSearch');
+                    if (input) input.focus();
+                }, 50);
+            }
+        };
+    }
 
     // 搜索框（实时 + 回车）—— 中文输入法 composition 期间不触发
     const searchInput = $('#recSearch');
@@ -2875,19 +2889,17 @@ async function renderTennisRecords(opts = {}) {
         renderTennisRecords({ refocusSearch: true, caretAt: 0 });
     };
 
-    // 类型筛选
-    const typeSel = $('#recType');
-    if (typeSel) typeSel.onchange = e => {
-        state.appoint_type = e.target.value;
+    // 类型 & 标签 chips（事件委托，render 后重新绑定）
+    document.querySelectorAll('[data-chip]').forEach(btn => btn.addEventListener('click', () => {
+        const kind = btn.dataset.chip;
+        const val = btn.dataset.value;
+        if (kind === 'type') {
+            state.appoint_type = val;
+        } else if (kind === 'tag') {
+            state.tag_filter = val || '';
+        }
         renderTennisRecords();
-    };
-
-    // 标签筛选
-    const tagSel = $('#recTag');
-    if (tagSel) tagSel.onchange = e => {
-        state.tag_filter = e.target.value;
-        renderTennisRecords();
-    };
+    }));
 
     // 显示已取消
     const cb = $('#toggleCancelled');
@@ -2944,6 +2956,9 @@ async function renderTennisRecords(opts = {}) {
     // 搜索后恢复焦点和光标位置
     if (opts.refocusSearch) {
         requestAnimationFrame(() => {
+            // 确保搜索框已展开
+            const expand = $('#searchExpand');
+            if (expand) expand.classList.remove('hidden');
             const el = $('#recSearch');
             if (el) {
                 el.focus();
@@ -2953,6 +2968,24 @@ async function renderTennisRecords(opts = {}) {
         });
     }
 }
+
+// 标签配色工具：同一个标签名稳定映射到同一个颜色
+const TENNIS_TAG_PALETTE = [
+    'bg-blue-50 text-blue-600 border-blue-100',
+    'bg-green-50 text-green-600 border-green-100',
+    'bg-purple-50 text-purple-600 border-purple-100',
+    'bg-pink-50 text-pink-600 border-pink-100',
+    'bg-orange-50 text-orange-600 border-orange-100',
+    'bg-cyan-50 text-cyan-600 border-cyan-100',
+    'bg-yellow-50 text-yellow-700 border-yellow-100',
+    'bg-red-50 text-red-600 border-red-100',
+    'bg-indigo-50 text-indigo-600 border-indigo-100',
+    'bg-teal-50 text-teal-600 border-teal-100',
+];
+const tennisTagColor = name => {
+    let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return TENNIS_TAG_PALETTE[h % TENNIS_TAG_PALETTE.length];
+};
 
 function tennisRecordCard(r, courtMap, partnerGender) {
     const t = new Date(r.timestamp);
@@ -2964,6 +2997,24 @@ function tennisRecordCard(r, courtMap, partnerGender) {
         : 'bg-emerald-50 text-emerald-600';
     const atBadge = r.appoint_type ? `<span class="text-xs rounded px-1.5 py-0.5 ${atCls}">${r.appoint_type}</span>` : '';
     const score = r.score || '';
+    // 比分解析：a=自己，b=对手，每盘胜负标记 + 总体胜负
+    const scoreParsed = (() => {
+        const parts = score.split(',').map(s => s.trim()).filter(s => s.includes('-'));
+        if (!parts.length) return null;
+        let winSets = 0, loseSets = 0;
+        const sets = parts.map(s => {
+            const [a, b] = s.split('-').map(n => parseInt(n.trim()) || 0);
+            let tag = '';
+            if (a > b) { tag = '胜'; winSets++; }
+            else if (a < b) { tag = '负'; loseSets++; }
+            return { raw: s, a, b, tag };
+        });
+        const overall = winSets > loseSets ? '胜' : (winSets < loseSets ? '负' : '平');
+        return { sets, winSets, loseSets, overall };
+    })();
+    const scoreDisplay = scoreParsed ? scoreParsed.sets.map(s =>
+        `<span class="${s.tag === '胜' ? 'text-green-600' : s.tag === '负' ? 'text-red-500' : 'text-gray-500'} font-medium">${s.raw}${s.tag ? `<span class="text-[10px] ml-0.5">${s.tag}</span>` : ''}</span>`
+    ).join(' · ') : '';
     // 费用：按折扣后显示，如有折扣标原价划线
     const rawFee = r.fee || 0;
     const disc = r.discount_percentage;
@@ -2971,8 +3022,6 @@ function tennisRecordCard(r, courtMap, partnerGender) {
     const fee = rawFee > 0 ? (disc && disc < 100
         ? `<span class="text-gray-400 line-through text-xs">¥${rawFee}</span> ¥${finalFee}`
         : `¥${rawFee}`) : '';
-    const scoreParts = score.split(',').map(s => s.trim()).filter(s => s.includes('-'));
-    const scoreDisplay = scoreParts.length ? scoreParts.join(' · ') : '';
     const cancelled = r.is_cancelled;
     const cardCls = cancelled ? 'bg-gray-50 text-gray-400' : 'bg-white hover:shadow-sm';
 
@@ -2995,14 +3044,14 @@ function tennisRecordCard(r, courtMap, partnerGender) {
                 <div class="text-sm ${cancelled ? 'text-gray-400' : 'text-gray-500'} truncate">
                     🏟️ ${courtName} ${r.duration_minutes ? `· ${r.duration_minutes}分钟` : ''} ${fee ? `· ${fee}` : ''}
                 </div>
-                ${scoreDisplay ? `<div class="text-sm font-mono mt-1.5 ${cancelled ? 'text-gray-400' : 'text-gray-700'}">${scoreDisplay}</div>` : ''}
+                ${scoreDisplay ? `<div class="text-sm font-mono mt-1.5 ${cancelled ? 'text-gray-400' : ''}">${scoreDisplay}</div>` : ''}
                 ${r.notes ? `<div class="text-xs mt-1 line-clamp-1 ${cancelled ? 'text-gray-300' : 'text-gray-400'}">${r.notes}</div>` : ''}
                 ${(() => {
                     const tagStr = r.tags || r.type || '';
                     if (!tagStr) return '';
                     const parts = tagStr.split(',').map(s => s.trim()).filter(Boolean);
                     if (!parts.length) return '';
-                    return `<div class="flex flex-wrap gap-1 mt-1.5">${parts.map(t => `<span class="text-[11px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-500 ${cancelled ? 'opacity-50' : ''}">#${escTopic(t)}</span>`).join('')}</div>`;
+                    return `<div class="flex flex-wrap gap-1 mt-1.5">${parts.map(t => `<span class="text-[11px] px-1.5 py-0.5 rounded border ${tennisTagColor(t)} ${cancelled ? 'opacity-50' : ''}">#${escTopic(t)}</span>`).join('')}</div>`;
                 })()}
             </div>
         </div>
@@ -3021,7 +3070,21 @@ async function renderTennisDetail(id) {
     const imgs = (r.image_paths || '').split('\n').map(s=>s.trim()).filter(Boolean);
     const d = new Date(r.timestamp);
     const timeStr = fmtTime(r.timestamp, 'YYYY-MM-DD HH:mm');
-    const scoreParts = (r.score||'').split(',').map(s => s.trim()).filter(s => s.includes('-'));
+    // 比分解析（同列表页逻辑）
+    const scoreParsed = (() => {
+        const parts = (r.score || '').split(',').map(s => s.trim()).filter(s => s.includes('-'));
+        if (!parts.length) return null;
+        let winSets = 0, loseSets = 0;
+        const sets = parts.map(s => {
+            const [a, b] = s.split('-').map(n => parseInt(n.trim()) || 0);
+            let tag = '';
+            if (a > b) { tag = '胜'; winSets++; }
+            else if (a < b) { tag = '负'; loseSets++; }
+            return { raw: s, a, b, tag };
+        });
+        const overall = winSets > loseSets ? '胜' : (winSets < loseSets ? '负' : '平');
+        return { sets, winSets, loseSets, overall };
+    })();
 
     view.innerHTML = `
     <div class="mb-4">${(!window.__routePrevHash || window.__routePrevHash.replace(/^\//, '').startsWith('home'))
@@ -3051,10 +3114,21 @@ async function renderTennisDetail(id) {
             ${r.match_result ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球结果</div><div>${r.match_result}</div></div>` : ''}
         </div>
 
-        ${scoreParts.length ? `
+        ${scoreParsed ? `
         <div class="mb-5">
             <div class="text-xs text-gray-400 mb-1">比分</div>
-            <div class="text-sm font-mono bg-gray-50 rounded-lg p-3">${scoreParts.join('  ')}</div>
+            <div class="bg-gray-50 rounded-lg p-3">
+                <div class="flex items-center gap-2">
+                    ${scoreParsed.sets.map((s, i) => `
+                    <div class="flex flex-col items-center">
+                        <div class="text-[10px] text-gray-400 mb-0.5">第${i+1}盘</div>
+                        <div class="font-mono text-base font-semibold ${s.tag === '胜' ? 'text-green-600' : s.tag === '负' ? 'text-red-500' : 'text-gray-600'}">${s.raw}</div>
+                        ${s.tag ? `<div class="text-[10px] ${s.tag === '胜' ? 'text-green-600' : 'text-red-500'}">${s.tag}</div>` : '<div class="h-3"></div>'}
+                    </div>
+                    ${i < scoreParsed.sets.length - 1 ? '<div class="w-px h-8 bg-gray-200"></div>' : ''}
+                    `).join('')}
+                </div>
+            </div>
         </div>` : ''}
 
         ${imgs.length ? `
@@ -3068,13 +3142,14 @@ async function renderTennisDetail(id) {
             </div>
         </div>` : ''}
 
-        ${r.tags ? `<div class="mb-4"><div class="text-xs text-gray-400 mb-1">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${r.tags.split(',').map(t => t.trim()).filter(Boolean).map(t => `<span class="text-xs px-2 py-0.5 bg-blue-50 text-blue-600 rounded">#${escTopic(t)}</span>`).join('')}</div></div>` : ''}
+        ${r.tags || r.type ? `<div class="mb-4"><div class="text-xs text-gray-400 mb-1">🏷️ 标签</div><div class="flex flex-wrap gap-1.5">${((r.tags||'') + ',' + (r.type||'')).split(',').map(t => t.trim()).filter(Boolean).map(t => `<span class="text-xs px-2 py-0.5 rounded border ${tennisTagColor(t)}">#${escTopic(t)}</span>`).join('')}</div></div>` : ''}
         ${r.notes ? `<div class="mb-4"><div class="text-xs text-gray-400 mb-1">备注</div><div class="bg-gray-50 rounded-lg p-3 text-sm whitespace-pre-wrap">${r.notes}</div></div>` : ''}
     </div>`;
 
     // 图片预览
     if (imgs.length) {
-        $$('[data-pv]').forEach(img => img.onclick = () => openImagePreview(imgs, parseInt(img.dataset.pv)));
+        const previewUrls = imgs.map(p => '/api/media/stored/' + p);
+        $$('[data-pv]').forEach(img => img.onclick = () => openImagePreview(previewUrls, parseInt(img.dataset.pv)));
     }
 
     // 编辑
@@ -3222,24 +3297,27 @@ async function renderTennisTags() {
     // 标签云按钮
     const cloudHtml = tags.map(t => {
         const s = tagStyle(t.count);
-        return `<button data-tname="${t.name}"
-            class="group flex items-center gap-2 px-4 py-2.5 rounded-2xl ${s.bg} ${s.text} ${s.size} ring-1 ring-offset-1 ${s.ring} hover:shadow-lg hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200">
+        const edit = t.id ? `<span data-tedit="${t.id}" class="opacity-0 group-hover:opacity-100 text-xs text-gray-400 hover:text-gray-700 transition">✏️</span>` : '';
+        return `<div class="group inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl ${s.bg} ${s.text} ${s.size} ring-1 ring-offset-1 ${s.ring} hover:shadow-lg transition-all duration-200 cursor-pointer" data-tname="${t.name}">
             <span class="opacity-70 group-hover:opacity-100 transition">${s.emoji}</span>
             <span>${t.name}</span>
             <span class="px-1.5 py-0.5 rounded-full ${s.badge} text-xs font-bold leading-none">${t.count}</span>
-        </button>`;
+            ${edit}
+        </div>`;
     }).join('');
 
     // 统计表行
     const statsHtml = tags.map((t, i) => {
         const pct = Math.round(t.count / maxCount * 100);
-        return `<div class="flex items-center gap-4 px-4 py-2.5 hover:bg-gray-50 transition cursor-pointer" data-tname2="${t.name}">
+        const editBtn = t.id ? `<button data-tedit2="${t.id}" class="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-gray-700 text-xs px-2">✏️</button>` : '';
+        return `<div class="group flex items-center gap-4 px-4 py-2.5 hover:bg-gray-50 transition cursor-pointer" data-tname2="${t.name}">
             <div class="w-8 text-xs text-gray-400 shrink-0">#${i + 1}</div>
             <div class="w-24 text-sm font-medium text-gray-700">${t.name}</div>
             <div class="flex-1 h-2 bg-gray-100 rounded-full overflow-hidden">
                 <div class="h-full bg-gradient-to-r from-sky-400 to-indigo-500 rounded-full transition-all" style="width:${pct}%"></div>
             </div>
             <div class="w-16 text-right text-sm text-gray-500 shrink-0">${t.count} 场</div>
+            ${editBtn}
         </div>`;
     }).join('');
 
@@ -3252,12 +3330,15 @@ async function renderTennisTags() {
 
     // 完整页面（拼接而非嵌套模板字符串）
     const html = `
-    <div class="mb-6">
-        <h1 class="text-2xl font-bold mb-1">🏷️ 标签管理</h1>
-        <div class="text-sm text-gray-500">
-            从 <span class="font-semibold text-gray-700">${activeCount}</span> 场约球记录自动聚合
-            · 共 <span class="font-semibold text-gray-700">${tags.length}</span> 个标签
+    <div class="flex items-center justify-between mb-6">
+        <div>
+            <h1 class="text-2xl font-bold mb-1">🏷️ 标签管理</h1>
+            <div class="text-sm text-gray-500">
+                从 <span class="font-semibold text-gray-700">${activeCount}</span> 场约球记录自动聚合
+                · 共 <span class="font-semibold text-gray-700">${tags.length}</span> 个标签
+            </div>
         </div>
+        <button id="_addTTag" class="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90 text-sm font-medium shadow-sm">+ 新增标签</button>
     </div>
     ` + (tags.length === 0 ? emptyHtml : `
     <div class="flex items-center gap-4 mb-5 text-xs text-gray-500">
@@ -3277,6 +3358,14 @@ async function renderTennisTags() {
 
     view.innerHTML = html;
 
+    // 新增标签按钮
+    $('#_addTTag')?.addEventListener('click', () => openTennisTagEditor(null, renderTennisTags));
+
+    // 编辑按钮事件（阻止冒泡，避免触发 goSearch）
+    const findTag = id => tags.find(t => t.id == id);
+    $$('[data-tedit]').forEach(el => el.onclick = e => { e.stopPropagation(); openTennisTagEditor(findTag(el.dataset.tedit), renderTennisTags); });
+    $$('[data-tedit2]').forEach(el => el.onclick = e => { e.stopPropagation(); openTennisTagEditor(findTag(el.dataset.tedit2), renderTennisTags); });
+
     // 绑定点击 → 跳转到约球记录并自动过滤该标签
     const goSearch = name => {
         window.__tennisRecordsState = window.__tennisRecordsState || {};
@@ -3287,6 +3376,96 @@ async function renderTennisTags() {
     };
     $$('[data-tname]').forEach(b => b.onclick = () => goSearch(b.dataset.tname));
     $$('[data-tname2]').forEach(b => b.onclick = () => goSearch(b.dataset.tname2));
+}
+
+// 网球标签编辑弹窗（新增/编辑）
+function openTennisTagEditor(tag, onSaved) {
+    const root = $('#modalRoot');
+    const editing = !!tag;
+    const palette = [
+        { name: '蓝',   bg: 'bg-blue-500',   hex: '#3b82f6' },
+        { name: '绿',   bg: 'bg-green-500',  hex: '#22c55e' },
+        { name: '紫',   bg: 'bg-purple-500', hex: '#a855f7' },
+        { name: '粉',   bg: 'bg-pink-500',   hex: '#ec4899' },
+        { name: '橙',   bg: 'bg-orange-500', hex: '#f97316' },
+        { name: '青',   bg: 'bg-cyan-500',   hex: '#06b6d4' },
+        { name: '黄',   bg: 'bg-yellow-500', hex: '#eab308' },
+        { name: '红',   bg: 'bg-red-500',    hex: '#ef4444' },
+        { name: '靛',   bg: 'bg-indigo-500', hex: '#6366f1' },
+        { name: '灰',   bg: 'bg-gray-500',   hex: '#6b7280' },
+    ];
+    const selectedColor = tag?.color || '#FF9800';
+    root.innerHTML = `
+        <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onclick="event.target.id==='_ttef'&&close()">
+            <div id="_ttef" class="bg-white rounded-xl shadow-xl w-full max-w-sm overflow-hidden">
+                <div class="px-5 py-4 border-b flex items-center justify-between">
+                    <div class="text-lg font-bold">${editing ? '✏️ 编辑标签' : '➕ 新增标签'}</div>
+                    <button id="_tte_close" class="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
+                </div>
+                <div class="px-5 py-4 space-y-4">
+                    <div>
+                        <label class="block text-gray-500 text-xs mb-1">标签名称</label>
+                        <input id="_tte_name" class="w-full border rounded px-3 py-2 text-sm" value="${escTopic(tag?.name || '')}" placeholder="如：晨练、单打...">
+                    </div>
+                    <div>
+                        <label class="block text-gray-500 text-xs mb-2">标签颜色</label>
+                        <div id="_tte_colors" class="flex flex-wrap gap-2">
+                            ${palette.map(p => `<button data-hex="${p.hex}" class="w-8 h-8 rounded-full ${p.bg} ${p.hex===selectedColor?'ring-2 ring-offset-2 ring-gray-400':''} transition"></button>`).join('')}
+                        </div>
+                    </div>
+                </div>
+                <div class="px-5 py-3 border-t bg-gray-50 flex gap-2 justify-end">
+                    ${editing && tag?.id ? `<button id="_tte_del" class="px-3 py-1.5 text-sm text-red-500 hover:bg-red-50 rounded-lg">删除</button>` : ''}
+                    <button id="_tte_cancel" class="px-4 py-1.5 text-sm text-gray-600 hover:bg-gray-100 rounded-lg">取消</button>
+                    <button id="_tte_save" class="px-4 py-1.5 text-sm bg-primary text-white rounded-lg hover:opacity-90">保存</button>
+                </div>
+            </div>
+        </div>
+    `;
+    let chosenColor = selectedColor;
+    const close = () => root.innerHTML = '';
+    $('#_tte_close').onclick = close;
+    $('#_tte_cancel').onclick = close;
+
+    // 选颜色
+    $$('#_tte_colors button').forEach(btn => {
+        btn.onclick = () => {
+            chosenColor = btn.dataset.hex;
+            $$('#_tte_colors button').forEach(b => b.classList.remove('ring-2','ring-offset-2','ring-gray-400'));
+            btn.classList.add('ring-2','ring-offset-2','ring-gray-400');
+        };
+    });
+
+    // 保存
+    $('#_tte_save').onclick = async () => {
+        const name = $('#_tte_name').value.trim();
+        if (!name) { alert('请输入标签名称'); return; }
+        try {
+            if (editing) {
+                await api('PUT', `/api/tennis/tags/${tag.id}`, { name, color: chosenColor });
+            } else {
+                await api('POST', '/api/tennis/tags', { name, color: chosenColor });
+            }
+            close();
+            if (onSaved) onSaved();
+        } catch (e) {
+            alert('保存失败：' + (e.message || e));
+        }
+    };
+
+    // 删除
+    if (editing && tag?.id) {
+        $('#_tte_del').onclick = async () => {
+            if (!confirm(`确定删除标签「${tag.name}」？\n\n仅删除标签定义，不影响约球记录本身。`)) return;
+            try {
+                await api('DELETE', `/api/tennis/tags/${tag.id}`);
+                close();
+                if (onSaved) onSaved();
+            } catch (e) {
+                alert('删除失败：' + (e.message || e));
+            }
+        };
+    }
 }
 
 // ========== 比赛观看 ==========
