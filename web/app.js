@@ -4219,7 +4219,7 @@ async function renderCoachAnalysis() {
     });
 }
 
-// 球友管理（筛选 + 排序 + 统计）
+// 球友管理（约球/陪练 上下布局，各自独立筛选排序）
 async function renderTennisPartners() {
     const view = $('#view');
     const [partners, statsRaw, allRecords, allCourts] = await Promise.all([
@@ -4228,10 +4228,9 @@ async function renderTennisPartners() {
         api('GET','/api/tennis/records').catch(() => []),
         api('GET','/api/tennis/courts').catch(() => []),
     ]);
-    window.__tennisRecords = allRecords; // 给抽屉用
+    window.__tennisRecords = allRecords;
     window.__tennisCourtMap = Object.fromEntries(allCourts.map(c => [c.id, c.name]));
 
-    // 合并统计：stats 按 name 匹配 partners（都 trim + 去引号 + 小写，处理脏数据）
     const norm = s => (s || '').trim().replace(/['"`]+$/, '').replace(/^['"`]+/, '').trim().toLowerCase();
     const statsMap = {};
     statsRaw.forEach(s => { statsMap[norm(s.name)] = s; });
@@ -4240,36 +4239,11 @@ async function renderTennisPartners() {
         return { ...p, total: s.total, last_at: s.last_at };
     });
 
-    // 状态持久化
+    // 状态：约球/陪练 各自独立，没有 tab
     const state = window.__tennisPartnerState || (window.__tennisPartnerState = {
-        gender: '全部',      // 全部/男/女/未知
-        sort: 'type',        // type(默认分组) / total(次数) / recent(最近) / name
+        约球: { gender: '全部', sort: 'default' },
+        陪练: { gender: '全部', sort: 'default' },
     });
-
-    const genderOptions = ['全部', '男', '女', '未知'];
-    const sortOptions = [
-        { v: 'type',     label: '按类型分组' },
-        { v: 'total',    label: '约球次数多→少' },
-        { v: 'recent',   label: '最近约球' },
-        { v: 'name',     label: '按名字' },
-    ];
-
-    // 筛选
-    let filtered = pmerged;
-    if (state.gender === '未知') {
-        filtered = filtered.filter(p => !p.gender);
-    } else if (state.gender !== '全部') {
-        filtered = filtered.filter(p => p.gender === state.gender);
-    }
-
-    // 排序
-    if (state.sort === 'total') {
-        filtered.sort((a,b) => b.total - a.total);
-    } else if (state.sort === 'recent') {
-        filtered.sort((a,b) => b.last_at - a.last_at);
-    } else if (state.sort === 'name') {
-        filtered.sort((a,b) => a.name.localeCompare(b.name, 'zh'));
-    }
 
     const formatDate = ts => {
         if (!ts) return '从未';
@@ -4283,112 +4257,114 @@ async function renderTennisPartners() {
         return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
     };
 
-    // 渲染函数：单个球友卡片
+    // 卡片
     const genderIcon = g => g === '男' ? '♂' : g === '女' ? '♀' : '';
     const genderColor = g => g === '男' ? 'bg-blue-50 text-blue-500' : g === '女' ? 'bg-pink-50 text-pink-500' : 'bg-gray-50 text-gray-400';
     const partnerCard = p => `
     <div data-pclick="${p.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow-md transition cursor-pointer group relative">
-        <!-- hover 操作按钮 -->
         <div class="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition flex gap-1">
             <button data-pedit="${p.id}" title="编辑" class="w-7 h-7 rounded bg-gray-100 hover:bg-blue-50 hover:text-blue-600 text-gray-500 flex items-center justify-center text-sm transition">✎</button>
             <button data-pdel="${p.id}" title="删除" class="w-7 h-7 rounded bg-gray-100 hover:bg-red-50 hover:text-red-600 text-gray-500 flex items-center justify-center text-sm transition">✕</button>
         </div>
-        <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-full bg-gray-100 flex items-center justify-center font-bold text-gray-600 shrink-0">
-                ${p.name.charAt(0)}
+        <div>
+            <div class="font-medium">${p.name}</div>
+            <div class="flex items-center gap-2 mt-1 flex-wrap">
+                ${p.gender ? `<span class="text-xs rounded px-1.5 py-0.5 ${genderColor(p.gender)}">${genderIcon(p.gender)} ${p.gender}</span>` : ''}
             </div>
-            <div class="flex-1 min-w-0">
-                <div class="font-medium truncate">${p.name}</div>
-                <div class="flex items-center gap-2 mt-1 flex-wrap">
-                    ${p.gender ? `<span class="text-xs rounded px-1.5 py-0.5 ${genderColor(p.gender)}">${genderIcon(p.gender)} ${p.gender}</span>` : ''}
-                    ${p.partner_type ? `<span class="text-xs rounded px-1.5 py-0.5 ${p.partner_type === '陪练' ? 'bg-amber-50 text-amber-600' : 'bg-emerald-50 text-emerald-600'}">${p.partner_type}</span>` : ''}
-                </div>
-                <div class="flex items-center gap-3 mt-1.5 text-xs text-gray-400">
-                    <span>🏸 ${p.total}场</span>
-                    <span>🕐 ${formatDate(p.last_at)}</span>
-                </div>
-                ${p.note ? `<div class="text-xs text-gray-400 mt-1 truncate">${p.note}</div>` : ''}
+            <div class="flex items-center gap-3 mt-1.5 text-xs text-gray-400">
+                <span>🏸 ${p.total}场</span>
+                <span>🕐 ${formatDate(p.last_at)}</span>
             </div>
+            ${p.note ? `<div class="text-xs text-gray-400 mt-1 truncate">${p.note}</div>` : ''}
         </div>
     </div>`;
 
-    let contentHtml;
-    if (filtered.length === 0) {
-        contentHtml = '<div class="text-center text-gray-400 py-20">没有匹配的球友</div>';
-    } else if (state.sort === 'type') {
-        // 按类型分组
-        const groups = {};
-        filtered.forEach(p => {
-            const type = p.partner_type || '约球';
-            (groups[type] = groups[type] || []).push(p);
-        });
-        contentHtml = Object.keys(groups).map(type => `
-        <div class="mb-6">
-            <div class="flex items-center gap-2 mb-3">
-                <span class="text-lg">${type === '陪练' ? '💰' : '🎾'}</span>
-                <span class="text-sm font-semibold ${type === '陪练' ? 'text-amber-600' : 'text-emerald-600'}">${type}球友</span>
-                <span class="text-xs text-gray-300 font-normal">· ${groups[type].length}人</span>
+    // 渲染一个分组块（标题 + 筛选按钮 + 卡片网格）
+    const renderGroup = (type, emoji, titleColor, addBtnColor) => {
+        const st = state[type];
+        let filtered = pmerged.filter(p => (p.partner_type || '约球') === type);
+        if (st.gender !== '全部') filtered = filtered.filter(p => p.gender === st.gender);
+        if (st.sort === 'total') filtered.sort((a,b) => b.total - a.total);
+
+        const genderActive = st.gender !== '全部';
+        const sortActive = st.sort === 'total';
+
+        const cards = filtered.length === 0
+            ? `<div class="text-center text-gray-400 py-8 col-span-full">暂无${type}球友</div>`
+            : filtered.map(partnerCard).join('');
+
+        // 性别循环按钮内容
+        let gcLabel;
+        if (st.gender === '全部') gcLabel = `<span class="text-blue-500">♂</span><span class="text-pink-500">♀</span> 全部`;
+        else if (st.gender === '男') gcLabel = `<span class="text-blue-500">♂</span> 男`;
+        else gcLabel = `<span class="text-pink-500">♀</span> 女`;
+
+        return `
+        <div class="mb-6" data-group="${type}">
+            <!-- 标题 + 筛选 -->
+            <div class="flex items-center justify-between mb-2">
+                <div class="flex items-center gap-2">
+                    <span class="text-lg">${emoji}</span>
+                    <span class="text-sm font-semibold ${titleColor}">${type}球友</span>
+                    <span class="text-xs text-gray-400">${filtered.length} 人</span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <!-- 性别循环 -->
+                    <button data-gc="${type}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border ${genderActive ? 'bg-gray-600 text-white border-gray-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}">
+                        ${gcLabel} <span class="opacity-60">⟳</span>
+                    </button>
+                    <!-- 排序循环 -->
+                    <button data-sc="${type}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border ${sortActive ? 'bg-gray-600 text-white border-gray-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}">
+                        ↕ ${sortActive ? '按次数' : '无序'} ⟳
+                    </button>
+                    <!-- 新增 -->
+                    <button data-add="${type}" class="px-2.5 py-1 text-xs rounded-md ${addBtnColor} hover:opacity-90 text-white font-medium">+</button>
+                </div>
             </div>
-            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                ${groups[type].map(partnerCard).join('')}
-            </div>
-        </div>`).join('');
-    } else {
-        // 平铺
-        contentHtml = `
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-            ${filtered.map(partnerCard).join('')}
+            <!-- 卡片网格 -->
+            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">${cards}</div>
         </div>`;
-    }
+    };
 
     view.innerHTML = `
     <div class="mb-6">
         <div class="flex items-center justify-between mb-4">
             <h1 class="text-2xl font-bold">👥 球友管理</h1>
-            <div class="flex items-center gap-3">
-                <span class="text-sm text-gray-500">
-                    显示 <span class="font-semibold text-gray-700">${filtered.length}</span> / ${partners.length}
-                </span>
-                <button data-partner-add class="px-3 py-1.5 text-sm rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium transition">
-                    + 新增球友
-                </button>
-            </div>
-        </div>
-        <div class="bg-white rounded-xl border border-gray-100 p-4 flex flex-wrap gap-4 items-end">
-            <!-- 性别筛选 -->
-            <div>
-                <div class="text-xs text-gray-500 mb-1.5">性别</div>
-                <div class="inline-flex rounded-lg border border-gray-200 overflow-hidden">
-                    ${genderOptions.map(g => `
-                    <button data-gender="${g}" class="px-3 py-1.5 text-sm transition ${state.gender === g ? 'bg-gray-900 text-white' : 'text-gray-600 hover:bg-gray-50'}">${g}</button>
-                    `).join('')}
-                </div>
-            </div>
-            <!-- 排序 -->
-            <div class="flex-1 min-w-[200px]">
-                <div class="text-xs text-gray-500 mb-1.5">排序</div>
-                <select id="sortSelect" class="w-full px-3 py-1.5 border border-gray-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-gray-200">
-                    ${sortOptions.map(s => `<option value="${s.v}" ${state.sort === s.v ? 'selected' : ''}>${s.label}</option>`).join('')}
-                </select>
-            </div>
+            <button data-partner-add class="px-3 py-1.5 text-sm rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium transition">
+                + 新增球友
+            </button>
         </div>
     </div>
-    ${contentHtml}`;
+    ${renderGroup('约球', '🎾', 'text-emerald-600', 'bg-emerald-500')}
+    ${renderGroup('陪练', '💰', 'text-amber-600', 'bg-amber-500')}
+    `;
 
-    // 绑定筛选
-    $$('[data-gender]').forEach(btn => {
+    // 性别循环事件
+    $$('[data-gc]').forEach(btn => {
         btn.onclick = () => {
-            state.gender = btn.dataset.gender;
+            const type = btn.dataset.gc;
+            const order = ['全部', '男', '女'];
+            const idx = order.indexOf(state[type].gender);
+            state[type].gender = order[(idx + 1) % order.length];
             renderTennisPartners();
         };
     });
-    const sortSel = $('#sortSelect');
-    if (sortSel) sortSel.onchange = e => {
-        state.sort = e.target.value;
-        renderTennisPartners();
-    };
 
-    // 绑定编辑/删除
+    // 排序循环事件
+    $$('[data-sc]').forEach(btn => {
+        btn.onclick = () => {
+            const type = btn.dataset.sc;
+            state[type].sort = state[type].sort === 'default' ? 'total' : 'default';
+            renderTennisPartners();
+        };
+    });
+
+    // 每组的新增小按钮
+    $$('[data-add]').forEach(btn => {
+        btn.onclick = () => showPartnerModal({ id: 0, name: '', gender: '', partner_type: btn.dataset.add, note: '' });
+    });
+
+    // 编辑/删除
     $$('[data-pedit]').forEach(btn => {
         btn.onclick = e => {
             e.preventDefault(); e.stopPropagation();
@@ -4406,11 +4382,10 @@ async function renderTennisPartners() {
         };
     });
 
-    // 顶部加「新增球友」按钮
-    const addBtn = $(`[data-partner-add]`);
-    if (addBtn) addBtn.onclick = () => showPartnerModal({ id: 0, name: '', gender: '', partner_type: '约球', note: '' });
+    // 顶部新增按钮（默认约球）
+    $(`[data-partner-add]`).onclick = () => showPartnerModal({ id: 0, name: '', gender: '', partner_type: '约球', note: '' });
 
-    // 点击球友卡片 → 右侧抽屉显示约球/陪练记录
+    // 点击卡片 → 抽屉
     $$('[data-pclick]').forEach(card => {
         card.onclick = () => {
             const id = card.dataset.pclick;
