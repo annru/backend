@@ -1,0 +1,9 @@
+2026/12/10 13:43:44   ⚙️  配置文件 → E:\myProject\backend\config.json
+2026/12/10 13:43:44   📋 EMR 健康档案模块已注册
+2026/12/10 13:43:44   📁 专题管理模块已注册（源文件副本模式）
+2026/12/10 13:43:44   ⚙️  开发模式：从磁盘加载前端 → E:\myProject\backend\web
+2026/12/10 13:43:44 HomeServer v0.2.0 listening on :8080
+2026/12/10 13:43:44   网页端  → http://localhost:8080
+2026/12/10 13:43:44   STORAGE_ROOT      = E:\myProject\backend\storage
+2026/12/10 13:43:44   TENNIS_VIDEO_ROOT = 
+2026/12/10 13:43:44   AUTH_TOKEN        = disabled

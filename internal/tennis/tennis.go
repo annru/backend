@@ -7,12 +7,14 @@
 package tennis
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,11 +45,22 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 		}
 	})
 	mux.HandleFunc("/api/tennis/snapshot/latest", func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("[tennis] snapshot/latest GET from %s", r.RemoteAddr)
 		if r.Method == http.MethodGet {
-			downloadLatest(w, r, db, snapshotsDir)
+			downloadLatest(w, r, db, snapshotsDir, mediaRoot)
 		} else {
 			http.Error(w, "method not allowed", 405)
 		}
+	})
+
+	// === 实时导出：从当前 DB 打包成手机端兼容的 zip（含头像等全部媒体文件） ===
+	mux.HandleFunc("/api/tennis/export", func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("[tennis] export GET from %s", r.RemoteAddr)
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		liveExport(w, r, db, mediaRoot)
 	})
 	mux.HandleFunc("/api/tennis/snapshots", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -86,6 +99,7 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 	mux.HandleFunc("/api/tennis/partners", tennisPartnersList(db))
 	mux.HandleFunc("/api/tennis/partners/", tennisPartnerOne(db))
 	mux.HandleFunc("/api/tennis/partners/stats", tennisPartnersStats(db))
+	mux.HandleFunc("/api/tennis/partners/avatar/", partnerAvatarUpload(db, mediaRoot))
 
 	// === 视频元信息 ===
 	mux.HandleFunc("/api/tennis/video/", func(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +171,10 @@ func initTables(db *sql.DB) {
 // ---- 快照 ----
 
 func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string, mediaRoot string) {
+	if err := os.MkdirAll(storageDir, 0755); err != nil {
+		http.Error(w, "mkdir: "+err.Error(), 500)
+		return
+	}
 	r.ParseMultipartForm(10 << 20)
 	file, header, err := r.FormFile("file")
 	if err != nil {
@@ -165,7 +183,9 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 	}
 	defer file.Close()
 
-	fileName := sanitizeName(header.Filename)
+	rawFN := header.Filename
+	fileName := sanitizeName(rawFN)
+	log.Printf("[tennis] upload rawFN=%s fileName=%s", rawFN, fileName)
 	if !strings.HasSuffix(strings.ToLower(fileName), ".zip") {
 		http.Error(w, "only .zip", 400)
 		return
@@ -189,6 +209,12 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 		http.Error(w, "rename: "+err.Error(), 500)
 		return
 	}
+	if _, err := os.Stat(finalPath); err != nil {
+		log.Printf("[tennis] ERROR: file missing after rename finalPath=%s err=%v", finalPath, err)
+		http.Error(w, "file missing after save: "+err.Error(), 500)
+		return
+	}
+	log.Printf("[tennis] saved %d bytes to %s", n, finalPath)
 
 	now := time.Now().Unix()
 	res, err := db.Exec(
@@ -200,9 +226,9 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 		return
 	}
 	id, _ := res.LastInsertId()
-	cleanupOldSnapshots(db, storageDir, "tennis", MAX_BACKUPS)
 
 	// 同步导入，把统计结果返回给客户端
+	log.Printf("[tennis] about to import zip finalPath=%s size=%d", finalPath, n)
 	stats, importErr := ImportSnapshotZip(db, finalPath, mediaRoot)
 	if importErr != nil {
 		log.Printf("[tennis] import fail: %v", importErr)
@@ -215,6 +241,9 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 	log.Printf("[tennis] import ok: %s, new=%d update=%d courts=%d partners=%d",
 		fileName, stats.RecordsNew, stats.RecordsUpdate, stats.CourtsTotal, stats.PartnersTotal)
 
+	// cleanup 放到 import 之后，避免刚写进去的新 zip 被清理掉（tennis_backup_temp.zip 这种固定文件名每次都占最新位置，刚好被 MAX_BACKUPS 清掉）
+	cleanupOldSnapshots(db, storageDir, "tennis", MAX_BACKUPS)
+
 	util.WriteJSON(w, 200, map[string]any{
 		"id": id, "fileName": fileName, "sizeBytes": n, "createdAt": now,
 		"importing": false,
@@ -225,16 +254,52 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 	})
 }
 
-func downloadLatest(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string) {
+func downloadLatest(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string, mediaRoot string) {
 	row := db.QueryRow(
 		"SELECT file_name FROM snapshots WHERE project='tennis' ORDER BY created_at DESC LIMIT 1",
 	)
 	var name string
 	if err := row.Scan(&name); err != nil {
-		http.Error(w, "no snapshots", 404)
+		// DB 里没有快照记录 → 直接实时打包
+		log.Printf("[tennis] snapshot/latest: no snapshots in DB, fallback to live export")
+		liveExport(w, r, db, mediaRoot)
 		return
 	}
-	sendFile(w, r, filepath.Join(storageDir, name), name)
+	fullPath := filepath.Join(storageDir, name)
+	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
+		// cleanup 把磁盘文件删了，DB 记录还在 → 实时打包兜底
+		log.Printf("[tennis] snapshot/latest: disk file missing (%s), fallback to live export", name)
+		liveExport(w, r, db, mediaRoot)
+		return
+	}
+	log.Printf("[tennis] snapshot/latest: serving %s", name)
+	sendFile(w, r, fullPath, name)
+}
+
+// liveExport 从当前 DB + mediaRoot 实时打包 zip 返回（供 snapshot/latest 兜底，也被 /api/tennis/export 直接调用）
+func liveExport(w http.ResponseWriter, r *http.Request, db *sql.DB, mediaRoot string) {
+	start := time.Now()
+	tmp, err := os.CreateTemp("", "tennis_export_*.zip")
+	if err != nil {
+		log.Printf("[tennis] liveExport create temp fail: %v", err)
+		http.Error(w, "create temp: "+err.Error(), 500)
+		return
+	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	defer os.Remove(tmpPath)
+
+	if err := ExportZipFromDB(db, mediaRoot, tmpPath); err != nil {
+		log.Printf("[tennis] liveExport zip fail: %v", err)
+		http.Error(w, "export: "+err.Error(), 500)
+		return
+	}
+	info, _ := os.Stat(tmpPath)
+	log.Printf("[tennis] liveExport ok: %d MB, took %v", info.Size()/1024/1024, time.Since(start))
+	fileName := fmt.Sprintf("tennis_export_%d.zip", time.Now().Unix())
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	w.Header().Set("Content-Type", "application/zip")
+	sendFile(w, r, tmpPath, fileName)
 }
 
 func downloadSnapshot(w http.ResponseWriter, r *http.Request, db *sql.DB, storageDir string, id int64) {
@@ -439,9 +504,40 @@ func tennisPartnersList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			// 新增（不指定 id，SQLite 自动分配）
-			var body map[string]any
-			json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := io.ReadAll(r.Body)
+			// 去掉 UTF-8 BOM（Windows 客户端常带）
+			raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+			body := map[string]any{}
+			if len(raw) > 0 {
+				json.Unmarshal(raw, &body)
+			}
+			// 去掉 id，让 SQLite 自动分配（POST 永远新增）
+			delete(body, "id")
+			// 默认 created_date = 当天
+			cd := ""
+			if v, ok := body["created_date"]; ok {
+				cd = fmt.Sprintf("%v", v)
+			} else if v, ok := body["createdDate"]; ok {
+				cd = fmt.Sprintf("%v", v)
+			}
+			if cd == "" {
+				cd = time.Now().Format("2006-01-02")
+			}
+			body["created_date"] = cd
+			// avatar 也兼容 camelCase → snake_case
+			if _, ok := body["avatar"]; !ok {
+				if av2, ok2 := body["avatarUrl"]; ok2 {
+					body["avatar"] = av2
+				}
+			}
 			cols, args := buildUpsert("partners", body, 0)
+			// id<=0 时不要让 buildUpsert 强行带上 id 列，让 SQLite 自增
+			if len(cols) > 0 && cols[0] == "id" {
+				if v, ok := args[0].(int64); ok && v <= 0 {
+					cols = cols[1:]
+					args = args[1:]
+				}
+			}
 			if len(cols) == 0 {
 				http.Error(w, "empty body", 400)
 				return
@@ -473,6 +569,74 @@ func tennisPartnerOne(db *sql.DB) http.HandlerFunc {
 	return tennisGenericOne(db, "partners", "/api/tennis/partners/")
 }
 
+// partnerAvatarUpload POST multipart file → 存 storage/tennis/partners/，更新 partners.avatar
+// URL: /api/tennis/partners/avatar/{id}
+func partnerAvatarUpload(db *sql.DB, mediaRoot string) http.HandlerFunc {
+	exts := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, "/api/tennis/partners/avatar/")
+		path = strings.TrimSuffix(path, "/")
+		id, err := strconv.ParseInt(path, 10, 64)
+		if err != nil {
+			http.Error(w, "invalid id", 400)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			util.WriteJSON(w, 400, map[string]string{"error": "invalid multipart: " + err.Error()})
+			return
+		}
+		var fh *multipart.FileHeader
+		if files := r.MultipartForm.File["file"]; len(files) > 0 {
+			fh = files[0]
+		} else if files := r.MultipartForm.File["files"]; len(files) > 0 {
+			fh = files[0]
+		}
+		if fh == nil {
+			util.WriteJSON(w, 400, map[string]string{"error": "no file"})
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(fh.Filename))
+		if !exts[ext] {
+			util.WriteJSON(w, 400, map[string]string{"error": "unsupported type"})
+			return
+		}
+		dir := filepath.Join(mediaRoot, "tennis", "partners")
+		os.MkdirAll(dir, 0o755)
+		name := fmt.Sprintf("partner_%d_%d%s", id, time.Now().UnixMilli(), ext)
+		src, err := fh.Open()
+		if err != nil {
+			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		dst, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			src.Close()
+			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		_, err = io.Copy(dst, src)
+		dst.Close()
+		src.Close()
+		if err != nil {
+			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		// relPath 必须以 storageRoot 为根（media.Handler 用 storageRoot 做 http.Dir 根）
+		// mediaRoot = storage/tennislog/，所以 relPath = tennislog/tennis/partners/xxx.jpg
+		relPath := "tennislog/tennis/partners/" + name
+		if _, err := db.Exec(`UPDATE partners SET avatar=? WHERE id=?`, relPath, id); err != nil {
+			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		util.WriteJSON(w, 200, map[string]string{"avatar": relPath})
+	}
+}
+
 // tennisPartnersStats 返回每个球友在 tennis_records 中的统计：总场次 + 最近一场时间
 // tennis_records.partner 字段分隔符混乱：中文顿号、英文逗号、中文逗号
 // 名字可以含空格（英文名 Hui Liu），所以空格不当分隔符
@@ -481,7 +645,8 @@ func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
 		rows, err := db.Query(`
 			SELECT partner, timestamp FROM tennis_records
 			WHERE is_cancelled = 0 AND partner != '' AND partner IS NOT NULL
-		`)
+			  AND timestamp <= ?
+		`, time.Now().UnixMilli())
 		if err != nil {
 			http.Error(w, "db error", 500)
 			return
@@ -575,57 +740,16 @@ func tennisGenericOne(db *sql.DB, table string, routePrefix string) http.Handler
 		id, _ := strconv.ParseInt(idStr, 10, 64)
 		switch r.Method {
 		case http.MethodPut, http.MethodPost:
-			var body map[string]any
-			json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := io.ReadAll(r.Body)
+			raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+			body := map[string]any{}
+			if len(raw) > 0 {
+				json.Unmarshal(raw, &body)
+			}
 			cols, args := buildUpsert(table, body, id)
 			if len(cols) == 0 {
 				http.Error(w, "empty body", 400)
 				return
-			}
-			// 记录已存在则用 UPDATE（只更新提交的列，保留 image_paths 等未提交字段）；
-			// 不存在才 INSERT。此前一律 INSERT OR REPLACE 会整行替换，把未提交字段重置为默认值，
-			// 导致网页端编辑场地/球友后图片等字段被清空。
-			var exists int
-			if err := db.QueryRow(fmt.Sprintf("SELECT 1 FROM %s WHERE id=?", table), args[0]).Scan(&exists); err == nil {
-				setCols := cols[1:] // cols[0] 是 id，用于 WHERE，不参与 SET
-				setArgs := args[1:]
-				if len(setCols) == 0 {
-					util.WriteJSON(w, 200, map[string]string{"status": "ok"})
-					return
-				}
-				sets := make([]string, len(setCols))
-				for i, c := range setCols {
-					sets[i] = c + "=?"
-				}
-				q := fmt.Sprintf("UPDATE %s SET %s WHERE id=?", table, strings.Join(sets, ","))
-				uargs := append(setArgs, args[0])
-				if _, err := db.Exec(q, uargs...); err != nil {
-					http.Error(w, "db: "+err.Error(), 500)
-					return
-				}
-				util.WriteJSON(w, 200, map[string]string{"status": "ok"})
-				return
-			}
-			// 新记录：INSERT
-			// 保护：id <= 0 时拒绝插入，防止脏数据
-			if id <= 0 {
-				http.Error(w, "invalid id", 400)
-				return
-			}
-			// 如果没传 timestamp，自动用当前时间戳（毫秒）
-			hasTS := false
-			for i, c := range cols {
-				if c == "timestamp" {
-					hasTS = true
-					if args[i] == nil {
-						args[i] = time.Now().UnixMilli()
-					}
-					break
-				}
-			}
-			if !hasTS {
-				cols = append(cols, "timestamp")
-				args = append(args, time.Now().UnixMilli())
 			}
 			qmarks := make([]string, len(cols))
 			for i := range qmarks {

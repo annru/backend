@@ -4241,35 +4241,44 @@ async function renderTennisPartners() {
 
     // 状态：约球/陪练 各自独立，没有 tab
     const state = window.__tennisPartnerState || (window.__tennisPartnerState = {
-        约球: { gender: '全部', sort: 'default' },
-        陪练: { gender: '全部', sort: 'default' },
+        约球: { gender: '全部', sort: 'last_at' },
+        陪练: { gender: '全部', sort: 'last_at' },
     });
 
     const formatDate = ts => {
         if (!ts) return '从未';
-        const d = new Date(ts);
-        const now = new Date();
-        const diffDays = Math.floor((now - d) / 86400000);
+        // 按本地日期边界比较（00:00），避免午夜前后几小时的毫秒差导致"今天/昨天"判断错误
+        const dayStart = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        const diffDays = Math.floor((dayStart(new Date()) - dayStart(new Date(ts))) / 86400000);
         if (diffDays === 0) return '今天';
         if (diffDays === 1) return '昨天';
         if (diffDays < 30) return diffDays + '天前';
         if (diffDays < 365) return Math.floor(diffDays/30) + '月前';
-        return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+        return `${new Date(ts).getFullYear()}-${String(new Date(ts).getMonth()+1).padStart(2,'0')}-${String(new Date(ts).getDate()).padStart(2,'0')}`;
     };
 
     // 卡片
     const genderIcon = g => g === '男' ? '♂' : g === '女' ? '♀' : '';
     const genderColor = g => g === '男' ? 'bg-blue-50 text-blue-500' : g === '女' ? 'bg-pink-50 text-pink-500' : 'bg-gray-50 text-gray-400';
-    const partnerCard = p => `
-    <div data-pclick="${p.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow-md transition cursor-pointer group relative">
-        <div class="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition flex gap-1">
-            <button data-pedit="${p.id}" title="编辑" class="w-7 h-7 rounded bg-gray-100 hover:bg-blue-50 hover:text-blue-600 text-gray-500 flex items-center justify-center text-sm transition">✎</button>
-            <button data-pdel="${p.id}" title="删除" class="w-7 h-7 rounded bg-gray-100 hover:bg-red-50 hover:text-red-600 text-gray-500 flex items-center justify-center text-sm transition">✕</button>
+    const partnerCard = p => {
+        const avatarUrl = p.avatar ? `/api/media/stored/${p.avatar}` : '';
+        // 有头像时右侧空间被头像占了，编辑/删除按钮挪到文字区右上角；没头像则保持原位置
+        const hasAvatar = !!avatarUrl;
+        const btnPosClass = hasAvatar
+            ? 'absolute top-2 left-2 opacity-0 group-hover:opacity-100'
+            : 'absolute top-2 right-2 opacity-0 group-hover:opacity-100';
+        return `
+    <div data-pclick="${p.id}" class="bg-white rounded-xl border border-gray-100 p-4 hover:shadow-md transition cursor-pointer group relative flex gap-3">
+        <!-- 编辑/删除按钮（用 stopPropagation 阻止冒泡，避免触发 pclick） -->
+        <div class="${btnPosClass} transition flex gap-1 z-10">
+            <button data-pedit="${p.id}" title="编辑" class="w-7 h-7 rounded bg-white/90 backdrop-blur border border-gray-200 hover:bg-blue-50 hover:text-blue-600 text-gray-500 flex items-center justify-center text-sm transition shadow-sm">✎</button>
+            <button data-pdel="${p.id}" title="删除" class="w-7 h-7 rounded bg-white/90 backdrop-blur border border-gray-200 hover:bg-red-50 hover:text-red-600 text-gray-500 flex items-center justify-center text-sm transition shadow-sm">✕</button>
         </div>
-        <div>
-            <div class="font-medium">${p.name}</div>
-            <div class="flex items-center gap-2 mt-1 flex-wrap">
-                ${p.gender ? `<span class="text-xs rounded px-1.5 py-0.5 ${genderColor(p.gender)}">${genderIcon(p.gender)} ${p.gender}</span>` : ''}
+        <div class="flex-1 min-w-0 ${hasAvatar ? 'pr-1' : ''}">
+            <div class="flex items-center gap-1.5">
+                <span class="font-medium truncate">${p.name}</span>
+                ${p.gender ? `<span class="text-xs rounded px-1.5 py-0.5 shrink-0 ${genderColor(p.gender)}">${genderIcon(p.gender)} ${p.gender}</span>` : ''}
+                ${(p.out_of_town || p.outOfTown) ? `<span class="text-xs rounded px-1.5 py-0.5 shrink-0 bg-orange-50 text-orange-500">📍 外地</span>` : ''}
             </div>
             <div class="flex items-center gap-3 mt-1.5 text-xs text-gray-400">
                 <span>🏸 ${p.total}场</span>
@@ -4277,17 +4286,43 @@ async function renderTennisPartners() {
             </div>
             ${p.note ? `<div class="text-xs text-gray-400 mt-1 truncate">${p.note}</div>` : ''}
         </div>
+        ${avatarUrl ? `<img data-pavatar="${avatarUrl}" src="${avatarUrl}" class="w-14 h-14 rounded-lg object-cover border border-gray-100 shrink-0 cursor-pointer hover:opacity-90 transition" title="点击查看大图">` : ''}
     </div>`;
+    };
+
+    // 事件委托：卡片点击 vs 头像点击（头像 stopPropagation 后单独处理）
+    view.addEventListener('click', e => {
+        // 头像 → 大图预览
+        const avatarEl = e.target.closest('[data-pavatar]');
+        if (avatarEl) {
+            e.stopPropagation();
+            const url = avatarEl.dataset.pavatar;
+            const ov = document.createElement('div');
+            ov.className = 'fixed inset-0 z-[100] bg-black/80 flex items-center justify-center p-8';
+            ov.innerHTML = `<img src="${url}" class="max-w-full max-h-full object-contain rounded-lg shadow-2xl" onclick="event.stopPropagation()">`;
+            ov.onclick = () => ov.remove();
+            document.body.appendChild(ov);
+            return;
+        }
+        // 卡片 → 球友抽屉
+        const cardEl = e.target.closest('[data-pclick]');
+        if (!cardEl) return;
+        // 编辑/删除按钮单独处理（在下面绑定），这里不处理
+    });
 
     // 渲染一个分组块（标题 + 筛选按钮 + 卡片网格）
     const renderGroup = (type, emoji, titleColor, addBtnColor) => {
         const st = state[type];
         let filtered = pmerged.filter(p => (p.partner_type || '约球') === type);
         if (st.gender !== '全部') filtered = filtered.filter(p => p.gender === st.gender);
-        if (st.sort === 'total') filtered.sort((a,b) => b.total - a.total);
 
-        const genderActive = st.gender !== '全部';
-        const sortActive = st.sort === 'total';
+        // 三种排序状态
+        if (st.sort === 'last_at') filtered.sort((a,b) => b.last_at - a.last_at);
+        else if (st.sort === 'total') filtered.sort((a,b) => b.total - a.total);
+        else if (st.sort === 'id') filtered.sort((a,b) => b.id - a.id);
+
+        const sortActive = st.sort !== 'last_at';
+        const sortLabel = st.sort === 'last_at' ? '最近打球' : st.sort === 'total' ? '按次数' : '新创建';
 
         const cards = filtered.length === 0
             ? `<div class="text-center text-gray-400 py-8 col-span-full">暂无${type}球友</div>`
@@ -4310,12 +4345,12 @@ async function renderTennisPartners() {
                 </div>
                 <div class="flex items-center gap-2">
                     <!-- 性别循环 -->
-                    <button data-gc="${type}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border ${genderActive ? 'bg-gray-600 text-white border-gray-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}">
+                    <button data-gc="${type}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border ${st.gender !== '全部' ? 'bg-gray-600 text-white border-gray-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}">
                         ${gcLabel} <span class="opacity-60">⟳</span>
                     </button>
-                    <!-- 排序循环 -->
+                    <!-- 排序循环（三种：最近打球 → 按次数 → 新创建） -->
                     <button data-sc="${type}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border ${sortActive ? 'bg-gray-600 text-white border-gray-600' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}">
-                        ↕ ${sortActive ? '按次数' : '无序'} ⟳
+                        ↕ ${sortLabel} ⟳
                     </button>
                     <!-- 新增 -->
                     <button data-add="${type}" class="px-2.5 py-1 text-xs rounded-md ${addBtnColor} hover:opacity-90 text-white font-medium">+</button>
@@ -4350,11 +4385,13 @@ async function renderTennisPartners() {
         };
     });
 
-    // 排序循环事件
+    // 排序循环事件：最近打球 → 按次数 → 新创建 → 最近打球
     $$('[data-sc]').forEach(btn => {
         btn.onclick = () => {
             const type = btn.dataset.sc;
-            state[type].sort = state[type].sort === 'default' ? 'total' : 'default';
+            const order = ['last_at', 'total', 'id'];
+            const idx = order.indexOf(state[type].sort);
+            state[type].sort = order[(idx + 1) % order.length];
             renderTennisPartners();
         };
     });
@@ -4385,9 +4422,10 @@ async function renderTennisPartners() {
     // 顶部新增按钮（默认约球）
     $(`[data-partner-add]`).onclick = () => showPartnerModal({ id: 0, name: '', gender: '', partner_type: '约球', note: '' });
 
-    // 点击卡片 → 抽屉
+    // 点击卡片 → 抽屉（排除头像/编辑/删除按钮区域）
     $$('[data-pclick]').forEach(card => {
-        card.onclick = () => {
+        card.onclick = e => {
+            if (e.target.closest('[data-pavatar]') || e.target.closest('[data-pedit]') || e.target.closest('[data-pdel]')) return;
             const id = card.dataset.pclick;
             const p = partners.find(x => String(x.id) === String(id));
             if (p) showPartnerDrawer(p, window.__tennisRecords || []);
@@ -4557,6 +4595,8 @@ function showPartnerDrawer(partner, allRecords) {
 // 球友编辑弹窗
 function showPartnerModal(p) {
     const isNew = !p.id || p.id === 0;
+    // 头像 URL 组装
+    const avatarUrl = p.avatar ? `/api/media/stored/${p.avatar}` : '';
     const modal = document.createElement('div');
     modal.className = 'modal-backdrop fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4';
     modal.innerHTML = `
@@ -4566,9 +4606,29 @@ function showPartnerModal(p) {
             <button class="text-gray-400 hover:text-gray-600 text-xl" onclick="this.closest('.modal-backdrop').remove()">✕</button>
         </div>
         <form id="partnerForm" class="p-6 space-y-4">
+            <!-- 头像上传区 -->
+            <div class="flex items-center gap-4 pb-2 border-b border-gray-100">
+                <div class="w-20 h-20 rounded-full overflow-hidden bg-gray-100 border border-gray-200 shrink-0 flex items-center justify-center" id="_avatarBox">
+                    ${avatarUrl ? `<img id="_avatarImg" src="${avatarUrl}" class="w-full h-full object-cover">` : '<span class="text-gray-300 text-2xl">📷</span>'}
+                </div>
+                <div class="flex flex-col gap-2">
+                    <label class="px-3 py-1.5 text-xs rounded-md bg-gray-100 hover:bg-gray-200 text-gray-700 cursor-pointer transition text-center">
+                        📷 选择头像
+                        <input type="file" id="_avatarInput" accept="image/*" class="hidden">
+                    </label>
+                    ${avatarUrl ? '<button type="button" id="_avatarRemove" class="px-3 py-1 text-xs rounded-md text-red-500 hover:bg-red-50 transition text-left">🗑 移除头像</button>' : ''}
+                    <span class="text-xs text-gray-400">支持 JPG/PNG，≤10MB</span>
+                </div>
+            </div>
             <div>
                 <label class="text-sm text-gray-600 block mb-1">姓名 <span class="text-red-400">*</span></label>
-                <input name="name" value="${p.name || ''}" required class="w-full px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">
+                <div class="flex items-center gap-3">
+                    <input name="name" value="${p.name || ''}" required class="flex-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">
+                    <label class="flex items-center gap-1.5 text-sm text-gray-600 shrink-0 cursor-pointer select-none">
+                        <input type="checkbox" name="out_of_town" value="1" ${(p.out_of_town || p.outOfTown) ? 'checked' : ''} class="w-4 h-4 accent-emerald-500">
+                        外地
+                    </label>
+                </div>
             </div>
             <div class="grid grid-cols-2 gap-4">
                 <div>
@@ -4588,6 +4648,10 @@ function showPartnerModal(p) {
                 </div>
             </div>
             <div>
+                <label class="text-sm text-gray-600 block mb-1">创建时间</label>
+                <input type="date" name="created_date" value="${p.created_date || p.createdDate || new Date().toISOString().slice(0,10)}" class="w-full px-3 py-2 border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">
+            </div>
+            <div>
                 <label class="text-sm text-gray-600 block mb-1">备注</label>
                 <textarea name="note" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">${p.note || ''}</textarea>
             </div>
@@ -4600,6 +4664,64 @@ function showPartnerModal(p) {
     modal.onclick = e => { if (e.target === modal) modal.remove(); };
     document.body.appendChild(modal);
 
+    // 头像上传状态（保存后用）
+    let uploadedAvatar = p.avatar || '';
+
+    // 头像文件选择
+    const avatarInput = modal.querySelector('#_avatarInput');
+    if (avatarInput) {
+        avatarInput.onchange = async () => {
+            const file = avatarInput.files[0];
+            if (!file) return;
+            if (file.size > 10 * 1024 * 1024) { alert('图片太大（超过 10MB）'); return; }
+            // 先本地预览
+            const reader = new FileReader();
+            reader.onload = ev => {
+                const box = modal.querySelector('#_avatarBox');
+                box.innerHTML = `<img src="${ev.target.result}" class="w-full h-full object-cover">`;
+            };
+            reader.readAsDataURL(file);
+            // 上传（必须有 id）
+            if (isNew) {
+                // 先保存球友拿到 id
+                alert('请先填写姓名点击"添加"保存球友，再上传头像');
+                return;
+            }
+            const fd = new FormData();
+            fd.append('file', file);
+            try {
+                modal.querySelector('button[type=submit]').disabled = true;
+                modal.querySelector('button[type=submit]').textContent = '上传中...';
+                const res = await fetch(`/api/tennis/partners/avatar/${p.id}`, { method: 'POST', body: fd });
+                if (!res.ok) throw new Error('上传失败');
+                const data = await res.json();
+                uploadedAvatar = data.avatar;
+            } catch(err) {
+                alert('头像上传失败: ' + err.message);
+            } finally {
+                modal.querySelector('button[type=submit]').disabled = false;
+                modal.querySelector('button[type=submit]').textContent = '保存';
+            }
+        };
+    }
+
+    // 移除头像
+    const removeBtn = modal.querySelector('#_avatarRemove');
+    if (removeBtn) {
+        removeBtn.onclick = async () => {
+            uploadedAvatar = '';
+            const box = modal.querySelector('#_avatarBox');
+            box.innerHTML = '<span class="text-gray-300 text-2xl">📷</span>';
+            removeBtn.remove();
+            // 同步更新数据库
+            if (!isNew) {
+                try {
+                    await api('PUT', `/api/tennis/partners/${p.id}`, { avatar: '' });
+                } catch(err) { alert('移除失败: ' + err.message); }
+            }
+        };
+    }
+
     // 绑定提交
     const form = modal.querySelector('#partnerForm');
     form.onsubmit = async e => {
@@ -4611,6 +4733,9 @@ function showPartnerModal(p) {
             gender: fd.get('gender') || '',
             partner_type: fd.get('partner_type') || '约球',
             note: fd.get('note').trim(),
+            avatar: uploadedAvatar,
+            created_date: fd.get('created_date') || '',
+            out_of_town: fd.get('out_of_town') ? 1 : 0,
         };
         if (!payload.name) return;
         const method = isNew ? 'POST' : 'PUT';

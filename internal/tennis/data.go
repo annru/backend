@@ -62,7 +62,10 @@ func InitSchema(db *sql.DB) {
 			name TEXT NOT NULL,
 			gender TEXT NOT NULL DEFAULT '',
 			partner_type TEXT NOT NULL DEFAULT '约球',
-			note TEXT NOT NULL DEFAULT ''
+			note TEXT NOT NULL DEFAULT '',
+			avatar TEXT NOT NULL DEFAULT '',
+			created_date TEXT NOT NULL DEFAULT '',
+			out_of_town INTEGER NOT NULL DEFAULT 0
 		);`,
 
 		`CREATE TABLE IF NOT EXISTS match_watching_records (
@@ -114,6 +117,9 @@ func InitSchema(db *sql.DB) {
 		{"tennis_records", "used_stringing_record_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"tennis_records", "training_intensity", "TEXT NOT NULL DEFAULT ''"},
 		{"tennis_records", "travel_minutes", "INTEGER NOT NULL DEFAULT 0"},
+		{"partners", "avatar", "TEXT NOT NULL DEFAULT ''"},
+		{"partners", "created_date", "TEXT NOT NULL DEFAULT ''"},
+		{"partners", "out_of_town", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, m := range migrations {
 		if !columnExists(db, m.table, m.col) {
@@ -178,9 +184,13 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 			continue
 		}
 		// TennisLog 的图片 zip 目录叫 images/（不是 diet 的 media/）
+		// 保留子目录结构：images/partners/xxx.jpg → media/partners/xxx.jpg
 		if strings.HasPrefix(name, "images/") {
-			dst := filepath.Join(mediaDir, filepath.Base(name))
-			extractZipFile(f, dst)
+			rel := strings.TrimPrefix(name, "images/")
+			if rel != "" && rel != name {
+				dst := filepath.Join(mediaDir, rel)
+				extractZipFile(f, dst)
+			}
 		}
 	}
 
@@ -291,17 +301,27 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 	if arr, ok := doc["partners"].([]any); ok {
 		stats.PartnersTotal = len(arr)
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO partners
-			(id,name,gender,partner_type,note)
-			VALUES(?,?,?,?,?)`)
+			(id,name,gender,partner_type,note,avatar,created_date,out_of_town)
+			VALUES(?,?,?,?,?,?,?,?)`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
 			if !ok {
 				continue
 			}
+			// 兼容 createdDate（camelCase）和 created_date（snake_case）
+			cd := strd(o["createdDate"])
+			if cd == "" {
+				cd = strd(o["created_date"])
+			}
+			ot := int64d(o["outOfTown"])
+			if ot == 0 {
+				ot = int64d(o["out_of_town"])
+			}
 			stmt.Exec(
 				int64d(o["id"]), strd(o["name"]), strd(o["gender"]),
 				strd(o["partnerType"], "约球"), strd(o["note"]),
+				strd(o["avatar"]), cd, ot,
 			)
 		}
 	}
@@ -482,4 +502,422 @@ func joinAnyPaths(v any) string {
 		return strings.Join(parts, "\n")
 	}
 	return ""
+}
+
+// ExportZipFromDB 从 DB 实时打包一个和手机端兼容的快照 zip 到目标临时文件。
+// 返回 zip 绝对路径。媒体文件统一放到 zip 的 images/ 目录。
+// 写入完成后调用方负责 os.Remove(zipPath)。
+func ExportZipFromDB(db *sql.DB, mediaRoot string, zipPath string) error {
+	var err error
+
+	// 收集媒体文件：map[zip内images/xxx路径] = 磁盘绝对路径
+	mediaFiles := map[string]string{}
+	addMedia := func(dbPath string, zipSubDir string) string {
+		// dbPath 形如 "tennislog/media/xxx.jpg"、"partners/xxx.jpg" 或 "xxx.jpg"
+		if dbPath == "" {
+			return ""
+		}
+		base := filepath.Base(dbPath)
+		if base == "" {
+			return ""
+		}
+		zipKey := filepath.ToSlash(filepath.Join("images", zipSubDir, base))
+		if _, exists := mediaFiles[zipKey]; exists {
+			return filepath.ToSlash(filepath.Join(zipSubDir, base))
+		}
+
+		// 尝试定位磁盘文件
+		var diskAbs string
+		if strings.HasPrefix(dbPath, "tennislog/") {
+			// 标准格式：tennislog/xxx → mediaRoot/xxx
+			diskAbs = filepath.Join(mediaRoot, strings.TrimPrefix(dbPath, "tennislog/"))
+		} else {
+			// 非标准：依次尝试 mediaRoot/dbPath 和 mediaRoot/media/dbPath 和 mediaRoot/media/base
+			candidates := []string{
+				filepath.Join(mediaRoot, dbPath),
+				filepath.Join(mediaRoot, "media", dbPath),
+				filepath.Join(mediaRoot, "media", base),
+			}
+			for _, c := range candidates {
+				if _, err := os.Stat(c); err == nil {
+					diskAbs = c
+					break
+				}
+			}
+		}
+		// 最后兜底：即使文件不存在也记录一个候选（export 时 Stat 会跳过）
+		if diskAbs == "" {
+			diskAbs = filepath.Join(mediaRoot, "media", base)
+		}
+		mediaFiles[zipKey] = diskAbs
+		return filepath.ToSlash(filepath.Join(zipSubDir, base))
+	}
+	addMediaMulti := func(raw string, zipSubDir string) string {
+		parts := strings.Split(raw, "\n")
+		var out []string
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			mapped := addMedia(p, zipSubDir)
+			if mapped != "" {
+				out = append(out, mapped)
+			}
+		}
+		return strings.Join(out, ",")
+	}
+
+	// 1. tennis_records
+	records := []map[string]any{}
+	if rows, qerr := db.Query(`SELECT * FROM tennis_records`); qerr == nil {
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if rows.Scan(ptrs...) != nil {
+				continue
+			}
+			row := map[string]any{}
+			for i, c := range cols {
+				row[c] = vals[i]
+			}
+			row["image_paths"] = addMediaMulti(strval(row["image_paths"]), "")
+			records = append(records, row)
+		}
+		rows.Close()
+	}
+
+	// 2. courts
+	courts := []map[string]any{}
+	if rows, qerr := db.Query(`SELECT * FROM courts`); qerr == nil {
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if rows.Scan(ptrs...) != nil {
+				continue
+			}
+			row := map[string]any{}
+			for i, c := range cols {
+				row[c] = vals[i]
+			}
+			row["image_paths"] = addMediaMulti(strval(row["image_paths"]), "")
+			courts = append(courts, row)
+		}
+		rows.Close()
+	}
+
+	// 3. partners
+	partners := []map[string]any{}
+	if rows, qerr := db.Query(`SELECT * FROM partners`); qerr == nil {
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if rows.Scan(ptrs...) != nil {
+				continue
+			}
+			row := map[string]any{}
+			for i, c := range cols {
+				row[c] = vals[i]
+			}
+			row["avatar"] = addMedia(strval(row["avatar"]), "partners")
+			partners = append(partners, row)
+		}
+		rows.Close()
+	}
+
+	// 4. tags
+	tags := []map[string]any{}
+	if rows, qerr := db.Query(`SELECT id, name, color FROM tags`); qerr == nil {
+		for rows.Next() {
+			var id int64
+			var name, color string
+			if rows.Scan(&id, &name, &color) == nil {
+				tags = append(tags, map[string]any{"id": id, "name": name, "color": color})
+			}
+		}
+		rows.Close()
+	}
+
+	// 5. match_watching_records
+	matchWatching := []map[string]any{}
+	if rows, qerr := db.Query(`SELECT * FROM match_watching_records`); qerr == nil {
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if rows.Scan(ptrs...) != nil {
+				continue
+			}
+			row := map[string]any{}
+			for i, c := range cols {
+				row[c] = vals[i]
+			}
+			row["image_paths"] = addMediaMulti(strval(row["image_paths"]), "")
+			row["cover_image_path"] = addMedia(strval(row["cover_image_path"]), "")
+			matchWatching = append(matchWatching, row)
+		}
+		rows.Close()
+	}
+
+	// 6. ai_reports
+	aiReports := []map[string]any{}
+	if rows, qerr := db.Query(`SELECT * FROM ai_reports`); qerr == nil {
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if rows.Scan(ptrs...) != nil {
+				continue
+			}
+			row := map[string]any{}
+			for i, c := range cols {
+				row[c] = vals[i]
+			}
+			aiReports = append(aiReports, row)
+		}
+		rows.Close()
+	}
+
+	// 序列化：snake_case → camelCase
+	root := map[string]any{
+		"records":            convertRecordsToJSON(records),
+		"courts":             convertCourtsToJSON(courts),
+		"partners":           convertPartnersToJSON(partners),
+		"tags":               convertTagsToJSON(tags),
+		"matchWatchingRecords": convertMatchWatchingToJSON(matchWatching),
+		"aiReports":          convertAIReportsToJSON(aiReports),
+	}
+
+	dataBytes, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal data.json: %w", err)
+	}
+
+	// 写 zip
+	f, err := os.Create(zipPath)
+	if err != nil {
+		return fmt.Errorf("create zip: %w", err)
+	}
+	defer f.Close()
+
+	zw := zip.NewWriter(f)
+	defer zw.Close()
+
+	// data.json
+	w, err := zw.Create("data.json")
+	if err != nil {
+		return err
+	}
+	if _, err = w.Write(dataBytes); err != nil {
+		return err
+	}
+
+	// media files
+	for zipKey, diskAbs := range mediaFiles {
+		if _, err := os.Stat(diskAbs); err != nil {
+			continue
+		}
+		w, err := zw.Create(zipKey)
+		if err != nil {
+			continue
+		}
+		fi, err := os.Open(diskAbs)
+		if err != nil {
+			continue
+		}
+		io.Copy(w, fi)
+		fi.Close()
+	}
+
+	return nil
+}
+
+func strval(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// ---------- snake_case → camelCase 转换 ----------
+
+func convertRecordsToJSON(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{}
+		m["id"] = toInt64(r["id"])
+		m["timestamp"] = toInt64(r["timestamp"])
+		m["durationMinutes"] = toInt64(r["duration_minutes"])
+		m["courtId"] = toInt64(r["court_id"])
+		m["partner"] = strval(r["partner"])
+		m["type"] = strval(r["type"])
+		m["appointType"] = defStr(r["appoint_type"], "约球")
+		m["fee"] = toFloat64(r["fee"])
+		m["notes"] = strval(r["notes"])
+		m["tags"] = strval(r["tags"])
+		m["matchMode"] = strval(r["match_mode"])
+		m["score"] = strval(r["score"])
+		m["isCancelled"] = toInt64(r["is_cancelled"]) == 1
+		m["courtNameCustom"] = strval(r["court_name_custom"])
+		m["imagePaths"] = strval(r["image_paths"])
+		m["opponentName"] = strval(r["opponent_name"])
+		m["transportationMode"] = defStr(r["transportation_mode"], "小电驴")
+		m["transportationFee"] = toFloat64(r["transportation_fee"])
+		m["matchParticipantCount"] = toInt64(r["match_participant_count"])
+		m["matchResult"] = strval(r["match_result"])
+		m["discountPercentage"] = toInt64(r["discount_percentage"])
+		m["usedStringingRecordId"] = toInt64(r["used_stringing_record_id"])
+		m["trainingIntensity"] = strval(r["training_intensity"])
+		m["travelMinutes"] = toInt64(r["travel_minutes"])
+		out = append(out, m)
+	}
+	return out
+}
+
+func convertCourtsToJSON(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{}
+		m["id"] = toInt64(r["id"])
+		m["name"] = strval(r["name"])
+		m["location"] = strval(r["location"])
+		m["type"] = strval(r["type"])
+		m["notes"] = strval(r["notes"])
+		m["rating"] = toInt64(r["rating"])
+		m["imagePaths"] = strval(r["image_paths"])
+		m["facilities"] = strval(r["facilities"])
+		m["otherTags"] = strval(r["other_tags"])
+		m["distance"] = strval(r["distance"])
+		out = append(out, m)
+	}
+	return out
+}
+
+func convertPartnersToJSON(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{}
+		m["id"] = toInt64(r["id"])
+		m["name"] = strval(r["name"])
+		m["gender"] = strval(r["gender"])
+		m["partnerType"] = defStr(r["partner_type"], "约球")
+		m["note"] = strval(r["note"])
+		m["avatar"] = strval(r["avatar"])
+		m["createdDate"] = strval(r["created_date"])
+		m["outOfTown"] = toInt64(r["out_of_town"])
+		out = append(out, m)
+	}
+	return out
+}
+
+func convertTagsToJSON(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{}
+		m["id"] = toInt64(r["id"])
+		m["name"] = strval(r["name"])
+		m["colorHex"] = strval(r["color"])
+		out = append(out, m)
+	}
+	return out
+}
+
+func convertMatchWatchingToJSON(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{}
+		m["id"] = toInt64(r["id"])
+		m["timestamp"] = toInt64(r["timestamp"])
+		m["title"] = strval(r["title"])
+		m["location"] = strval(r["location"])
+		m["price"] = toFloat64(r["price"])
+		m["description"] = strval(r["description"])
+		m["imagePaths"] = strval(r["image_paths"])
+		m["coverImagePath"] = strval(r["cover_image_path"])
+		m["notes"] = strval(r["notes"])
+		out = append(out, m)
+	}
+	return out
+}
+
+func convertAIReportsToJSON(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		m := map[string]any{}
+		m["id"] = toInt64(r["id"])
+		m["timestamp"] = toInt64(r["timestamp"])
+		m["content"] = strval(r["content"])
+		m["summary"] = strval(r["summary"])
+		out = append(out, m)
+	}
+	return out
+}
+
+func toInt64(v any) int64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	case []byte:
+		var i int64
+		fmt.Sscanf(string(x), "%d", &i)
+		return i
+	default:
+		return 0
+	}
+}
+
+func toFloat64(v any) float64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	default:
+		return 0
+	}
+}
+
+func defStr(v any, def string) string {
+	s := strval(v)
+	if s == "" {
+		return def
+	}
+	return s
 }

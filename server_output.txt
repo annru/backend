@@ -1,0 +1,16 @@
+﻿homeserver.exe : 2026/12/10 13:42:20   ⚙️  配置文件 → E:\myProject\backend\config.json
+所在位置 行:15 字符: 2203
++ ... utput "Killed"; & ".\homeserver.exe" > server_output.txt 2>&1; Write- ...
++                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (2026/12/10 13:4...end\config.json:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+2026/12/10 13:42:20   📋 EMR 健康档案模块已注册
+2026/12/10 13:42:20   📁 专题管理模块已注册（源文件副本模式）
+2026/12/10 13:42:20   ⚙️  开发模式：从磁盘加载前端 → E:\myProject\backend\web
+2026/12/10 13:42:20 HomeServer v0.2.0 listening on :8080
+2026/12/10 13:42:20   网页端  → http://localhost:8080
+2026/12/10 13:42:20   STORAGE_ROOT      = E:\myProject\backend\storage
+2026/12/10 13:42:20   TENNIS_VIDEO_ROOT = 
+2026/12/10 13:42:20   AUTH_TOKEN        = disabled
+📋 tickets scan: got 95, skipped 0 scan errors
