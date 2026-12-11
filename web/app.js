@@ -3274,41 +3274,33 @@ async function renderTennisDetail(id) {
         $$('[data-pv]').forEach(img => img.onclick = () => openImagePreview(previewUrls, parseInt(img.dataset.pv)));
     }
 
-    // 复制：弹框确认 → POST 新记录（日期今天、备注清空）
-    $('#tennisCopyBtn').onclick = async () => {
+    // 复制：弹编辑框，预填复制字段（日期今天、备注清空、id=0 让后端自增）
+    $('#tennisCopyBtn').onclick = () => {
         const today = new Date();
         const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-        const confirmMsg = `复制这条约球记录？\n\n球友：${r.partner || '-'}\n场地：${courtName}\n原日期：${timeStr}\n→ 新日期：今天（${today.toISOString().slice(0,10)}）\n→ 备注将清空\n\n其他字段（时长/费用/比分/标签等）保持不变。`;
-        if (!confirm(confirmMsg)) return;
-        try {
-            const body = {
-                timestamp: midnight,
-                partner: r.partner || '',
-                court_id: r.court_id || 0,
-                court_name_custom: r.court_name_custom || '',
-                appoint_type: r.appoint_type || '约球',
-                type: r.type || '',
-                duration_minutes: r.duration_minutes || 0,
-                fee: r.fee || 0,
-                discount_percentage: r.discount_percentage ?? 100,
-                score: r.score || '',
-                tags: r.tags || '',
-                notes: '',
-                is_cancelled: 0,
-                match_result: r.match_result || '',
-                match_mode: r.match_mode || '',
-                match_participant_count: r.match_participant_count || 0,
-                training_intensity: r.training_intensity || '',
-                transportation_mode: r.transportation_mode || '小电驴',
-                transportation_fee: r.transportation_fee ?? 0,
-                travel_minutes: r.travel_minutes || 0,
-            };
-            await api('POST', '/api/tennis/records', body);
-            alert('✅ 已复制为今天的新记录');
-            location.hash = '#/tennis';
-        } catch (e) {
-            alert('复制失败：' + (e.message || e));
-        }
+        openTennisEditForm({
+            id: 0,
+            timestamp: midnight,
+            partner: r.partner || '',
+            court_id: r.court_id || 0,
+            court_name_custom: r.court_name_custom || '',
+            appoint_type: r.appoint_type || '约球',
+            type: r.type || '',
+            duration_minutes: r.duration_minutes || 0,
+            fee: r.fee || 0,
+            discount_percentage: r.discount_percentage ?? 100,
+            score: r.score || '',
+            tags: r.tags || '',
+            notes: '',
+            is_cancelled: 0,
+            match_result: r.match_result || '',
+            match_mode: r.match_mode || '',
+            match_participant_count: r.match_participant_count || 0,
+            training_intensity: r.training_intensity || '',
+            transportation_mode: r.transportation_mode || '小电驴',
+            transportation_fee: r.transportation_fee ?? 0,
+            travel_minutes: r.travel_minutes || 0,
+        }, courts);
     };
     // 编辑
     $('#tennisEditBtn').onclick = () => openTennisEditForm(r, courts);
@@ -3338,16 +3330,19 @@ async function openTennisEditForm(rec, courts) {
     const initialSelected = (rec.tags || rec.type || '').split(',').map(s => s.trim()).filter(Boolean);
     const selected = new Set(initialSelected);
 
+    const isNew = !rec.id || rec.id === 0;
+    const titleText = isNew ? (rec.partner || rec.court_id ? '📋 复制约球' : '＋ 新增约球') : '✏️ 编辑约球记录';
     const root = $('#modalRoot');
     root.innerHTML = `
         <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" id="_tef">
             <div class="bg-white rounded-xl shadow-xl w-full max-w-lg overflow-hidden" onclick="event.stopPropagation()">
                 <div class="px-5 py-4 border-b flex items-center justify-between">
-                    <div class="text-lg font-bold">✏️ 编辑约球记录</div>
+                    <div class="text-lg font-bold">${titleText}</div>
                     <button id="t_edit_close" class="text-gray-400 hover:text-gray-600 text-xl leading-none">✕</button>
                 </div>
                 <div class="px-5 py-4 max-h-[70vh] overflow-y-auto">
                     <div class="grid grid-cols-2 gap-3 text-sm">
+                        <div class="col-span-2"><label class="block text-gray-500 text-xs mb-1">📅 日期</label><input id="t_edit_date" type="date" class="w-full border rounded px-2 py-1.5" value="${(rec.timestamp ? fmtTime(rec.timestamp, 'YYYY-MM-DD') : '')}"></div>
                         <div><label class="block text-gray-500 text-xs mb-1">球友</label><input id="t_edit_partner" class="w-full border rounded px-2 py-1.5" value="${escTopic(rec.partner || '')}"></div>
                         <div><label class="block text-gray-500 text-xs mb-1">场地（来自场地管理）</label>
                             <select id="t_edit_court" class="w-full border rounded px-2 py-1.5 bg-white">
@@ -3405,9 +3400,20 @@ async function openTennisEditForm(rec, courts) {
         const tagsArr = Array.from(selected);
         const tagsStr = tagsArr.join(',');
         const courtVal = $('#t_edit_court').value;
+        // 日期 input 是 YYYY-MM-DD → 转成当天 0 点 timestamp
+        const dateStr = $('#t_edit_date').value;
+        let dateTs = rec.timestamp;
+        if (dateStr) {
+            const d = new Date(dateStr + 'T00:00:00');
+            dateTs = d.getTime();
+        } else {
+            // 没填日期默认今天
+            const d = new Date();
+            dateTs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        }
         const body = {
             id: rec.id,
-            timestamp: rec.timestamp,
+            timestamp: dateTs,
             partner: $('#t_edit_partner').value.trim(),
             court_id: courtVal && courtVal !== '__custom' ? parseInt(courtVal, 10) : (rec.court_id || 0),
             court_name_custom: courtVal === '__custom' ? customCourt : (rec.court_name_custom || ''),
