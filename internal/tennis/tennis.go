@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -483,14 +484,22 @@ func tennisRecordOne(db *sql.DB) http.HandlerFunc {
 
 func tennisCourtsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query("SELECT * FROM courts ORDER BY id DESC")
-		if err != nil {
-			http.Error(w, "db error", 500)
-			return
+		switch r.Method {
+		case http.MethodGet:
+			rows, err := db.Query("SELECT * FROM courts ORDER BY id DESC")
+			if err != nil {
+				http.Error(w, "db error", 500)
+				return
+			}
+			defer rows.Close()
+			list := scanRows(rows)
+			util.WriteJSON(w, 200, list)
+		case http.MethodPost:
+			// 新增 court：复用 tennisGenericOne 的 upsert 逻辑（id=0，不传 id 列让 SQLite 自增）
+			tennisGenericOne(db, "courts", "/api/tennis/courts/")(w, r)
+		default:
+			http.Error(w, "method not allowed", 405)
 		}
-		defer rows.Close()
-		list := scanRows(rows)
-		util.WriteJSON(w, 200, list)
 	}
 }
 
@@ -735,6 +744,12 @@ func tennisPartnersStats(db *sql.DB) http.HandlerFunc {
 // table 是真实的数据库表名（如 "tennis_records"），两者不一定一致。
 func tennisGenericOne(db *sql.DB, table string, routePrefix string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[PANIC] tennisGenericOne table=%s routePrefix=%s: %v\n%s", table, routePrefix, rec, string(debug.Stack()))
+				http.Error(w, "server panic", 500)
+			}
+		}()
 		idStr := strings.TrimPrefix(r.URL.Path, routePrefix)
 		idStr = strings.TrimSuffix(idStr, "/")
 		id, _ := strconv.ParseInt(idStr, 10, 64)
@@ -837,17 +852,21 @@ func buildUpsert(table string, body map[string]any, id int64) ([]string, []any) 
 	}
 	var cols []string
 	var args []any
-	// id 始终在最前
-	cols = append(cols, "id")
-	if body["id"] != nil {
-		switch x := body["id"].(type) {
-		case float64:
-			args = append(args, int64(x))
-		default:
+	// id 处理：body 显式传了，或 URL path 解析出来非 0 → 用它；否则跳过 id 列让 SQLite 自增
+	bodyHasID := body["id"] != nil
+	useExplicitID := bodyHasID || id != 0
+	if useExplicitID {
+		cols = append(cols, "id")
+		if bodyHasID {
+			switch x := body["id"].(type) {
+			case float64:
+				args = append(args, int64(x))
+			default:
+				args = append(args, id)
+			}
+		} else {
 			args = append(args, id)
 		}
-	} else {
-		args = append(args, id)
 	}
 	// 其他字段
 	for k, v := range body {

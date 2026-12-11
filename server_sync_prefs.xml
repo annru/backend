@@ -1,0 +1,6 @@
+﻿<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="server_url">http://192.168.3.107:8080</string>
+    <boolean name="enabled" value="true" />
+    <string name="token"></string>
+</map>

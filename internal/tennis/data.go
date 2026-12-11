@@ -298,8 +298,22 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 	}
 
 	// 3. partners
+	// 注意：手机端 Room DB 里 avatar 经常是空（头像通过网页端上传直接到服务器），
+	// 导入快照时如果 zip 里 avatar 空而 DB 里已有值，必须保留 DB 的，不能覆盖。
 	if arr, ok := doc["partners"].([]any); ok {
 		stats.PartnersTotal = len(arr)
+		// 先把 DB 里已有的 partner avatar 查出来
+		existingAvatars := map[int64]string{}
+		if rows2, err := tx.Query(`SELECT id, avatar FROM partners`); err == nil {
+			for rows2.Next() {
+				var pid int64
+				var av string
+				if rows2.Scan(&pid, &av) == nil && av != "" {
+					existingAvatars[pid] = av
+				}
+			}
+			rows2.Close()
+		}
 		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO partners
 			(id,name,gender,partner_type,note,avatar,created_date,out_of_town)
 			VALUES(?,?,?,?,?,?,?,?)`)
@@ -309,6 +323,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 			if !ok {
 				continue
 			}
+			pid := int64d(o["id"])
 			// 兼容 createdDate（camelCase）和 created_date（snake_case）
 			cd := strd(o["createdDate"])
 			if cd == "" {
@@ -318,10 +333,17 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 			if ot == 0 {
 				ot = int64d(o["out_of_town"])
 			}
+			// 关键：zip 里 avatar 空 → 保留 DB 里已有的（手机端 Room DB 没同步头像）
+			avatar := strd(o["avatar"])
+			if avatar == "" {
+				if existing, ok := existingAvatars[pid]; ok {
+					avatar = existing
+				}
+			}
 			stmt.Exec(
-				int64d(o["id"]), strd(o["name"]), strd(o["gender"]),
+				pid, strd(o["name"]), strd(o["gender"]),
 				strd(o["partnerType"], "约球"), strd(o["note"]),
-				strd(o["avatar"]), cd, ot,
+				avatar, cd, ot,
 			)
 		}
 	}

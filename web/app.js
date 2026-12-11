@@ -57,8 +57,10 @@ async function route() {
     view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
     $$('.sidebar-item').forEach(a => a.classList.remove('active'));
 
+    // 先截断 query string，否则 #/diet?scene=xxx 会导致 parts[0] 含 ?
+    const pathHash = hash.split('?')[0];
     // 高亮（两级匹配：diet / diet-tags / tennis-partners）
-    const parts = hash.split('/').filter(Boolean);
+    const parts = pathHash.split('/').filter(Boolean);
     let key = parts[0] || 'diet';          // 默认只取第一级
     if (parts.length >= 2) key = parts.slice(0, 2).join('-'); // 两级拼接
     const active = $(`.sidebar-item[data-route="${key}"]`);
@@ -1641,6 +1643,12 @@ async function renderRecords(shopId) {
     const tags = await api('GET','/api/diet/tags').catch(() => []);
     const tagColorMap = Object.fromEntries(tags.map(t => [t.name, t.colorHex]));
 
+    // 读取 URL 查询参数作为筛选状态
+    const urlParams = new URLSearchParams(location.hash.split('?')[1] || '');
+    let filterScene = urlParams.get('scene') || '';   // 类型：堂食/外卖/在家做
+    let filterMeal  = urlParams.get('meal')  || '';   // 餐次：早餐/午餐/晚餐
+    let filterTag   = urlParams.get('tag')   || '';   // 标签名
+
     // 按商家筛选（来自商家管理列表的跳转）
     let shop = null;
     let records = allRecords;
@@ -1654,6 +1662,11 @@ async function renderRecords(shopId) {
         );
     }
 
+    // 前端二次筛选（三个维度）
+    if (filterScene) records = records.filter(r => r.mealScene === filterScene);
+    if (filterMeal)  records = records.filter(r => r.mealType === filterMeal);
+    if (filterTag)   records = records.filter(r => (r.tags||'').includes(filterTag));
+
     // 按日期分组
     const groups = {};
     records.forEach(r => {
@@ -1661,6 +1674,30 @@ async function renderRecords(shopId) {
         (groups[d] = groups[d] || []).push(r);
     });
     const dates = Object.keys(groups).sort((a,b) => b.localeCompare(a));
+
+    // 筛选 chip 点击 → 更新 URL query + 重新渲染
+    const sceneChips = ['在家做','堂食','外卖'];
+    const mealChips  = ['早餐','午餐','晚餐'];
+    const filterChip = (label, value, current, param) => {
+        const active = current === value;
+        const next = active ? '' : value;
+        const newUrl = new URLSearchParams();
+        if (param === 'scene') { if (next) newUrl.set('scene', next); if (filterMeal) newUrl.set('meal', filterMeal); if (filterTag) newUrl.set('tag', filterTag); }
+        if (param === 'meal')  { if (filterScene) newUrl.set('scene', filterScene); if (next) newUrl.set('meal', next); if (filterTag) newUrl.set('tag', filterTag); }
+        if (param === 'tag')   { if (filterScene) newUrl.set('scene', filterScene); if (filterMeal) newUrl.set('meal', filterMeal); if (next) newUrl.set('tag', next); }
+        const query = newUrl.toString();
+        const href = `#/diet${query ? '?' + query : ''}`;
+        return `<a href="${href}" class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium transition ${active ? 'bg-primary text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}">${label}${active ? ' ✕' : ''}</a>`;
+    };
+    const tagChips = (tags || []).map(t => {
+        const active = filterTag === t.name;
+        const sceneColor = t.colorHex || '#9E9E9E';
+        const href = `#/diet?${new URLSearchParams({...(filterScene?{scene:filterScene}:{}), ...(filterMeal?{meal:filterMeal}:{}), ...(active?{}:{tag:t.name})}).toString()}`;
+        return `<a href="${href}" class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium transition ${active ? 'text-white' : ''}" style="${active ? `background:${sceneColor}` : `background:${sceneColor}20;color:${sceneColor}`}">${t.name}${active ? ' ✕' : ''}</a>`;
+    }).join('');
+
+    const hasFilter = filterScene || filterMeal || filterTag;
+    const clearHref = `#/diet${shopId ? '/shop/' + shopId : ''}`;
 
     view.innerHTML = `
     ${!shop && window.__dashboardFrom === 'diet' ? `<a href="#/home" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回仪表盘</a>` : ''}
@@ -1672,6 +1709,29 @@ async function renderRecords(shopId) {
         </div>
         <a href="#/diet/new" class="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90 font-medium">+ 新增记录</a>
     </div>
+
+    <!-- 筛选栏（直接显示，不用弹框） -->
+    ${!shopId ? `
+    <div class="bg-white rounded-xl border border-gray-100 p-4 mb-6 space-y-3">
+        <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs text-gray-400 w-12 shrink-0">类型</span>
+            ${sceneChips.map(s => filterChip(s, s, filterScene, 'scene')).join('')}
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs text-gray-400 w-12 shrink-0">餐次</span>
+            ${mealChips.map(m => filterChip(m, m, filterMeal, 'meal')).join('')}
+        </div>
+        ${tags && tags.length ? `
+        <div class="flex items-start gap-2">
+            <span class="text-xs text-gray-400 w-12 shrink-0 pt-1">标签</span>
+            <div class="flex items-center gap-2 flex-wrap tag-chips-row max-h-8 overflow-hidden transition-all duration-200">
+                ${tagChips}
+            </div>
+            <button type="button" class="text-xs text-primary shrink-0 tag-more-btn pt-1" style="display:none" title="展开/收起">更多 ▾</button>
+        </div>` : ''}
+        ${hasFilter ? `<div class="pt-2 border-t border-gray-50"><a href="${clearHref}" class="text-xs text-gray-400 hover:text-gray-600">✕ 清除所有筛选</a></div>` : ''}
+    </div>` : ''}
+
     ${dates.map(d => `
         <div class="mb-6">
             <div class="text-sm font-semibold text-gray-400 mb-2 px-1">${d}</div>
@@ -1679,7 +1739,7 @@ async function renderRecords(shopId) {
                 ${groups[d].map(r => recordCard(r, tagColorMap)).join('')}
             </div>
         </div>
-    `).join('') || `<div class="text-center text-gray-400 py-20">${shop ? '该商家暂无饮食记录' : '暂无记录，去手机 App 添加一条吧'}</div>`}
+    `).join('') || `<div class="text-center text-gray-400 py-20">${shop ? '该商家暂无饮食记录' : (hasFilter ? '没有匹配的记录，试试清除筛选' : '暂无记录，去手机 App 添加一条吧')}</div>`}
     `;
 
     // 事件绑定
@@ -1691,6 +1751,36 @@ async function renderRecords(shopId) {
         await api('DELETE','/api/diet/records/'+a.dataset.rdel);
         route();
     });
+
+    // 标签行：检测是否溢出 → 显示"更多"按钮（等一帧让 Tailwind CDN 样式生效后再测）
+    const tagRow = $('.tag-chips-row');
+    const moreBtn = $('.tag-more-btn');
+    if (tagRow && moreBtn) {
+        const setupMore = () => {
+            void tagRow.offsetHeight; // 强制回流
+            const needsCollapse = tagRow.scrollHeight > tagRow.clientHeight + 2;
+            if (filterTag) {
+                tagRow.classList.remove('max-h-8', 'overflow-hidden');
+                moreBtn.textContent = '收起 ▴';
+                moreBtn.style.display = 'inline-flex';
+            } else if (needsCollapse) {
+                moreBtn.style.display = 'inline-flex';
+                moreBtn.textContent = '更多 ▾';
+            }
+            moreBtn.onclick = () => {
+                const isCollapsed = tagRow.classList.contains('max-h-8');
+                if (isCollapsed) {
+                    tagRow.classList.remove('max-h-8', 'overflow-hidden');
+                    moreBtn.textContent = '收起 ▴';
+                } else {
+                    tagRow.classList.add('max-h-8', 'overflow-hidden');
+                    moreBtn.textContent = '更多 ▾';
+                }
+            };
+        };
+        // 先 rAF 再保险用 setTimeout（Tailwind CDN 异步注入可能跨帧）
+        requestAnimationFrame(() => setTimeout(setupMore, 0));
+    }
 }
 
 function recordCard(r, tagColorMap) {
@@ -1710,10 +1800,13 @@ function recordCard(r, tagColorMap) {
             <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 text-xs text-gray-400 mb-1">
                     <span>${timeStr}</span>
-                    <span class="badge" style="background:${sceneColor}20;color:${sceneColor}">${r.mealScene||''}</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
+                    ${r.mealType ? `<span class="badge bg-gray-100 text-gray-700">${r.mealType}</span>` : ''}
+                    ${r.mealScene ? `<span class="badge" style="background:${sceneColor}20;color:${sceneColor}">${r.mealScene}</span>` : ''}
+                    ${r.shopName ? `<span class="badge bg-orange-50 text-orange-600">📍 ${r.shopName}</span>` : ''}
                 </div>
                 <div class="font-medium">${r.title || '(无标题)'}</div>
-                ${shopLine ? `<div class="text-sm text-gray-500 mt-0.5">${shopLine}</div>` : ''}
                 ${tags.length ? `<div class="flex flex-wrap gap-1.5 mt-2">${tags.map(t => tagPill(t, tagColorMap)).join('')}</div>` : ''}
                 ${r.description ? `<div class="text-sm text-gray-500 mt-1 line-clamp-2">${r.description}</div>` : ''}
             </div>
@@ -1726,11 +1819,13 @@ function recordCard(r, tagColorMap) {
     </div>`;
 }
 
-// 标签 badge：和手机端一致（圆角、半透明底色、同色描边）
+// 标签 badge：可点击跳转筛选
 function tagPill(name, colorMap) {
     const c = colorMap?.[name] || '#9CA3AF';
-    return `<span class="text-xs font-medium rounded-md px-2 py-0.5"
-        style="background:${c}20;color:${c};border:1px solid ${c}40">${name}</span>`;
+    const href = `#/diet?tag=${encodeURIComponent(name)}`;
+    return `<a href="${href}" class="text-xs font-medium rounded-md px-2 py-0.5 hover:opacity-80"
+        style="background:${c}20;color:${c};border:1px solid ${c}40"
+        title="点击筛选「${name}」标签">${name}</a>`;
 }
 
 // 详情弹窗
@@ -3248,16 +3343,31 @@ async function openTennisEditForm(rec, courts) {
         const tagsStr = tagsArr.join(',');
         const courtVal = $('#t_edit_court').value;
         const body = {
+            id: rec.id,
+            timestamp: rec.timestamp,
             partner: $('#t_edit_partner').value.trim(),
             court_id: courtVal && courtVal !== '__custom' ? parseInt(courtVal, 10) : (rec.court_id || 0),
-            court_name_custom: courtVal === '__custom' ? customCourt : '',
+            court_name_custom: courtVal === '__custom' ? customCourt : (rec.court_name_custom || ''),
             appoint_type: $('#t_edit_appoint').value,
-            type: tagsArr[0] || '',
+            type: tagsArr[0] || rec.type || '',
             duration_minutes: parseInt($('#t_edit_duration').value) || 0,
             fee: parseFloat($('#t_edit_fee').value) || 0,
             score: $('#t_edit_score').value.trim(),
             tags: tagsStr,
             notes: $('#t_edit_notes').value.trim(),
+            // 保留原有值的字段（前端编辑不覆盖）
+            is_cancelled: rec.is_cancelled || 0,
+            image_paths: rec.image_paths || '',
+            opponent_name: rec.opponent_name || '',
+            match_mode: rec.match_mode || '',
+            match_participant_count: rec.match_participant_count || 0,
+            match_result: rec.match_result || '',
+            discount_percentage: rec.discount_percentage ?? 100,
+            used_stringing_record_id: rec.used_stringing_record_id || 0,
+            training_intensity: rec.training_intensity || '',
+            transportation_mode: rec.transportation_mode || '小电驴',
+            transportation_fee: rec.transportation_fee ?? 0,
+            travel_minutes: rec.travel_minutes || 0,
         };
         try {
             await api('PUT', `/api/tennis/records/${rec.id}`, body);
@@ -3920,6 +4030,9 @@ async function renderTennisCourts() {
     view.innerHTML = `
     <div class="flex items-center justify-between mb-4">
         <h1 class="text-2xl font-bold">🏟️ 场地管理</h1>
+        <button id="court_add" class="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition shadow-sm">
+            <span class="text-base leading-none">➕</span> 新增场地
+        </button>
     </div>
     <div class="text-sm text-gray-400 mb-4">共 ${sorted.length} 个球场 · 按打球次数从多到少，次数相同按最近打球日期排序</div>
     ${sorted.length === 0 ? '<div class="text-center text-gray-400 py-20">暂无场地</div>' : `
@@ -3957,46 +4070,51 @@ async function renderTennisCourts() {
         const c = sorted.find(x => String(x.id) === String(b.dataset.cedit));
         if (c) showTennisCourtEditor(c);
     });
+
+    // 新增按钮 → 打开新增弹框（传 null）
+    const addBtn = $('#court_add');
+    if (addBtn) addBtn.onclick = () => showTennisCourtEditor(null);
 }
 
-// 场地编辑弹框
+// 场地编辑/新增弹框（c 为 null 时是新增）
 function showTennisCourtEditor(c) {
+    const isEdit = !!c;
     const root = $('#modalRoot');
     root.innerHTML = `
     <div class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" data-court-modal>
         <div class="bg-white rounded-2xl shadow-2xl w-[440px] max-w-[94vw] p-5">
-            <h3 class="font-bold text-lg mb-4">编辑场地</h3>
+            <h3 class="font-bold text-lg mb-4">${isEdit ? '编辑场地' : '➕ 新增场地'}</h3>
             <div class="space-y-3">
                 <div>
-                    <label class="text-xs text-gray-500 mb-1 block">名称</label>
-                    <input id="ce_name" value="${escTopic(c.name || '')}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                    <label class="text-xs text-gray-500 mb-1 block">名称 *</label>
+                    <input id="ce_name" value="${escTopic(c?.name || '')}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" placeholder="例如：XX网球场">
                 </div>
                 <div>
                     <label class="text-xs text-gray-500 mb-1 block">位置</label>
-                    <input id="ce_location" value="${escTopic(c.location || '')}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                    <input id="ce_location" value="${escTopic(c?.location || '')}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" placeholder="地址">
                 </div>
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="text-xs text-gray-500 mb-1 block">类型</label>
-                        <input id="ce_type" value="${escTopic(c.type || '')}" placeholder="室外 / 室内 / 半室内" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                        <input id="ce_type" value="${escTopic(c?.type || '')}" placeholder="室外 / 室内 / 半室内" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
                     </div>
                     <div>
                         <label class="text-xs text-gray-500 mb-1 block">评分</label>
-                        <input id="ce_rating" type="number" min="0" max="5" value="${c.rating || 0}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                        <input id="ce_rating" type="number" min="0" max="5" value="${c?.rating || 0}" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
                     </div>
                 </div>
                 <div>
                     <label class="text-xs text-gray-500 mb-1 block">设施</label>
-                    <input id="ce_facilities" value="${escTopic(c.facilities || '')}" placeholder="淋浴、停车、灯光…" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
+                    <input id="ce_facilities" value="${escTopic(c?.facilities || '')}" placeholder="淋浴、停车、灯光…" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">
                 </div>
                 <div>
                     <label class="text-xs text-gray-500 mb-1 block">备注</label>
-                    <textarea id="ce_notes" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">${escTopic(c.notes || '')}</textarea>
+                    <textarea id="ce_notes" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">${escTopic(c?.notes || '')}</textarea>
                 </div>
             </div>
             <div class="flex justify-end gap-2 mt-5">
                 <button id="ce_cancel" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>
-                <button id="ce_save" class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">保存</button>
+                <button id="ce_save" class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">${isEdit ? '保存' : '创建'}</button>
             </div>
         </div>
     </div>`;
@@ -4009,7 +4127,6 @@ function showTennisCourtEditor(c) {
         const name = $('#ce_name').value.trim();
         if (!name) { alert('名称不能为空'); return; }
         const body = {
-            id: c.id,
             name,
             location: $('#ce_location').value.trim(),
             courtType: $('#ce_type').value.trim(),
@@ -4018,7 +4135,12 @@ function showTennisCourtEditor(c) {
             notes: $('#ce_notes').value,
         };
         try {
-            await api('PUT', '/api/tennis/courts/' + c.id, body);
+            if (isEdit) {
+                body.id = c.id;
+                await api('PUT', '/api/tennis/courts/' + c.id, body);
+            } else {
+                await api('POST', '/api/tennis/courts', body);
+            }
             close();
             renderTennisCourts();
         } catch (err) {
