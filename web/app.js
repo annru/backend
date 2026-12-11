@@ -3323,8 +3323,13 @@ async function renderTennisDetail(id) {
 // 网球记录编辑弹窗
 async function openTennisEditForm(rec, courts) {
     const courtList = courts || await api('GET', '/api/tennis/courts').catch(() => []) || [];
+    const partnerList = await api('GET', '/api/tennis/partners').catch(() => []) || [];
     const matchedCourt = courtList.find(c => c.id === rec.court_id);
     const customCourt = rec.court_name_custom || '';
+    // 匹配球友：先按 id（如果有 partner_id 的话），再按名字
+    const matchedPartner = partnerList.find(p => p.id === rec.partner_id) ||
+                           partnerList.find(p => p.name === rec.partner);
+    const customPartner = rec.partner && !matchedPartner ? rec.partner : '';
     // 从标签管理拿标签列表
     const tagsRaw = await api('GET', '/api/tennis/tags').catch(() => []);
     const tagsAgg = tagsRaw.value || tagsRaw || [];
@@ -3349,7 +3354,13 @@ async function openTennisEditForm(rec, courts) {
                             <div class="flex-1"><label class="block text-gray-500 text-xs mb-1">📅 日期</label><input id="t_edit_date" type="date" class="w-full border rounded px-2 py-1.5" value="${(rec.timestamp ? fmtTime(rec.timestamp, 'YYYY-MM-DD') : '')}"></div>
                             <div class="w-28"><label class="block text-gray-500 text-xs mb-1">⏰ 时间</label><input id="t_edit_time" type="time" class="w-full border rounded px-2 py-1.5" value="${(rec.timestamp ? fmtTime(rec.timestamp, 'HH:mm') : '')}"></div>
                         </div>
-                        <div><label class="block text-gray-500 text-xs mb-1">球友</label><input id="t_edit_partner" class="w-full border rounded px-2 py-1.5" value="${escTopic(rec.partner || '')}"></div>
+                        <div><label class="block text-gray-500 text-xs mb-1">球友（来自球友管理）</label>
+                            <select id="t_edit_partner" class="w-full border rounded px-2 py-1.5 bg-white">
+                                <option value="" ${!matchedPartner && !customPartner ? 'selected' : ''}>-- 请选择球友 --</option>
+                                ${partnerList.map(p => `<option value="${escTopic(p.name)}" ${matchedPartner && matchedPartner.id === p.id ? 'selected' : ''}>${escTopic(p.name)}${p.partner_type ? `（${escTopic(p.partner_type)}）` : ''}</option>`).join('')}
+                                ${customPartner ? `<option value="__custom" selected>${escTopic(customPartner)}（自定义名字）</option>` : ''}
+                            </select>
+                        </div>
                         <div><label class="block text-gray-500 text-xs mb-1">场地（来自场地管理）</label>
                             <select id="t_edit_court" class="w-full border rounded px-2 py-1.5 bg-white">
                                 ${courtList.map(c => `<option value="${c.id}" ${!customCourt && matchedCourt && matchedCourt.id === c.id ? 'selected' : ''}>${escTopic(c.name)}</option>`).join('')}
@@ -3406,6 +3417,12 @@ async function openTennisEditForm(rec, courts) {
         const tagsArr = Array.from(selected);
         const tagsStr = tagsArr.join(',');
         const courtVal = $('#t_edit_court').value;
+        let partnerVal = $('#t_edit_partner').value.trim();
+        // 如果选了自定义入口 __custom，让用户输名字
+        if (partnerVal === '__custom') {
+            partnerVal = prompt('请输入球友名字：', customPartner || '');
+            if (!partnerVal) { alert('请选择或输入球友'); return; }
+        }
         // 日期 input YYYY-MM-DD + 时间 input HH:mm → 组合成 timestamp
         const dateStr = $('#t_edit_date').value;
         const timeStr = $('#t_edit_time').value;
@@ -3423,7 +3440,7 @@ async function openTennisEditForm(rec, courts) {
         const body = {
             id: rec.id,
             timestamp: dateTs,
-            partner: $('#t_edit_partner').value.trim(),
+            partner: partnerVal,
             court_id: courtVal && courtVal !== '__custom' ? parseInt(courtVal, 10) : (rec.court_id || 0),
             court_name_custom: courtVal === '__custom' ? customCourt : (rec.court_name_custom || ''),
             appoint_type: $('#t_edit_appoint').value,
