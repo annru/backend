@@ -145,7 +145,7 @@ func main() {
 
 	// 各项目 API
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
-	tennis.Register(mux, tennisDB, filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), filepath.Join(cfg.StorageRoot, "tennislog"))
+	tennis.Register(mux, tennisDB, filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), filepath.Join(cfg.StorageRoot, "tennislog"), cfg.FfmpegPath, cfg.FfprobePath)
 	trip.Register(mux, tennisDB, cfg.StorageRoot)
 	emr.Register(mux, dietDB, cfg.StorageRoot, emr.AIConfig{
 		BaseURL:        cfg.OpenAIBaseURL,

@@ -29,8 +29,16 @@ import (
 
 const MAX_BACKUPS = 10
 
+// ffmpeg/ffprobe 全路径（由 main.go 通过 Register 注入，避免走 PATH）
+var (
+	ffmpegPath  = "ffmpeg"
+	ffprobePath = "ffprobe"
+)
+
 // Register 注册 /api/tennis/* 路由。
-func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot string) {
+func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot string, ffmpegExe, ffprobeExe string) {
+	ffmpegPath = ffmpegExe
+	ffprobePath = ffprobeExe
 	initTables(db)
 	InitSchema(db)
 

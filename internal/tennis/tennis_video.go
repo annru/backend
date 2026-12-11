@@ -138,17 +138,16 @@ func videoLibraryList(db *sql.DB) http.HandlerFunc {
 
 func videoLibraryItem(db *sql.DB, mediaRoot string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// 提取第一段作为 id，后面可能是 /smart-cut /play 等子路径
 		idStr := strings.TrimPrefix(r.URL.Path, "/api/tennis/video-library/")
-		idStr = strings.TrimSuffix(idStr, "/")
-		if idStr == "" {
-			http.Error(w, "id required", 400)
-			return
-		}
+		parts := strings.SplitN(idStr, "/", 2)
+		idStr = parts[0]
 		id, err := strconv.ParseInt(idStr, 10, 64)
 		if err != nil {
 			http.Error(w, "bad id", 400)
 			return
 		}
+		_ = parts // 后续子路径通过 HasSuffix 判断
 
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/smart-cut"):
@@ -431,13 +430,13 @@ func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, o
 	// 先简单验证 ffmpeg 能用
 	db.Exec("UPDATE video_jobs SET step='复制原始视频（MVP 占位，Phase 4 上智能剪辑）...', progress=10 WHERE id=?", jobID)
 
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		db.Exec("UPDATE video_jobs SET state='error', step='ffmpeg not found in PATH', error=? WHERE id=?",
-			err.Error(), jobID)
+	if _, err := os.Stat(ffmpegPath); err != nil {
+		db.Exec("UPDATE video_jobs SET state='error', step='ffmpeg not found', error=? WHERE id=?",
+			ffmpegPath+": "+err.Error(), jobID)
 		return
 	}
 
-	cmd := exec.Command("ffmpeg", "-y", "-i", originalPath, "-c", "copy", outPath)
+	cmd := exec.Command(ffmpegPath, "-y", "-i", originalPath, "-c", "copy", outPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		db.Exec("UPDATE video_jobs SET state='error', step='ffmpeg failed', error=? WHERE id=?",
 			string(out), jobID)
@@ -469,7 +468,7 @@ func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, o
 // ============ 辅助函数 ============
 
 func ffprobeDuration(path string) (int64, error) {
-	cmd := exec.Command("ffprobe",
+	cmd := exec.Command(ffprobePath,
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",

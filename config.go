@@ -19,6 +19,8 @@ type Config struct {
 	OpenAIAPIKey         string `json:"openai_api_key"`
 	OpenAIModel          string `json:"openai_model"`
 	OpenAITimeoutSeconds int    `json:"openai_timeout_seconds"`
+	FfmpegPath           string `json:"ffmpeg_path"`        // ffmpeg 全路径，默认 C:\ffmpeg\bin\ffmpeg.exe
+	FfprobePath          string `json:"ffprobe_path"`       // ffprobe 全路径，默认 C:\ffmpeg\bin\ffprobe.exe
 }
 
 func loadConfig() Config {
@@ -40,6 +42,8 @@ func loadConfig() Config {
 		OpenAIAPIKey:         envOr("OPENAI_API_KEY", ""),
 		OpenAIModel:          envOr("OPENAI_MODEL", ""),
 		OpenAITimeoutSeconds: envIntOr("OPENAI_TIMEOUT_SECONDS", 120),
+		FfmpegPath:           envOr("FFMPEG_PATH", `C:\ffmpeg\bin\ffmpeg.exe`),
+		FfprobePath:          envOr("FFPROBE_PATH", `C:\ffmpeg\bin\ffprobe.exe`),
 	}
 
 	if hasFile {
@@ -72,6 +76,12 @@ func loadConfig() Config {
 		}
 		if fileCfg.OpenAITimeoutSeconds > 0 {
 			cfg.OpenAITimeoutSeconds = fileCfg.OpenAITimeoutSeconds
+		}
+		if fileCfg.FfmpegPath != "" {
+			cfg.FfmpegPath = fileCfg.FfmpegPath
+		}
+		if fileCfg.FfprobePath != "" {
+			cfg.FfprobePath = fileCfg.FfprobePath
 		}
 	}
 
