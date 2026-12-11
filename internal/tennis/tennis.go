@@ -141,6 +141,10 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 
 	// === 照片聚合（从各表的 image_paths 收集） ===
 	mux.HandleFunc("/api/tennis/photos", tennisPhotosList(db))
+
+	// === 网球视频专题（列表 + CRUD） ===
+	mux.HandleFunc("/api/tennis/video-library", videoLibraryList(db))
+	mux.HandleFunc("/api/tennis/video-library/", videoLibraryItem(db, mediaRoot))
 }
 
 func initTables(db *sql.DB) {
@@ -163,6 +167,40 @@ func initTables(db *sql.DB) {
 		created_at  INTEGER DEFAULT (strftime('%s','now'))
 	);
 	CREATE INDEX IF NOT EXISTS idx_tennis_videos_match_id ON videos(match_id);
+
+	-- 网球视频条目（列表页用，只存路径不复制文件）
+	CREATE TABLE IF NOT EXISTS tennis_videos (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		title           TEXT NOT NULL,
+		match_date      INTEGER NOT NULL DEFAULT 0,
+		partner         TEXT NOT NULL DEFAULT '',
+		court           TEXT NOT NULL DEFAULT '',
+		notes           TEXT NOT NULL DEFAULT '',
+		original_path   TEXT NOT NULL,
+		original_size   INTEGER DEFAULT 0,
+		original_duration INTEGER DEFAULT 0,
+		cut_path        TEXT NOT NULL DEFAULT '',
+		cut_size        INTEGER DEFAULT 0,
+		cut_duration    INTEGER DEFAULT 0,
+		created_at      INTEGER DEFAULT (strftime('%s','now') * 1000)
+	);
+	CREATE INDEX IF NOT EXISTS idx_tennis_videos_date ON tennis_videos(match_date DESC);
+
+	-- 智能剪辑任务
+	CREATE TABLE IF NOT EXISTS video_jobs (
+		id              TEXT PRIMARY KEY,
+		video_id        INTEGER NOT NULL,
+		state           TEXT NOT NULL,
+		progress        INTEGER DEFAULT 0,
+		step            TEXT DEFAULT '',
+		error           TEXT DEFAULT '',
+		params          TEXT NOT NULL DEFAULT '{}',
+		created_at      INTEGER,
+		started_at      INTEGER,
+		finished_at     INTEGER,
+		FOREIGN KEY (video_id) REFERENCES tennis_videos(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_video_jobs_video ON video_jobs(video_id, created_at DESC);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		log.Printf("[tennis] initTables: %v", err)
