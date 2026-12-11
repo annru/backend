@@ -2859,6 +2859,7 @@ async function renderTennisRecords(opts = {}) {
                     ${displayRecs.length} / ${activeRecs.length} 场活跃${cancelledCount > 0 ? ` · <span class="text-gray-400">已取消 ${cancelledCount} 场</span>` : ''}
                 </div>
             </div>
+            <button id="tennisAddBtn" class="px-4 py-2 bg-blue-500 hover:bg-blue-400 text-white text-sm rounded-lg transition shadow-sm">＋ 新增约球</button>
         </div>
 
         <!-- 筛选工具栏 -->
@@ -3066,6 +3067,27 @@ async function renderTennisRecords(opts = {}) {
             }
         });
     }
+
+    // 新增约球按钮
+    $('#tennisAddBtn')?.addEventListener('click', () => {
+        const today = new Date();
+        const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+        openTennisEditForm({
+            id: 0,
+            timestamp: midnight,
+            partner: '',
+            court_id: 0,
+            court_name_custom: '',
+            appoint_type: '约球',
+            duration_minutes: 0,
+            fee: 0,
+            score: '',
+            tags: '',
+            type: '',
+            notes: '',
+            is_cancelled: 0,
+        }, courts);
+    });
 }
 
 // 标签配色工具：同一个标签名稳定映射到同一个颜色
@@ -3199,6 +3221,7 @@ async function renderTennisDetail(id) {
                 </div>
             </div>
             <div class="flex items-center gap-2">
+                <button id="tennisCopyBtn" class="px-3 py-1.5 text-sm bg-yellow-50 hover:bg-yellow-100 text-yellow-700 rounded-lg transition" title="复制为新记录（日期今天、备注清空）">📋 复制</button>
                 <button id="tennisEditBtn" class="px-3 py-1.5 text-sm bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition">✏️ 编辑</button>
                 <button id="tennisDelBtn" class="px-3 py-1.5 text-sm bg-red-50 hover:bg-red-100 text-red-600 rounded-lg transition">🗑️ 删除</button>
             </div>
@@ -3251,6 +3274,42 @@ async function renderTennisDetail(id) {
         $$('[data-pv]').forEach(img => img.onclick = () => openImagePreview(previewUrls, parseInt(img.dataset.pv)));
     }
 
+    // 复制：弹框确认 → POST 新记录（日期今天、备注清空）
+    $('#tennisCopyBtn').onclick = async () => {
+        const today = new Date();
+        const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+        const confirmMsg = `复制这条约球记录？\n\n球友：${r.partner || '-'}\n场地：${courtName}\n原日期：${timeStr}\n→ 新日期：今天（${today.toISOString().slice(0,10)}）\n→ 备注将清空\n\n其他字段（时长/费用/比分/标签等）保持不变。`;
+        if (!confirm(confirmMsg)) return;
+        try {
+            const body = {
+                timestamp: midnight,
+                partner: r.partner || '',
+                court_id: r.court_id || 0,
+                court_name_custom: r.court_name_custom || '',
+                appoint_type: r.appoint_type || '约球',
+                type: r.type || '',
+                duration_minutes: r.duration_minutes || 0,
+                fee: r.fee || 0,
+                discount_percentage: r.discount_percentage ?? 100,
+                score: r.score || '',
+                tags: r.tags || '',
+                notes: '',
+                is_cancelled: 0,
+                match_result: r.match_result || '',
+                match_mode: r.match_mode || '',
+                match_participant_count: r.match_participant_count || 0,
+                training_intensity: r.training_intensity || '',
+                transportation_mode: r.transportation_mode || '小电驴',
+                transportation_fee: r.transportation_fee ?? 0,
+                travel_minutes: r.travel_minutes || 0,
+            };
+            await api('POST', '/api/tennis/records', body);
+            alert('✅ 已复制为今天的新记录');
+            location.hash = '#/tennis';
+        } catch (e) {
+            alert('复制失败：' + (e.message || e));
+        }
+    };
     // 编辑
     $('#tennisEditBtn').onclick = () => openTennisEditForm(r, courts);
     // 删除
@@ -3374,10 +3433,24 @@ async function openTennisEditForm(rec, courts) {
             travel_minutes: rec.travel_minutes || 0,
         };
         try {
-            await api('PUT', `/api/tennis/records/${rec.id}`, body);
+            let newId = rec.id;
+            if (rec.id && rec.id !== 0) {
+                await api('PUT', `/api/tennis/records/${rec.id}`, body);
+            } else {
+                // 新增：去掉 id 让后端自增，且不保留 image_paths 等继承字段
+                delete body.id;
+                delete body.image_paths;
+                delete body.used_stringing_record_id;
+                const res = await api('POST', '/api/tennis/records', body);
+                newId = res.id || res.ID || 0;
+            }
             close();
             alert('✅ 已保存');
-            renderTennisDetail(rec.id);
+            if (rec.id && rec.id !== 0) {
+                renderTennisDetail(rec.id);
+            } else {
+                location.hash = '#/tennis';
+            }
         } catch (e) {
             alert('保存失败：' + (e.message || e));
         }

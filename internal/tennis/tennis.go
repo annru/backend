@@ -511,14 +511,22 @@ func listVideos(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 
 func tennisRecordsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query("SELECT * FROM tennis_records ORDER BY timestamp DESC")
-		if err != nil {
-			http.Error(w, "db error", 500)
-			return
+		switch r.Method {
+		case http.MethodGet:
+			rows, err := db.Query("SELECT * FROM tennis_records ORDER BY timestamp DESC")
+			if err != nil {
+				http.Error(w, "db error", 500)
+				return
+			}
+			defer rows.Close()
+			list := scanRows(rows)
+			util.WriteJSON(w, 200, list)
+		case http.MethodPost:
+			// 新增：走 tennisGenericOne 但 id 为空字符串 → ParseInt → 0 → buildUpsert 跳过 id 列 → SQLite 自增
+			tennisGenericOne(db, "tennis_records", "/api/tennis/records")(w, r)
+		default:
+			http.Error(w, "method not allowed", 405)
 		}
-		defer rows.Close()
-		list := scanRows(rows)
-		util.WriteJSON(w, 200, list)
 	}
 }
 
@@ -818,11 +826,17 @@ func tennisGenericOne(db *sql.DB, table string, routePrefix string) http.Handler
 			}
 			q := fmt.Sprintf("INSERT OR REPLACE INTO %s (%s) VALUES(%s)",
 				table, strings.Join(cols, ","), strings.Join(qmarks, ","))
-			if _, err := db.Exec(q, args...); err != nil {
+			res, err := db.Exec(q, args...)
+			if err != nil {
 				http.Error(w, "db: "+err.Error(), 500)
 				return
 			}
-			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+			// 返回新插入的 id（POST 新增场景有用）
+			resp := map[string]any{"status": "ok"}
+			if newID, e := res.LastInsertId(); e == nil {
+				resp["id"] = newID
+			}
+			util.WriteJSON(w, 200, resp)
 		case http.MethodDelete:
 			db.Exec(fmt.Sprintf("DELETE FROM %s WHERE id=?", table), id)
 			util.WriteJSON(w, 200, map[string]string{"status": "deleted"})
