@@ -3277,10 +3277,13 @@ async function renderTennisDetail(id) {
     // 复制：弹编辑框，预填复制字段（日期今天、备注清空、id=0 让后端自增）
     $('#tennisCopyBtn').onclick = () => {
         const today = new Date();
-        const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+        // 日期改成今天，时间保留原记录的时分秒
+        const srcDate = r.timestamp ? new Date(r.timestamp) : new Date();
+        const copyTs = new Date(today.getFullYear(), today.getMonth(), today.getDate(),
+            srcDate.getHours(), srcDate.getMinutes(), 0).getTime();
         openTennisEditForm({
             id: 0,
-            timestamp: midnight,
+            timestamp: copyTs,
             partner: r.partner || '',
             court_id: r.court_id || 0,
             court_name_custom: r.court_name_custom || '',
@@ -3342,7 +3345,10 @@ async function openTennisEditForm(rec, courts) {
                 </div>
                 <div class="px-5 py-4 max-h-[70vh] overflow-y-auto">
                     <div class="grid grid-cols-2 gap-3 text-sm">
-                        <div class="col-span-2"><label class="block text-gray-500 text-xs mb-1">📅 日期</label><input id="t_edit_date" type="date" class="w-full border rounded px-2 py-1.5" value="${(rec.timestamp ? fmtTime(rec.timestamp, 'YYYY-MM-DD') : '')}"></div>
+                        <div class="col-span-2 flex gap-2">
+                            <div class="flex-1"><label class="block text-gray-500 text-xs mb-1">📅 日期</label><input id="t_edit_date" type="date" class="w-full border rounded px-2 py-1.5" value="${(rec.timestamp ? fmtTime(rec.timestamp, 'YYYY-MM-DD') : '')}"></div>
+                            <div class="w-28"><label class="block text-gray-500 text-xs mb-1">⏰ 时间</label><input id="t_edit_time" type="time" class="w-full border rounded px-2 py-1.5" value="${(rec.timestamp ? fmtTime(rec.timestamp, 'HH:mm') : '')}"></div>
+                        </div>
                         <div><label class="block text-gray-500 text-xs mb-1">球友</label><input id="t_edit_partner" class="w-full border rounded px-2 py-1.5" value="${escTopic(rec.partner || '')}"></div>
                         <div><label class="block text-gray-500 text-xs mb-1">场地（来自场地管理）</label>
                             <select id="t_edit_court" class="w-full border rounded px-2 py-1.5 bg-white">
@@ -3400,14 +3406,17 @@ async function openTennisEditForm(rec, courts) {
         const tagsArr = Array.from(selected);
         const tagsStr = tagsArr.join(',');
         const courtVal = $('#t_edit_court').value;
-        // 日期 input 是 YYYY-MM-DD → 转成当天 0 点 timestamp
+        // 日期 input YYYY-MM-DD + 时间 input HH:mm → 组合成 timestamp
         const dateStr = $('#t_edit_date').value;
+        const timeStr = $('#t_edit_time').value;
         let dateTs = rec.timestamp;
         if (dateStr) {
-            const d = new Date(dateStr + 'T00:00:00');
+            const hh = timeStr ? timeStr.split(':')[0] : '00';
+            const mm = timeStr ? timeStr.split(':')[1] : '00';
+            const d = new Date(`${dateStr}T${hh}:${mm}:00`);
             dateTs = d.getTime();
         } else {
-            // 没填日期默认今天
+            // 没填默认今天 0 点
             const d = new Date();
             dateTs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
         }
