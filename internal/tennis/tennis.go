@@ -152,10 +152,67 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 
 	// === 照片聚合（从各表的 image_paths 收集） ===
 	mux.HandleFunc("/api/tennis/photos", tennisPhotosList(db))
+	// 网页端约球记录图片上传
+	mux.HandleFunc("/api/tennis/photos/upload", tennisPhotoUploadHandler(mediaRoot))
 
 	// === 网球视频专题（列表 + CRUD） ===
 	mux.HandleFunc("/api/tennis/video-library", videoLibraryList(db))
 	mux.HandleFunc("/api/tennis/video-library/", videoLibraryItem(db, mediaRoot))
+}
+
+// tennisPhotoUploadHandler POST /api/tennis/photos/upload — 网页端约球记录图片上传。
+// 存到 mediaRoot/tennis/photos/，返回相对 mediaRoot 的路径（前端直接写入 image_paths，换行分隔）。
+func tennisPhotoUploadHandler(mediaRoot string) http.HandlerFunc {
+	exts := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 100<<20)
+		if err := r.ParseMultipartForm(32 << 20); err != nil {
+			util.WriteJSON(w, 400, map[string]string{"error": "invalid multipart: " + err.Error()})
+			return
+		}
+		files := r.MultipartForm.File["files"]
+		if len(files) == 0 {
+			files = r.MultipartForm.File["file"]
+		}
+		if len(files) == 0 {
+			util.WriteJSON(w, 400, map[string]string{"error": "no files"})
+			return
+		}
+		dir := filepath.Join(mediaRoot, "tennis", "photos")
+		os.MkdirAll(dir, 0o755)
+		now := time.Now().UnixMilli()
+		paths := []string{}
+		for i, fh := range files {
+			ext := strings.ToLower(filepath.Ext(fh.Filename))
+			if !exts[ext] {
+				continue
+			}
+			name := fmt.Sprintf("web_%d_%d%s", now, i, ext)
+			src, err := fh.Open()
+			if err != nil {
+				continue
+			}
+			dst, err := os.Create(filepath.Join(dir, name))
+			if err != nil {
+				src.Close()
+				util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			_, err = io.Copy(dst, src)
+			dst.Close()
+			src.Close()
+			if err != nil {
+				util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			paths = append(paths, "tennis/photos/"+name)
+		}
+		util.WriteJSON(w, 200, map[string]any{"photos": paths})
+	}
 }
 
 func initTables(db *sql.DB) {

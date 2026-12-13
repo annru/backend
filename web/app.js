@@ -892,7 +892,8 @@ let _tripCalYear = 0;       // 当前显示年份，0 = 未初始化（取今年
 let _tripCalTickets = null; // 切换年份时复用，不重复拉取
 
 async function renderTripCalendar() {
-    _tripCalTickets = await api('GET','/api/trip/tickets').catch(() => []) || [];
+    // 只显示有效行程：已退票（refund_fee_percent 非空）的排除
+    _tripCalTickets = (await api('GET','/api/trip/tickets').catch(() => []) || []).filter(t => t.refund_fee_percent == null);
     if (!_tripCalYear) _tripCalYear = new Date().getFullYear();
     drawTripCalendar();
 }
@@ -3463,6 +3464,12 @@ async function openTennisEditForm(rec, courts) {
                             <label class="block text-gray-500 text-xs mb-1">🏷️ 标签（可多选，点一下选/取消）</label>
                             <div id="t_tag_buttons" class="flex flex-wrap gap-2"></div>
                         </div>
+                        <div class="col-span-2">
+                            <label class="block text-gray-500 text-xs mb-1">📷 图片</label>
+                            <div class="flex flex-wrap gap-2 items-center" id="t_edit_imgs"></div>
+                            <input type="file" id="t_edit_img_input" accept="image/*" multiple class="hidden">
+                            <button type="button" id="t_edit_img_btn" class="mt-2 px-3 py-1.5 text-xs border border-dashed border-gray-300 text-gray-500 rounded-lg hover:border-blue-400 hover:text-blue-500">＋ 添加图片</button>
+                        </div>
                         <div class="col-span-2"><label class="block text-gray-500 text-xs mb-1">备注</label><textarea id="t_edit_notes" rows="3" class="w-full border rounded px-2 py-1.5">${escTopic(rec.notes || '')}</textarea></div>
                     </div>
                 </div>
@@ -3491,6 +3498,35 @@ async function openTennisEditForm(rec, courts) {
         });
     }
     renderTagButtons();
+
+    // 图片管理：缩略图 + 删除 + 多选上传（image_paths 换行分隔，与详情页/手机端一致）
+    const editImages = (rec.image_paths || '').split('\n').map(s => s.trim()).filter(Boolean);
+    function renderEditImages() {
+        $('#t_edit_imgs').innerHTML = editImages.length ? editImages.map((p, i) => `
+            <div class="relative w-16 h-16">
+                <img src="/api/media/stored/${p}" class="w-16 h-16 object-cover rounded-lg border border-gray-200">
+                <button type="button" data-imgdel="${i}" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white text-xs leading-none">✕</button>
+            </div>`).join('') : '<span class="text-xs text-gray-400">暂无图片</span>';
+        $$('#t_edit_imgs [data-imgdel]').forEach(b => b.onclick = () => { editImages.splice(parseInt(b.dataset.imgdel), 1); renderEditImages(); });
+    }
+    renderEditImages();
+    $('#t_edit_img_btn').onclick = () => $('#t_edit_img_input').click();
+    $('#t_edit_img_input').onchange = async (e) => {
+        const input = e.target;
+        if (!input.files.length) return;
+        const fd = new FormData();
+        [...input.files].forEach(f => fd.append('files', f));
+        const btn = $('#t_edit_img_btn');
+        btn.textContent = '上传中…'; btn.disabled = true;
+        try {
+            const resp = await fetch('/api/tennis/photos/upload', { method: 'POST', body: fd });
+            if (!resp.ok) throw new Error(await resp.text());
+            const data = await resp.json();
+            (data.photos || []).forEach(p => editImages.push(p));
+            renderEditImages();
+        } catch (err) { alert('上传失败: ' + err.message); }
+        finally { btn.textContent = '＋ 添加图片'; btn.disabled = false; input.value = ''; }
+    };
 
     const close = () => root.innerHTML = '';
     $('#t_edit_close').onclick = close;
@@ -3535,7 +3571,7 @@ async function openTennisEditForm(rec, courts) {
             notes: $('#t_edit_notes').value.trim(),
             // 保留原有值的字段（前端编辑不覆盖）
             is_cancelled: rec.is_cancelled || 0,
-            image_paths: rec.image_paths || '',
+            image_paths: editImages.join('\n'),
             opponent_name: rec.opponent_name || '',
             match_mode: rec.match_mode || '',
             match_participant_count: rec.match_participant_count || 0,
@@ -3552,9 +3588,8 @@ async function openTennisEditForm(rec, courts) {
             if (rec.id && rec.id !== 0) {
                 await api('PUT', `/api/tennis/records/${rec.id}`, body);
             } else {
-                // 新增：去掉 id 让后端自增，且不保留 image_paths 等继承字段
+                // 新增：去掉 id 让后端自增，used_stringing_record_id 不继承
                 delete body.id;
-                delete body.image_paths;
                 delete body.used_stringing_record_id;
                 const res = await api('POST', '/api/tennis/records', body);
                 newId = res.id || res.ID || 0;
