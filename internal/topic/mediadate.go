@@ -13,7 +13,7 @@ import (
 // 优先级：照片 EXIF → 视频 mvhd → 文件修改时间。
 func mediaTakenAt(path, kind string) (int64, string) {
 	if kind == "image" {
-		if t, _ := exifMeta(path); t > 0 {
+		if t, _, _ := exifMeta(path); t > 0 {
 			return t, "exif"
 		}
 	} else if kind == "video" {
@@ -27,27 +27,27 @@ func mediaTakenAt(path, kind string) (int64, string) {
 	return 0, ""
 }
 
-// exifMeta 解析 JPEG 的 EXIF：拍摄时间（0x9003/0x0132）与方向（0x0112）。
-func exifMeta(path string) (int64, int) {
+// exifMeta 解析 JPEG 的 EXIF：拍摄时间（0x9003/0x0132）、方向（0x0112）与拍摄设备（Make/Model）。
+func exifMeta(path string) (int64, int, string) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0
+		return 0, 0, ""
 	}
 	defer f.Close()
 	br := bufio.NewReaderSize(f, 64*1024)
 
 	var hdr [2]byte
 	if _, err := io.ReadFull(br, hdr[:]); err != nil || hdr[0] != 0xFF || hdr[1] != 0xD8 {
-		return 0, 0
+		return 0, 0, ""
 	}
 	for {
 		b, err := br.ReadByte()
 		if err != nil || b != 0xFF {
-			return 0, 0
+			return 0, 0, ""
 		}
 		marker, err := br.ReadByte()
 		if err != nil {
-			return 0, 0
+			return 0, 0, ""
 		}
 		if marker == 0xFF {
 			continue
@@ -57,20 +57,20 @@ func exifMeta(path string) (int64, int) {
 			continue
 		}
 		if marker == 0xD9 || marker == 0xDA {
-			return 0, 0
+			return 0, 0, ""
 		}
 		var lenBuf [2]byte
 		if _, err := io.ReadFull(br, lenBuf[:]); err != nil {
-			return 0, 0
+			return 0, 0, ""
 		}
 		segLen := int(binary.BigEndian.Uint16(lenBuf[:])) - 2
 		if segLen <= 0 {
-			return 0, 0
+			return 0, 0, ""
 		}
 		if marker == 0xE1 && segLen <= 256*1024 {
 			seg := make([]byte, segLen)
 			if _, err := io.ReadFull(br, seg); err != nil {
-				return 0, 0
+				return 0, 0, ""
 			}
 			if len(seg) > 6 && string(seg[:6]) == "Exif\x00\x00" {
 				return parseTIFFMeta(seg[6:])
@@ -78,7 +78,7 @@ func exifMeta(path string) (int64, int) {
 			continue
 		}
 		if _, err := io.CopyN(io.Discard, br, int64(segLen)); err != nil {
-			return 0, 0
+			return 0, 0, ""
 		}
 	}
 }
@@ -90,9 +90,9 @@ type ifdEntry struct {
 	raw   []byte // 原始 4 字节值或偏移
 }
 
-func parseTIFFMeta(data []byte) (int64, int) {
+func parseTIFFMeta(data []byte) (int64, int, string) {
 	if len(data) < 8 {
-		return 0, 0
+		return 0, 0, ""
 	}
 	var order binary.ByteOrder
 	switch string(data[:2]) {
@@ -101,16 +101,17 @@ func parseTIFFMeta(data []byte) (int64, int) {
 	case "MM":
 		order = binary.BigEndian
 	default:
-		return 0, 0
+		return 0, 0, ""
 	}
 	if order.Uint16(data[2:4]) != 42 {
-		return 0, 0
+		return 0, 0, ""
 	}
 	ifd0 := int(order.Uint32(data[4:8]))
 
 	// Exif 子 IFD 中的 DateTimeOriginal 优先
 	var exifIFD int
 	var orientation int
+	var makeStr, modelStr string
 	dateStr := ""
 	for _, e := range readIFD(data, order, ifd0) {
 		switch e.tag {
@@ -122,20 +123,34 @@ func parseTIFFMeta(data []byte) (int64, int) {
 			}
 		case 0x0112:
 			orientation = int(order.Uint16(e.raw[:2]))
+		case 0x010F:
+			makeStr = cleanExifASCII(asciiValue(data, order, e))
+		case 0x0110:
+			modelStr = cleanExifASCII(asciiValue(data, order, e))
 		}
+	}
+	device := strings.TrimSpace(makeStr + " " + modelStr)
+	// Model 常已包含厂商名（如 "Canon EOS 6D"），避免重复显示
+	if modelStr != "" && makeStr != "" && strings.HasPrefix(strings.ToLower(modelStr), strings.ToLower(makeStr)) {
+		device = modelStr
 	}
 	if exifIFD > 0 {
 		for _, e := range readIFD(data, order, exifIFD) {
 			if e.tag == 0x9003 {
 				if s := asciiValue(data, order, e); s != "" {
 					if t := parseExifTime(s); t > 0 {
-						return t, orientation
+						return t, orientation, device
 					}
 				}
 			}
 		}
 	}
-	return parseExifTime(dateStr), orientation
+	return parseExifTime(dateStr), orientation, device
+}
+
+// cleanExifASCII 清理 EXIF 字符串末尾的 NUL 与空白。
+func cleanExifASCII(s string) string {
+	return strings.Trim(s, " \x00")
 }
 
 func readIFD(data []byte, order binary.ByteOrder, off int) []ifdEntry {

@@ -11,8 +11,9 @@ import (
 // Open 打开（或创建）一个 SQLite 文件。
 // 用 DELETE 模式（传统 rollback journal）而非 WAL：单机低并发场景下 DELETE 更稳，
 // 不会因为异常退出留下孤儿 WAL/SHM 文件导致下次打开报 disk I/O error。
+// busy_timeout=5000：遇到锁（如后台写库时前端并发读）时最多等待 5 秒，避免直接报 database is locked。
 func Open(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}

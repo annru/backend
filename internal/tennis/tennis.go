@@ -42,6 +42,9 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 	initTables(db)
 	InitSchema(db)
 
+	// 服务启动：恢复中断的剪辑任务（断点续传，异步不阻塞路由注册）
+	go ResumePendingJobs(db, mediaRoot)
+
 	// === 统计信息（同步前对比用） ===
 	mux.HandleFunc("/api/tennis/stats", tennisStats(db))
 
@@ -190,6 +193,11 @@ func initTables(db *sql.DB) {
 		cut_path        TEXT NOT NULL DEFAULT '',
 		cut_size        INTEGER DEFAULT 0,
 		cut_duration    INTEGER DEFAULT 0,
+		highlights_path     TEXT NOT NULL DEFAULT '',
+		highlights_size     INTEGER DEFAULT 0,
+		highlights_duration INTEGER DEFAULT 0,
+		highlights_count    INTEGER DEFAULT 0,
+		highlights_ranges   TEXT NOT NULL DEFAULT '[]',
 		created_at      INTEGER DEFAULT (strftime('%s','now') * 1000)
 	);
 	CREATE INDEX IF NOT EXISTS idx_tennis_videos_date ON tennis_videos(match_date DESC);
@@ -212,6 +220,19 @@ func initTables(db *sql.DB) {
 	`
 	if _, err := db.Exec(schema); err != nil {
 		log.Printf("[tennis] initTables: %v", err)
+	}
+	for _, m := range []struct{ col, def string }{
+		{"highlights_path", "TEXT NOT NULL DEFAULT ''"},
+		{"highlights_size", "INTEGER DEFAULT 0"},
+		{"highlights_duration", "INTEGER DEFAULT 0"},
+		{"highlights_count", "INTEGER DEFAULT 0"},
+		{"highlights_ranges", "TEXT NOT NULL DEFAULT '[]'"},
+	} {
+		if !columnExists(db, "tennis_videos", m.col) {
+			if _, err := db.Exec(fmt.Sprintf("ALTER TABLE tennis_videos ADD COLUMN %s %s", m.col, m.def)); err != nil {
+				log.Printf("[tennis] migrate tennis_videos.%s: %v", m.col, err)
+			}
+		}
 	}
 }
 
@@ -293,10 +314,10 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 
 	util.WriteJSON(w, 200, map[string]any{
 		"id": id, "fileName": fileName, "sizeBytes": n, "createdAt": now,
-		"importing": false,
-		"recordsNew": stats.RecordsNew,
+		"importing":     false,
+		"recordsNew":    stats.RecordsNew,
 		"recordsUpdate": stats.RecordsUpdate,
-		"courtsTotal": stats.CourtsTotal,
+		"courtsTotal":   stats.CourtsTotal,
 		"partnersTotal": stats.PartnersTotal,
 	})
 }
@@ -606,7 +627,9 @@ func tennisPartnersList(db *sql.DB) http.HandlerFunc {
 				return
 			}
 			qmarks := make([]string, len(cols))
-			for i := range qmarks { qmarks[i] = "?" }
+			for i := range qmarks {
+				qmarks[i] = "?"
+			}
 			q := fmt.Sprintf("INSERT INTO partners (%s) VALUES(%s)", strings.Join(cols, ","), strings.Join(qmarks, ","))
 			res, err := db.Exec(q, args...)
 			if err != nil {
@@ -872,30 +895,30 @@ func scanRows(rows *sql.Rows) []map[string]any {
 func buildUpsert(table string, body map[string]any, id int64) ([]string, []any) {
 	colMap := map[string]string{
 		// tennis_records
-		"id":                      "id",
-		"timestamp":               "timestamp",
-		"durationMinutes":         "duration_minutes",
-		"courtId":                 "court_id",
-		"partner":                 "partner",
-		"type":                    "type",
-		"appointType":             "appoint_type",
-		"fee":                     "fee",
-		"notes":                   "notes",
-		"tags":                    "tags",
-		"matchMode":               "match_mode",
-		"score":                   "score",
-		"isCancelled":             "is_cancelled",
-		"courtNameCustom":         "court_name_custom",
-		"imagePaths":              "image_paths",
-		"opponentName":            "opponent_name",
-		"transportationMode":      "transportation_mode",
-		"transportationFee":       "transportation_fee",
-		"matchParticipantCount":   "match_participant_count",
-		"matchResult":             "match_result",
-		"discountPercentage":      "discount_percentage",
-		"usedStringingRecordId":   "used_stringing_record_id",
-		"trainingIntensity":       "training_intensity",
-		"travelMinutes":           "travel_minutes",
+		"id":                    "id",
+		"timestamp":             "timestamp",
+		"durationMinutes":       "duration_minutes",
+		"courtId":               "court_id",
+		"partner":               "partner",
+		"type":                  "type",
+		"appointType":           "appoint_type",
+		"fee":                   "fee",
+		"notes":                 "notes",
+		"tags":                  "tags",
+		"matchMode":             "match_mode",
+		"score":                 "score",
+		"isCancelled":           "is_cancelled",
+		"courtNameCustom":       "court_name_custom",
+		"imagePaths":            "image_paths",
+		"opponentName":          "opponent_name",
+		"transportationMode":    "transportation_mode",
+		"transportationFee":     "transportation_fee",
+		"matchParticipantCount": "match_participant_count",
+		"matchResult":           "match_result",
+		"discountPercentage":    "discount_percentage",
+		"usedStringingRecordId": "used_stringing_record_id",
+		"trainingIntensity":     "training_intensity",
+		"travelMinutes":         "travel_minutes",
 		// courts
 		"name":       "name",
 		"location":   "location",
@@ -905,10 +928,10 @@ func buildUpsert(table string, body map[string]any, id int64) ([]string, []any) 
 		"otherTags":  "other_tags",
 		"distance":   "distance",
 		// partners
-		"skillLevel":   "skill_level",
-		"totalPlays":   "total_plays",
-		"lastPlayAt":   "last_play_at",
-		"createdAt":    "created_at",
+		"skillLevel": "skill_level",
+		"totalPlays": "total_plays",
+		"lastPlayAt": "last_play_at",
+		"createdAt":  "created_at",
 	}
 	var cols []string
 	var args []any
@@ -1221,7 +1244,7 @@ func tennisPhotosList(db *sql.DB) http.HandlerFunc {
 		}
 		type photoItem struct {
 			Path      string `json:"path"`
-			Source    string `json:"source"`  // 来源表
+			Source    string `json:"source"` // 来源表
 			SourceID  int64  `json:"source_id"`
 			Timestamp int64  `json:"timestamp"`
 			Caption   string `json:"caption"`

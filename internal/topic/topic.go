@@ -46,6 +46,7 @@ func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 	if err := os.MkdirAll(managedDir(storageRoot), 0o755); err != nil {
 		log.Printf("[topic] 创建专题库目录失败: %v", err)
 	}
+	initThumbDiskCache(storageRoot)
 	// 历史数据：把仍指向源文件的记录复制一份到专题库
 	migrateToManaged(db, storageRoot)
 	log.Println("  📁 专题管理模块已注册（源文件副本模式）")
@@ -91,6 +92,10 @@ func InitSchema(db *sql.DB) {
 	ensureColumn(db, "topic_items", "date_source", "TEXT NOT NULL DEFAULT ''")
 	// 源文件原始路径，用于去重和迁移判断
 	ensureColumn(db, "topic_items", "source_path", "TEXT NOT NULL DEFAULT ''")
+	// 收藏标记，用于专题列表快速筛选
+	ensureColumn(db, "topics", "favorite", "INTEGER NOT NULL DEFAULT 0")
+	// 拍摄设备（EXIF Make/Model），列表页补算后落库，避免重复解析
+	ensureColumn(db, "topic_items", "device", "TEXT NOT NULL DEFAULT ''")
 }
 
 func ensureColumn(db *sql.DB, table, col, ddl string) {
@@ -274,7 +279,7 @@ func topicsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			rows, err := db.Query(`SELECT t.id, t.name, t.description, t.created_at,
+			rows, err := db.Query(`SELECT t.id, t.name, t.description, t.created_at, t.favorite,
 				(SELECT COUNT(*) FROM topic_items WHERE topic_id = t.id) AS cnt,
 				COALESCE((SELECT id FROM topic_items WHERE topic_id = t.id AND kind = 'image' ORDER BY sort_order ASC, id ASC LIMIT 1), 0) AS cover_img_id,
 				COALESCE((SELECT id FROM topic_items WHERE topic_id = t.id ORDER BY sort_order ASC, id ASC LIMIT 1), 0) AS cover_any_id,
@@ -290,6 +295,7 @@ func topicsList(db *sql.DB) http.HandlerFunc {
 				Name        string `json:"name"`
 				Description string `json:"description"`
 				CreatedAt   int64  `json:"created_at"`
+				Favorite    bool   `json:"favorite"`
 				ItemCount   int    `json:"item_count"`
 				CoverURL    string `json:"cover_url"`
 				CoverKind   string `json:"cover_kind"`
@@ -297,11 +303,13 @@ func topicsList(db *sql.DB) http.HandlerFunc {
 			list := []T{}
 			for rows.Next() {
 				var t T
+				var fav int
 				var coverImgID, coverAnyID int64
 				var coverAnyKind string
-				if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.ItemCount, &coverImgID, &coverAnyID, &coverAnyKind); err != nil {
+				if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &fav, &t.ItemCount, &coverImgID, &coverAnyID, &coverAnyKind); err != nil {
 					continue
 				}
+				t.Favorite = fav != 0
 				// 优先用第一张图片做封面；没有图片时退回第一个视频/音频，由前端展示
 				if coverImgID > 0 {
 					t.CoverURL = mediaURLPrefix + strconv.FormatInt(coverImgID, 10)
@@ -362,16 +370,18 @@ func topicRoutes(db *sql.DB, storageRoot string) http.HandlerFunc {
 		case http.MethodGet:
 			var name, desc string
 			var createdAt int64
-			if err := db.QueryRow(`SELECT name, description, created_at FROM topics WHERE id = ?`, id).Scan(&name, &desc, &createdAt); err != nil {
+			var fav int
+			if err := db.QueryRow(`SELECT name, description, created_at, favorite FROM topics WHERE id = ?`, id).Scan(&name, &desc, &createdAt, &fav); err != nil {
 				writeJSON(w, 404, map[string]string{"error": "not found"})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"id": id, "name": name, "description": desc, "created_at": createdAt})
+			writeJSON(w, 200, map[string]any{"id": id, "name": name, "description": desc, "created_at": createdAt, "favorite": fav != 0})
 
 		case http.MethodPut:
 			var body struct {
 				Name        string `json:"name"`
 				Description string `json:"description"`
+				Favorite    *bool  `json:"favorite"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				writeJSON(w, 400, map[string]string{"error": "bad json"})
@@ -382,7 +392,17 @@ func topicRoutes(db *sql.DB, storageRoot string) http.HandlerFunc {
 				writeJSON(w, 400, map[string]string{"error": "专题名称不能为空"})
 				return
 			}
-			if _, err := db.Exec(`UPDATE topics SET name = ?, description = ? WHERE id = ?`,
+			if body.Favorite != nil {
+				fav := 0
+				if *body.Favorite {
+					fav = 1
+				}
+				if _, err := db.Exec(`UPDATE topics SET name = ?, description = ?, favorite = ? WHERE id = ?`,
+					name, strings.TrimSpace(body.Description), fav, id); err != nil {
+					writeJSON(w, 500, map[string]string{"error": err.Error()})
+					return
+				}
+			} else if _, err := db.Exec(`UPDATE topics SET name = ?, description = ? WHERE id = ?`,
 				name, strings.TrimSpace(body.Description), id); err != nil {
 				writeJSON(w, 500, map[string]string{"error": err.Error()})
 				return
@@ -495,17 +515,30 @@ func topicItems(db *sql.DB, storageRoot string, topicID int64) http.HandlerFunc 
 }
 
 func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any, error) {
-	rows, err := db.Query(`SELECT id, file_path, kind, title, note, taken_at, date_source, sort_order, created_at
+	rows, err := db.Query(`SELECT id, file_path, kind, title, note, taken_at, date_source, sort_order, created_at, device
 		FROM topic_items WHERE topic_id = ? ORDER BY sort_order ASC, id ASC`, topicID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	list := []map[string]any{}
+	// 需要补算落库的字段先收集，rows 关闭后再统一 UPDATE，
+	// 避免读事务中写库导致 SQLITE_BUSY
+	type itemDateFix struct {
+		id          int64
+		takenAt     int64
+		dateSource  string
+	}
+	var dateFixes []itemDateFix
+	type itemDeviceFix struct {
+		id     int64
+		device string
+	}
+	var deviceFixes []itemDeviceFix
 	for rows.Next() {
 		var id, sortOrder, createdAt, takenAt int64
-		var filePath, kind, title, note, dateSource string
-		if err := rows.Scan(&id, &filePath, &kind, &title, &note, &takenAt, &dateSource, &sortOrder, &createdAt); err != nil {
+		var filePath, kind, title, note, dateSource, device string
+		if err := rows.Scan(&id, &filePath, &kind, &title, &note, &takenAt, &dateSource, &sortOrder, &createdAt, &device); err != nil {
 			continue
 		}
 		resolved := resolveStoredPath(storageRoot, filePath)
@@ -517,8 +550,14 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 		// 旧数据或新增后未取到时间的，补算一次并落库
 		if takenAt == 0 && statErr == nil && !info.IsDir() {
 			if t, src := mediaTakenAt(resolved, kind); t > 0 {
-				db.Exec(`UPDATE topic_items SET taken_at = ?, date_source = ? WHERE id = ?`, t, src, id)
 				takenAt, dateSource = t, src
+				dateFixes = append(dateFixes, itemDateFix{id: id, takenAt: t, dateSource: src})
+			}
+		}
+		if kind == "image" && statErr == nil && !info.IsDir() && device == "" {
+			if _, _, dev := exifMeta(resolved); dev != "" {
+				device = dev
+				deviceFixes = append(deviceFixes, itemDeviceFix{id: id, device: dev})
 			}
 		}
 		list = append(list, map[string]any{
@@ -530,12 +569,20 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 			"note":        note,
 			"taken_at":    takenAt,
 			"date_source": dateSource,
+			"device":      device,
 			"sort_order":  sortOrder,
 			"created_at":  createdAt,
 			"exists":      statErr == nil && !info.IsDir(),
 			"size":        size,
 			"url":         mediaURLPrefix + strconv.FormatInt(id, 10),
 		})
+	}
+	rows.Close()
+	for _, f := range dateFixes {
+		db.Exec(`UPDATE topic_items SET taken_at = ?, date_source = ? WHERE id = ?`, f.takenAt, f.dateSource, f.id)
+	}
+	for _, f := range deviceFixes {
+		db.Exec(`UPDATE topic_items SET device = ? WHERE id = ?`, f.device, f.id)
 	}
 	return list, rows.Err()
 }

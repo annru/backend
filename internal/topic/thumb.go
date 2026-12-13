@@ -2,6 +2,8 @@ package topic
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -9,6 +11,7 @@ import (
 	_ "image/png"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 )
@@ -29,6 +32,26 @@ var thumbCache = struct {
 // 限制同时解码的图片数量，避免一次滚动就占满 CPU
 var thumbSem = make(chan struct{}, 4)
 
+// thumbDiskDir 缩略图磁盘缓存目录，服务重启后无需重新解码原图。
+var thumbDiskDir string
+
+func initThumbDiskCache(storageRoot string) {
+	thumbDiskDir = filepath.Join(managedDir(storageRoot), ".thumbs")
+	if err := os.MkdirAll(thumbDiskDir, 0o755); err != nil {
+		thumbDiskDir = ""
+	}
+}
+
+// thumbDiskPath 按路径+大小+修改时间生成缓存文件名，源文件变化后自动失效。
+func thumbDiskPath(key thumbKey) string {
+	if thumbDiskDir == "" {
+		return ""
+	}
+	sum := sha1.Sum([]byte(key.path))
+	name := fmt.Sprintf("%x_%d_%d.jpg", sum[:8], key.size, key.mtime)
+	return filepath.Join(thumbDiskDir, name)
+}
+
 // thumbBytes 生成并缓存缩略图；返回 false 表示需要回退到原图。
 func thumbBytes(path string) ([]byte, bool) {
 	info, err := os.Stat(path)
@@ -43,6 +66,15 @@ func thumbBytes(path string) ([]byte, bool) {
 	}
 	thumbCache.Unlock()
 
+	if dp := thumbDiskPath(key); dp != "" {
+		if b, err := os.ReadFile(dp); err == nil && len(b) > 0 {
+			thumbCache.Lock()
+			thumbCache.m[key] = b
+			thumbCache.Unlock()
+			return b, true
+		}
+	}
+
 	thumbSem <- struct{}{}
 	defer func() { <-thumbSem }()
 
@@ -56,7 +88,7 @@ func thumbBytes(path string) ([]byte, bool) {
 		return nil, false
 	}
 
-	_, orient := exifMeta(path)
+	_, orient, _ := exifMeta(path)
 	if img.Bounds().Dx() <= thumbWidth {
 		if orient > 1 && orient <= 8 {
 			img = transformByOrientation(img, orient)
@@ -77,6 +109,9 @@ func encodeThumb(img image.Image, key thumbKey) ([]byte, bool) {
 		return nil, false
 	}
 	b := buf.Bytes()
+	if dp := thumbDiskPath(key); dp != "" {
+		os.WriteFile(dp, b, 0o644)
+	}
 	thumbCache.Lock()
 	if len(thumbCache.m) > 600 {
 		thumbCache.m = map[thumbKey][]byte{}

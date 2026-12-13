@@ -172,6 +172,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 	os.MkdirAll(mediaDir, 0o755)
 
 	var dataJSON []byte
+	extractedMedia := map[string]bool{}
 	for _, f := range zr.File {
 		name := filepath.ToSlash(f.Name)
 		if strings.HasSuffix(name, "/") || strings.Contains(name, "..") {
@@ -190,6 +191,9 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 			if rel != "" && rel != name {
 				dst := filepath.Join(mediaDir, rel)
 				extractZipFile(f, dst)
+				if _, err := os.Stat(dst); err == nil {
+					extractedMedia[rel] = true
+				}
 			}
 		}
 	}
@@ -298,8 +302,8 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 	}
 
 	// 3. partners
-	// 注意：手机端 Room DB 里 avatar 经常是空（头像通过网页端上传直接到服务器），
-	// 导入快照时如果 zip 里 avatar 空而 DB 里已有值，必须保留 DB 的，不能覆盖。
+	// 快照可能只带 images/ 下的短路径，也可能完全不带 avatar；
+	// resolvePartnerAvatar 会优先使用新文件，并保留仍可访问的服务器头像。
 	if arr, ok := doc["partners"].([]any); ok {
 		stats.PartnersTotal = len(arr)
 		// 先把 DB 里已有的 partner avatar 查出来
@@ -333,13 +337,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 			if ot == 0 {
 				ot = int64d(o["out_of_town"])
 			}
-			// 关键：zip 里 avatar 空 → 保留 DB 里已有的（手机端 Room DB 没同步头像）
-			avatar := strd(o["avatar"])
-			if avatar == "" {
-				if existing, ok := existingAvatars[pid]; ok {
-					avatar = existing
-				}
-			}
+			avatar := resolvePartnerAvatar(mediaRoot, strd(o["avatar"]), existingAvatars[pid], extractedMedia)
 			stmt.Exec(
 				pid, strd(o["name"]), strd(o["gender"]),
 				strd(o["partnerType"], "约球"), strd(o["note"]),
@@ -409,6 +407,72 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 		return ImportStats{}, err
 	}
 	return stats, nil
+}
+
+// resolvePartnerAvatar 把手机快照中相对 images/ 的头像路径转换为相对 storageRoot 的路径。
+// 本次 zip 没有头像文件时，保留仍可访问的服务器头像，并修复历史同步产生的短路径。
+func resolvePartnerAvatar(mediaRoot, incoming, existing string, extractedMedia map[string]bool) string {
+	incoming = strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(incoming)), "/")
+	existing = strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(existing)), "/")
+	if strings.Contains(incoming, "..") {
+		incoming = ""
+	}
+	if strings.Contains(existing, "..") {
+		existing = ""
+	}
+
+	base := filepath.Base(incoming)
+	if base == "" || base == "." {
+		base = filepath.Base(existing)
+	}
+	validBase := base != "" && base != "." && base != string(filepath.Separator)
+	if validBase {
+		// 手机端和服务端实时导出都把球友头像放在 images/partners/。
+		// 同时兼容早期直接放在 images/ 根目录的备份。
+		for _, rel := range []string{filepath.ToSlash(filepath.Join("partners", base)), base} {
+			if extractedMedia[rel] {
+				return filepath.ToSlash(filepath.Join("tennislog", "media", rel))
+			}
+		}
+	}
+
+	fileExists := func(storedPath string) bool {
+		if !strings.HasPrefix(storedPath, "tennislog/") {
+			return false
+		}
+		rel := filepath.FromSlash(strings.TrimPrefix(storedPath, "tennislog/"))
+		_, err := os.Stat(filepath.Join(mediaRoot, rel))
+		return err == nil
+	}
+	if fileExists(incoming) {
+		return incoming
+	}
+	// 手机端只带 partners/xxx.jpg 时，如果服务器同名头像仍在，继续使用原路径。
+	if existing != "" && (incoming == "" || filepath.Base(incoming) == filepath.Base(existing)) && fileExists(existing) {
+		return existing
+	}
+	if validBase {
+		// 兼容网页直传目录及早期同步已写坏的 partners/xxx.jpg 短路径。
+		candidates := []string{
+			filepath.ToSlash(filepath.Join("tennislog", "tennis", "partners", base)),
+			filepath.ToSlash(filepath.Join("tennislog", "media", "partners", base)),
+			filepath.ToSlash(filepath.Join("tennislog", "media", base)),
+		}
+		for _, candidate := range candidates {
+			if fileExists(candidate) {
+				return candidate
+			}
+		}
+	}
+
+	if incoming == "" {
+		return existing
+	}
+	if strings.HasPrefix(incoming, "tennislog/") {
+		return incoming
+	}
+	rel := strings.TrimPrefix(incoming, "images/")
+	return filepath.ToSlash(filepath.Join("tennislog", "media", rel))
 }
 
 func rewriteTenantPaths(raw string) string {
