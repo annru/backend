@@ -42,6 +42,9 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 	initTables(db)
 	InitSchema(db)
 
+	// 启动时自修正：把 DB 里历史脏数据（短路径、非标准格式）的 avatar 统一规范化为 tennislog/tennis/partners/xxx.jpg
+	fixPartnerAvatarPaths(db, mediaRoot)
+
 	// 服务启动：恢复中断的剪辑任务（断点续传，异步不阻塞路由注册）
 	go ResumePendingJobs(db, mediaRoot)
 
@@ -770,8 +773,8 @@ func partnerAvatarUpload(db *sql.DB, mediaRoot string) http.HandlerFunc {
 			return
 		}
 		// relPath 必须以 storageRoot 为根（media.Handler 用 storageRoot 做 http.Dir 根）
-		// mediaRoot = storage/tennislog/，所以 relPath = tennislog/tennis/partners/xxx.jpg
-		relPath := "tennislog/tennis/partners/" + name
+		// 统一用 buildPartnerAvatarPath（定义在 data.go，同包）输出标准格式 tennislog/tennis/partners/xxx.jpg
+		relPath := buildPartnerAvatarPath(name)
 		if _, err := db.Exec(`UPDATE partners SET avatar=? WHERE id=?`, relPath, id); err != nil {
 			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
 			return
