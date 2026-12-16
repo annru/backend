@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"homeserver/internal/db"
+	"homeserver/internal/diary"
 	"homeserver/internal/diet"
 	"homeserver/internal/emr"
 	"homeserver/internal/media"
@@ -48,12 +49,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("open topic db: %v", err)
 	}
+	// 我的日记为网页端专用数据，独立数据库，不参与手机端同步/恢复
+	diaryDB, err := db.Open(filepath.Join(cfg.StorageRoot, "diary.db"))
+	if err != nil {
+		log.Fatalf("open diary db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
+	defer diaryDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
+	os.MkdirAll(filepath.Join(cfg.StorageRoot, "diary", "media"), 0o755)
 
 	mux := http.NewServeMux()
 
@@ -154,6 +162,7 @@ func main() {
 		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
 	})
 	topic.Register(mux, topicDB, cfg.StorageRoot)
+	diary.Register(mux, diaryDB, cfg.StorageRoot)
 
 	// === 前端静态文件 ===
 	// 去掉 embed 根目录前缀 "web/"

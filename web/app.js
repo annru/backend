@@ -144,6 +144,15 @@ async function route() {
             if (sub === 'detail') return renderEmrRecordDetail(id);
             return renderEmrPatients();
         }
+        if (page === 'diary') {
+            if (sub === 'calendar') return renderDiaryCalendar();
+            if (sub === 'tags') return renderDiaryTags();
+            if (sub === 'stats') return renderDiaryStats();
+            if (sub === 'new') return renderDiaryEditor(null);
+            if (sub === 'edit') return renderDiaryEditor(id);
+            if (sub === 'detail') return renderDiaryDetail(id);
+            return renderDiaryList();
+        }
         if (page === 'topic') {
             if (sub === 'tennis-videos') {
                 if (id) return renderTennisVideoDetail(parseInt(id));
@@ -160,7 +169,7 @@ async function route() {
     }
 
     // 根据当前路由自动展开对应分组
-    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'topic' ? 'topic' : null;
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'topic' ? 'topic' : null;
     if (activeGroup) {
         const btn = document.querySelector(`[data-group="${activeGroup}"]`);
         if (btn) {
@@ -1016,6 +1025,7 @@ async function renderDashboard() {
             if ((newData.weather?.current?.temperature_2m ?? 0) !== (oldD.weather?.current?.temperature_2m ?? 0) ||
                 (newData.tennis?.length ?? 0) !== (oldD.tennis?.length ?? 0) ||
                 (newData.diet?.length ?? 0) !== (oldD.diet?.length ?? 0) ||
+                (newData.diary?.length ?? 0) !== (oldD.diary?.length ?? 0) ||
                 JSON.stringify(newData.partners || []) !== JSON.stringify(oldD.partners || [])) {
                 cache.data = newData; cache.at = Date.now();
                 renderDashboardInner(newData);
@@ -1033,7 +1043,7 @@ async function renderDashboard() {
 }
 
 async function refreshDashboardInBg() {
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll] = await Promise.all([
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         api('GET','/api/tennis/records').catch(() => []),
@@ -1041,11 +1051,12 @@ async function refreshDashboardInBg() {
         api('GET','/api/tennis/courts').catch(() => []),
         api('GET','/api/tennis/partners').catch(() => []),
         api('GET','/api/trip/tickets').catch(() => []),
+        api('GET','/api/diary/entries').catch(() => []),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll }) {
 
     const partnerGender = Object.fromEntries((partners || []).map(p => [p.name, p.gender]));
     const today = new Date();
@@ -1061,14 +1072,14 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const weatherHtml = renderWeatherCard(weather);
 
     // === 卡片 2: 网球月历 + 贴合在下方的往年今日 ===
-    const memoriesHtml = renderOnThisDayCard(tennisAll, dietAll, tripAll, courts, partnerGender);
+    const memoriesHtml = renderOnThisDayCard(tennisAll, dietAll, tripAll, courts, partnerGender, diaryAll);
     const tennisCards = renderTennisMonthCard(tennisAll, y, m, courts, !!memoriesHtml, partnerGender);
 
     // === 卡片 3: 最近饮食 ===
     const dietHtml = renderRecentDietCard(dietAll);
 
     // === 卡片 4: 服务器状态 ===
-    const statusHtml = renderServerStatusCard(health, tennisAll, dietAll);
+    const statusHtml = renderServerStatusCard(health, tennisAll, dietAll, diaryAll);
 
     // === 卡片 5: 旅行出行 ===
     const tripHtml = renderTripCard(tripAll);
@@ -1177,7 +1188,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
 }
 
 // 往年今日：汇总历年同月同日的饮食、约球与旅行回忆
-function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender) {
+function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender, diaries) {
     const now = new Date();
     const events = [];
     const courtMap = Object.fromEntries((courts || []).map(c => [c.id, c.name]));
@@ -1232,6 +1243,19 @@ function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender) {
             detail: t.type === 'HOTEL' && t.check_out_date ? `入住至 ${t.check_out_date}` : '',
             href: `#/trip/detail/${t.id}`,
             images: photos.map(mediaUrl)
+        });
+    });
+
+    (diaries || []).forEach(entry => {
+        const d = new Date(String(entry.diary_date || '').slice(0, 10) + 'T12:00:00');
+        if (!isSameDay(d)) return;
+        const snippet = String(entry.content || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+        events.push({
+            year: d.getFullYear(), time: d.getTime(), icon: '📔', kind: '日记',
+            title: entry.title || snippet || '无题日记',
+            detail: [entry.mood && typeof diaryMoodLabel === 'function' ? diaryMoodLabel(entry.mood) : '', entry.weather || '', entry.word_count ? `${entry.word_count} 字` : ''].filter(Boolean).join(' · '),
+            href: `#/diary/detail/${entry.id}`,
+            images: (entry.images || []).map(mediaUrl)
         });
     });
 
@@ -1674,10 +1698,11 @@ function renderRecentDietCard(records) {
 }
 
 // 服务器状态卡片
-function renderServerStatusCard(health, tennisRecords, dietRecords) {
+function renderServerStatusCard(health, tennisRecords, dietRecords, diaryRecords) {
     const tennisTotal = (tennisRecords || []).length;
     const tennisValid = (tennisRecords || []).filter(r => r.is_cancelled === 0).length;
     const dietTotal = (dietRecords || []).length;
+    const diaryTotal = (diaryRecords || []).length;
 
     const now = new Date();
     const bootHtml = health?.status === 'ok'
@@ -1696,10 +1721,16 @@ function renderServerStatusCard(health, tennisRecords, dietRecords) {
                 <span class="text-sm text-gray-600">🥗 饮食记录</span>
                 <span class="text-sm font-semibold text-gray-800">${dietTotal}</span>
             </div>
+            <div class="flex items-center justify-between py-2 border-b border-gray-50">
+                <span class="text-sm text-gray-600">📔 我的日记</span>
+                <span class="text-sm font-semibold text-gray-800">${diaryTotal} 篇</span>
+            </div>
             <div class="text-center pt-2">
                 <a href="#/tennis" data-from-dashboard="tennis" class="inline-block text-xs text-blue-500 hover:underline">→ 进入约球记录</a>
-                <span class="text-gray-300 mx-2">|</span>
+                <span class="text-gray-300 mx-1.5">|</span>
                 <a href="#/diet" data-from-dashboard="diet" class="inline-block text-xs text-blue-500 hover:underline">→ 进入饮食记录</a>
+                <span class="text-gray-300 mx-1.5">|</span>
+                <a href="#/diary" data-from-dashboard="diary" class="inline-block text-xs text-emerald-600 hover:underline">→ 我的日记</a>
             </div>
         </div>
     </div>`;
@@ -7477,6 +7508,13 @@ async function renderEmrStats() {
 
 // ========== 版本更新记录 ==========
 const CHANGELOG = [
+    { date: '2026-12-16', title: '📔 新增「我的日记」功能模块', items: [
+        '📔 侧边栏新增「我的日记」一级分组，与健康饮食日志、网球日志等并列，含日记列表 / 日记日历 / 标签管理 / 日记统计',
+        '✍️ 支持写日记与编辑：日期、心情、天气（一键获取当前天气）、地点、自定义标签、多图上传/粘贴/拖拽、置顶与收藏、实时字数统计与 Ctrl+S 快捷保存',
+        '📅 新增日记日历视图：按月展示每日心情与记录数量，点击任意日期可查看当日日记或一键补写',
+        '📊 新增日记统计与导出：累计篇数/字数/连续写作天数、ECharts 月度写作趋势与心情分布图、往年今日回忆，支持一键导出 Markdown / JSON',
+        '💾 后端独立 SQLite 库 diary.db 与图片存储 storage/diary/media/，不影响手机端同步数据',
+    ]},
     { date: '2026-12-13', title: '🧭 人生系统 v0.3.0', items: [
         '🧭 网页正式更名「人生系统」：浏览器标题、侧边栏、页脚同步更新',
         '🥗 健康饮食日志子菜单「记录列表」更名「饮食记录」',
