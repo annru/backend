@@ -96,6 +96,15 @@ func InitSchema(db *sql.DB) {
 	ensureColumn(db, "topics", "favorite", "INTEGER NOT NULL DEFAULT 0")
 	// 拍摄设备（EXIF Make/Model），列表页补算后落库，避免重复解析
 	ensureColumn(db, "topic_items", "device", "TEXT NOT NULL DEFAULT ''")
+	// 音频技术参数 JSON（采样率、位深、码率、时长），首次读取补算后落库
+	ensureColumn(db, "topic_items", "audio_meta", "TEXT NOT NULL DEFAULT ''")
+}
+
+var configuredFfprobePath string
+
+// SetFfprobePath 配置 ffprobe 路径，用于解析专题音频的采样率、位深、码率与时长。
+func SetFfprobePath(p string) {
+	configuredFfprobePath = strings.TrimSpace(p)
 }
 
 func ensureColumn(db *sql.DB, table, col, ddl string) {
@@ -515,7 +524,7 @@ func topicItems(db *sql.DB, storageRoot string, topicID int64) http.HandlerFunc 
 }
 
 func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any, error) {
-	rows, err := db.Query(`SELECT id, file_path, kind, title, note, taken_at, date_source, sort_order, created_at, device
+	rows, err := db.Query(`SELECT id, file_path, kind, title, note, taken_at, date_source, sort_order, created_at, device, audio_meta
 		FROM topic_items WHERE topic_id = ? ORDER BY sort_order ASC, id ASC`, topicID)
 	if err != nil {
 		return nil, err
@@ -525,9 +534,9 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 	// 需要补算落库的字段先收集，rows 关闭后再统一 UPDATE，
 	// 避免读事务中写库导致 SQLITE_BUSY
 	type itemDateFix struct {
-		id          int64
-		takenAt     int64
-		dateSource  string
+		id         int64
+		takenAt    int64
+		dateSource string
 	}
 	var dateFixes []itemDateFix
 	type itemDeviceFix struct {
@@ -535,10 +544,15 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 		device string
 	}
 	var deviceFixes []itemDeviceFix
+	type itemAudioFix struct {
+		id       int64
+		metaJSON string
+	}
+	var audioFixes []itemAudioFix
 	for rows.Next() {
 		var id, sortOrder, createdAt, takenAt int64
-		var filePath, kind, title, note, dateSource, device string
-		if err := rows.Scan(&id, &filePath, &kind, &title, &note, &takenAt, &dateSource, &sortOrder, &createdAt, &device); err != nil {
+		var filePath, kind, title, note, dateSource, device, audioMetaRaw string
+		if err := rows.Scan(&id, &filePath, &kind, &title, &note, &takenAt, &dateSource, &sortOrder, &createdAt, &device, &audioMetaRaw); err != nil {
 			continue
 		}
 		resolved := resolveStoredPath(storageRoot, filePath)
@@ -560,7 +574,23 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 				deviceFixes = append(deviceFixes, itemDeviceFix{id: id, device: dev})
 			}
 		}
-		list = append(list, map[string]any{
+		var audioMeta *AudioMeta
+		if kind == "audio" {
+			if strings.TrimSpace(audioMetaRaw) != "" {
+				var m AudioMeta
+				if json.Unmarshal([]byte(audioMetaRaw), &m) == nil {
+					audioMeta = &m
+				}
+			} else if statErr == nil && !info.IsDir() {
+				if m := probeAudioMeta(configuredFfprobePath, resolved); m != nil {
+					audioMeta = m
+					if b, err := json.Marshal(m); err == nil {
+						audioFixes = append(audioFixes, itemAudioFix{id: id, metaJSON: string(b)})
+					}
+				}
+			}
+		}
+		itemObj := map[string]any{
 			"id":          id,
 			"file_path":   filePath,
 			"file_name":   filepath.Base(filePath),
@@ -575,7 +605,11 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 			"exists":      statErr == nil && !info.IsDir(),
 			"size":        size,
 			"url":         mediaURLPrefix + strconv.FormatInt(id, 10),
-		})
+		}
+		if audioMeta != nil {
+			itemObj["audio_meta"] = audioMeta
+		}
+		list = append(list, itemObj)
 	}
 	rows.Close()
 	for _, f := range dateFixes {
@@ -583,6 +617,9 @@ func listItems(db *sql.DB, storageRoot string, topicID int64) ([]map[string]any,
 	}
 	for _, f := range deviceFixes {
 		db.Exec(`UPDATE topic_items SET device = ? WHERE id = ?`, f.device, f.id)
+	}
+	for _, f := range audioFixes {
+		db.Exec(`UPDATE topic_items SET audio_meta = ? WHERE id = ?`, f.metaJSON, f.id)
 	}
 	return list, rows.Err()
 }

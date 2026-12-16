@@ -20,29 +20,54 @@ import (
 	"homeserver/internal/util"
 )
 
-const mediaRelDir = "diary/media"
+const (
+	mediaRelDir      = "diary/media"
+	attachmentRelDir = "diary/attachments"
+)
 
 var allowedImageExts = map[string]bool{
 	".jpg": true, ".jpeg": true, ".png": true, ".gif": true,
 	".webp": true, ".bmp": true, ".heic": true, ".avif": true,
 }
 
+var allowedAudioExts = map[string]bool{
+	".m4a": true, ".mp3": true, ".wav": true, ".ogg": true,
+	".aac": true, ".flac": true, ".webm": true, ".opus": true,
+}
+
+var allowedAttachmentExts = map[string]bool{
+	".m4a": true, ".mp3": true, ".wav": true, ".ogg": true,
+	".aac": true, ".flac": true, ".webm": true, ".opus": true,
+	".pdf": true, ".doc": true, ".docx": true, ".xls": true, ".xlsx": true,
+	".ppt": true, ".pptx": true, ".txt": true, ".md": true, ".csv": true,
+	".rtf": true, ".zip": true, ".rar": true, ".7z": true,
+}
+
+// Attachment 表示日记附加的录音或文件附件。
+type Attachment struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	Kind string `json:"kind"` // "audio" | "file"
+}
+
 // Entry 表示一条日记记录。
 type Entry struct {
-	ID         int64    `json:"id"`
-	DiaryDate  string   `json:"diary_date"` // YYYY-MM-DD
-	Title      string   `json:"title"`
-	Content    string   `json:"content"`
-	Mood       string   `json:"mood"`
-	Weather    string   `json:"weather"`
-	Location   string   `json:"location"`
-	Tags       []string `json:"tags"`
-	Images     []string `json:"images"`
-	IsFavorite bool     `json:"is_favorite"`
-	IsPinned   bool     `json:"is_pinned"`
-	WordCount  int      `json:"word_count"`
-	CreatedAt  int64    `json:"created_at"` // Unix ms
-	UpdatedAt  int64    `json:"updated_at"` // Unix ms
+	ID          int64        `json:"id"`
+	DiaryDate   string       `json:"diary_date"` // YYYY-MM-DD
+	Title       string       `json:"title"`
+	Content     string       `json:"content"`
+	Mood        string       `json:"mood"`
+	Weather     string       `json:"weather"`
+	Location    string       `json:"location"`
+	Tags        []string     `json:"tags"`
+	Images      []string     `json:"images"`
+	Attachments []Attachment `json:"attachments"`
+	IsFavorite  bool         `json:"is_favorite"`
+	IsPinned    bool         `json:"is_pinned"`
+	WordCount   int          `json:"word_count"`
+	CreatedAt   int64        `json:"created_at"` // Unix ms
+	UpdatedAt   int64        `json:"updated_at"` // Unix ms
 }
 
 // Tag 表示日记标签。
@@ -63,6 +88,10 @@ func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
 		log.Printf("[diary] 创建日记媒体目录失败: %v", err)
 	}
+	attachDir := filepath.Join(storageRoot, filepath.FromSlash(attachmentRelDir))
+	if err := os.MkdirAll(attachDir, 0o755); err != nil {
+		log.Printf("[diary] 创建日记附件目录失败: %v", err)
+	}
 	log.Println("  📔 我的日记模块已注册")
 
 	mux.HandleFunc("/api/diary/entries", entriesHandler(db))
@@ -70,8 +99,10 @@ func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 	mux.HandleFunc("/api/diary/tags", tagsHandler(db))
 	mux.HandleFunc("/api/diary/tags/", tagOneHandler(db))
 	mux.HandleFunc("/api/diary/media/upload", mediaUploadHandler(storageRoot))
+	mux.HandleFunc("/api/diary/attachments/upload", attachmentUploadHandler(storageRoot))
 	mux.HandleFunc("/api/diary/stats", statsHandler(db))
 	mux.HandleFunc("/api/diary/export", exportHandler(db))
+	mux.HandleFunc("/api/diary/import/ediary", importEDiaryHandler(db, storageRoot))
 }
 
 // InitSchema 幂等初始化日记数据库表结构与默认标签。
@@ -87,9 +118,11 @@ func InitSchema(db *sql.DB) {
 			location TEXT NOT NULL DEFAULT '',
 			tags TEXT NOT NULL DEFAULT '[]',
 			images TEXT NOT NULL DEFAULT '[]',
+			attachments TEXT NOT NULL DEFAULT '[]',
 			is_favorite INTEGER NOT NULL DEFAULT 0,
 			is_pinned INTEGER NOT NULL DEFAULT 0,
 			word_count INTEGER NOT NULL DEFAULT 0,
+			source_key TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
 		)`,
@@ -114,7 +147,33 @@ func InitSchema(db *sql.DB) {
 		}
 	}
 
+	ensureDiaryColumns(db)
 	seedDefaultTags(db)
+}
+
+func ensureDiaryColumns(db *sql.DB) {
+	existing := map[string]bool{}
+	rows, err := db.Query(`PRAGMA table_info(diaries)`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var cid int
+			var name, colType string
+			var notNull int
+			var dflt sql.NullString
+			var pk int
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err == nil {
+				existing[name] = true
+			}
+		}
+	}
+	if !existing["attachments"] {
+		_, _ = db.Exec(`ALTER TABLE diaries ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'`)
+	}
+	if !existing["source_key"] {
+		_, _ = db.Exec(`ALTER TABLE diaries ADD COLUMN source_key TEXT NOT NULL DEFAULT ''`)
+	}
+	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_diaries_source_key ON diaries(source_key)`)
 }
 
 func seedDefaultTags(db *sql.DB) {
@@ -194,16 +253,58 @@ func ensureTagsExist(db *sql.DB, tags []string) {
 	}
 }
 
+func parseAttachmentsJSON(raw string) []Attachment {
+	var out []Attachment
+	if strings.TrimSpace(raw) == "" {
+		return []Attachment{}
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []Attachment{}
+	}
+	return out
+}
+
+func cleanAttachments(in []Attachment) []Attachment {
+	seen := make(map[string]bool, len(in))
+	out := make([]Attachment, 0, len(in))
+	for _, item := range in {
+		p := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(item.Path), "/"))
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = filepath.Base(p)
+		}
+		kind := strings.TrimSpace(item.Kind)
+		if kind != "audio" && kind != "file" {
+			if allowedAudioExts[strings.ToLower(filepath.Ext(name))] || allowedAudioExts[strings.ToLower(filepath.Ext(p))] {
+				kind = "audio"
+			} else {
+				kind = "file"
+			}
+		}
+		out = append(out, Attachment{
+			Path: p,
+			Name: name,
+			Size: item.Size,
+			Kind: kind,
+		})
+	}
+	return out
+}
+
 func scanEntry(scanner interface {
 	Scan(dest ...any) error
 }) (Entry, error) {
 	var e Entry
-	var tagsRaw, imagesRaw string
+	var tagsRaw, imagesRaw, attachRaw string
 	var fav, pinned int
 	err := scanner.Scan(
 		&e.ID, &e.DiaryDate, &e.Title, &e.Content,
 		&e.Mood, &e.Weather, &e.Location,
-		&tagsRaw, &imagesRaw, &fav, &pinned,
+		&tagsRaw, &imagesRaw, &attachRaw, &fav, &pinned,
 		&e.WordCount, &e.CreatedAt, &e.UpdatedAt,
 	)
 	if err != nil {
@@ -211,6 +312,7 @@ func scanEntry(scanner interface {
 	}
 	e.Tags = parseJSONStringSlice(tagsRaw)
 	e.Images = parseJSONStringSlice(imagesRaw)
+	e.Attachments = parseAttachmentsJSON(attachRaw)
 	e.IsFavorite = fav != 0
 	e.IsPinned = pinned != 0
 	return e, nil
@@ -269,7 +371,7 @@ func listEntries(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		args = append(args, like, like, like, like)
 	}
 
-	query := `SELECT id, diary_date, title, content, mood, weather, location, tags, images,
+	query := `SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
 	                 is_favorite, is_pinned, word_count, created_at, updated_at
 	          FROM diaries
 	          WHERE ` + strings.Join(where, " AND ") + `
@@ -321,16 +423,17 @@ func listEntries(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 }
 
 type entryPayload struct {
-	DiaryDate  string   `json:"diary_date"`
-	Title      string   `json:"title"`
-	Content    string   `json:"content"`
-	Mood       string   `json:"mood"`
-	Weather    string   `json:"weather"`
-	Location   string   `json:"location"`
-	Tags       []string `json:"tags"`
-	Images     []string `json:"images"`
-	IsFavorite bool     `json:"is_favorite"`
-	IsPinned   bool     `json:"is_pinned"`
+	DiaryDate   string       `json:"diary_date"`
+	Title       string       `json:"title"`
+	Content     string       `json:"content"`
+	Mood        string       `json:"mood"`
+	Weather     string       `json:"weather"`
+	Location    string       `json:"location"`
+	Tags        []string     `json:"tags"`
+	Images      []string     `json:"images"`
+	Attachments []Attachment `json:"attachments"`
+	IsFavorite  bool         `json:"is_favorite"`
+	IsPinned    bool         `json:"is_pinned"`
 }
 
 func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
@@ -350,23 +453,25 @@ func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	p.Location = strings.TrimSpace(p.Location)
 	p.Tags = cleanStringSlice(p.Tags)
 	p.Images = cleanStringSlice(p.Images)
+	p.Attachments = cleanAttachments(p.Attachments)
 
-	if p.Title == "" && p.Content == "" && len(p.Images) == 0 {
-		util.WriteJSON(w, 400, map[string]string{"error": "标题、正文或图片至少填写一项"})
+	if p.Title == "" && p.Content == "" && len(p.Images) == 0 && len(p.Attachments) == 0 {
+		util.WriteJSON(w, 400, map[string]string{"error": "标题、正文、图片或附件至少填写一项"})
 		return
 	}
 
 	tagsJSON, _ := json.Marshal(p.Tags)
 	imagesJSON, _ := json.Marshal(p.Images)
+	attachJSON, _ := json.Marshal(p.Attachments)
 	wc := countWords(p.Title) + countWords(p.Content)
 	now := time.Now().UnixMilli()
 
 	res, err := db.Exec(
-		`INSERT INTO diaries(diary_date, title, content, mood, weather, location, tags, images,
+		`INSERT INTO diaries(diary_date, title, content, mood, weather, location, tags, images, attachments,
 		                     is_favorite, is_pinned, word_count, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.DiaryDate, p.Title, p.Content, p.Mood, p.Weather, p.Location,
-		string(tagsJSON), string(imagesJSON),
+		string(tagsJSON), string(imagesJSON), string(attachJSON),
 		boolToInt(p.IsFavorite), boolToInt(p.IsPinned), wc, now, now,
 	)
 	if err != nil {
@@ -386,7 +491,7 @@ func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 
 func getEntryByID(db *sql.DB, id int64) (Entry, error) {
 	row := db.QueryRow(
-		`SELECT id, diary_date, title, content, mood, weather, location, tags, images,
+		`SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
 		        is_favorite, is_pinned, word_count, created_at, updated_at
 		 FROM diaries WHERE id = ?`, id,
 	)
@@ -443,24 +548,26 @@ func entryOneHandler(db *sql.DB, storageRoot string) http.HandlerFunc {
 			p.Location = strings.TrimSpace(p.Location)
 			p.Tags = cleanStringSlice(p.Tags)
 			p.Images = cleanStringSlice(p.Images)
+			p.Attachments = cleanAttachments(p.Attachments)
 
-			if p.Title == "" && p.Content == "" && len(p.Images) == 0 {
-				util.WriteJSON(w, 400, map[string]string{"error": "标题、正文或图片至少填写一项"})
+			if p.Title == "" && p.Content == "" && len(p.Images) == 0 && len(p.Attachments) == 0 {
+				util.WriteJSON(w, 400, map[string]string{"error": "标题、正文、图片或附件至少填写一项"})
 				return
 			}
 
 			tagsJSON, _ := json.Marshal(p.Tags)
 			imagesJSON, _ := json.Marshal(p.Images)
+			attachJSON, _ := json.Marshal(p.Attachments)
 			wc := countWords(p.Title) + countWords(p.Content)
 			now := time.Now().UnixMilli()
 
 			_, err = db.Exec(
 				`UPDATE diaries
 				 SET diary_date=?, title=?, content=?, mood=?, weather=?, location=?,
-				     tags=?, images=?, is_favorite=?, is_pinned=?, word_count=?, updated_at=?
+				     tags=?, images=?, attachments=?, is_favorite=?, is_pinned=?, word_count=?, updated_at=?
 				 WHERE id=?`,
 				p.DiaryDate, p.Title, p.Content, p.Mood, p.Weather, p.Location,
-				string(tagsJSON), string(imagesJSON),
+				string(tagsJSON), string(imagesJSON), string(attachJSON),
 				boolToInt(p.IsFavorite), boolToInt(p.IsPinned), wc, now, id,
 			)
 			if err != nil {
@@ -469,8 +576,9 @@ func entryOneHandler(db *sql.DB, storageRoot string) http.HandlerFunc {
 			}
 			ensureTagsExist(db, p.Tags)
 
-			// 清理不再引用的旧图片
+			// 清理不再引用的旧图片与旧附件
 			cleanupRemovedImages(db, storageRoot, oldEntry.Images, p.Images)
+			cleanupRemovedAttachments(db, storageRoot, oldEntry.Attachments, p.Attachments)
 
 			updated, _ := getEntryByID(db, id)
 			util.WriteJSON(w, 200, updated)
@@ -527,6 +635,7 @@ func entryOneHandler(db *sql.DB, storageRoot string) http.HandlerFunc {
 				return
 			}
 			cleanupRemovedImages(db, storageRoot, oldEntry.Images, nil)
+			cleanupRemovedAttachments(db, storageRoot, oldEntry.Attachments, nil)
 			util.WriteJSON(w, 200, map[string]any{"ok": true, "id": id})
 
 		default:
@@ -567,6 +676,41 @@ func cleanupRemovedImages(db *sql.DB, storageRoot string, oldImgs, newImgs []str
 		}
 		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
 			log.Printf("[diary] 清理图片失败 %s: %v", abs, err)
+		}
+	}
+}
+
+// cleanupRemovedAttachments 安全删除只属于 diary/attachments 且不再被任何日记引用的附件。
+func cleanupRemovedAttachments(db *sql.DB, storageRoot string, oldAtts, newAtts []Attachment) {
+	if len(oldAtts) == 0 {
+		return
+	}
+	keep := make(map[string]bool, len(newAtts))
+	for _, a := range newAtts {
+		keep[a.Path] = true
+	}
+	baseDir := filepath.Clean(filepath.Join(storageRoot, filepath.FromSlash(attachmentRelDir)))
+
+	for _, a := range oldAtts {
+		if keep[a.Path] {
+			continue
+		}
+		norm := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(a.Path), "/"))
+		if !strings.HasPrefix(norm, attachmentRelDir+"/") {
+			continue
+		}
+		var cnt int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM diaries WHERE attachments LIKE ?`, "%"+norm+"%").Scan(&cnt)
+		if cnt > 0 {
+			continue
+		}
+		abs := filepath.Clean(filepath.Join(storageRoot, filepath.FromSlash(norm)))
+		rel, err := filepath.Rel(baseDir, abs)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
+			log.Printf("[diary] 清理附件失败 %s: %v", abs, err)
 		}
 	}
 }
@@ -653,6 +797,85 @@ func mediaUploadHandler(storageRoot string) http.HandlerFunc {
 				Path: filepath.ToSlash(filepath.Join(mediaRelDir, name)),
 				Name: fh.Filename,
 				Size: n,
+			})
+		}
+
+		util.WriteJSON(w, 200, results)
+	}
+}
+
+func attachmentUploadHandler(storageRoot string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		if err := r.ParseMultipartForm(128 << 20); err != nil {
+			util.WriteJSON(w, 400, map[string]string{"error": "parse multipart: " + err.Error()})
+			return
+		}
+		dir := filepath.Join(storageRoot, filepath.FromSlash(attachmentRelDir))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+
+		headers := r.MultipartForm.File["file"]
+		if len(headers) == 0 {
+			headers = r.MultipartForm.File["files"]
+		}
+		if len(headers) == 0 {
+			util.WriteJSON(w, 400, map[string]string{"error": "missing uploaded file"})
+			return
+		}
+
+		results := make([]Attachment, 0, len(headers))
+		for idx, fh := range headers {
+			origName := filepath.Base(fh.Filename)
+			ext := strings.ToLower(filepath.Ext(origName))
+			if !allowedAttachmentExts[ext] {
+				util.WriteJSON(w, 400, map[string]string{"error": "不支持的附件格式: " + ext})
+				return
+			}
+			base := strings.TrimSuffix(fileNameSanitizer.Replace(origName), filepath.Ext(origName))
+			if base == "" {
+				base = "file"
+			}
+			if len([]rune(base)) > 36 {
+				base = string([]rune(base)[:36])
+			}
+			name := fmt.Sprintf("%s_%d_%d%s", base, time.Now().UnixNano(), idx, ext)
+			dstPath := filepath.Join(dir, name)
+
+			src, err := fh.Open()
+			if err != nil {
+				util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			dst, err := os.Create(dstPath)
+			if err != nil {
+				src.Close()
+				util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			n, copyErr := io.Copy(dst, src)
+			src.Close()
+			closeErr := dst.Close()
+			if copyErr != nil || closeErr != nil {
+				os.Remove(dstPath)
+				util.WriteJSON(w, 500, map[string]string{"error": "save attachment failed"})
+				return
+			}
+
+			kind := "file"
+			if allowedAudioExts[ext] {
+				kind = "audio"
+			}
+			results = append(results, Attachment{
+				Path: filepath.ToSlash(filepath.Join(attachmentRelDir, name)),
+				Name: origName,
+				Size: n,
+				Kind: kind,
 			})
 		}
 
@@ -904,7 +1127,7 @@ func statsHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		rows, err := db.Query(
-			`SELECT id, diary_date, title, content, mood, weather, location, tags, images,
+			`SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
 			        is_favorite, is_pinned, word_count, created_at, updated_at
 			 FROM diaries ORDER BY diary_date DESC, created_at DESC`,
 		)
@@ -1071,7 +1294,7 @@ func exportHandler(db *sql.DB) http.HandlerFunc {
 		}
 		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 		rows, err := db.Query(
-			`SELECT id, diary_date, title, content, mood, weather, location, tags, images,
+			`SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
 			        is_favorite, is_pinned, word_count, created_at, updated_at
 			 FROM diaries ORDER BY diary_date DESC, created_at DESC`,
 		)
@@ -1117,6 +1340,13 @@ func exportHandler(db *sql.DB) http.HandlerFunc {
 				}
 				if e.Content != "" {
 					sb.WriteString(e.Content + "\n\n")
+				}
+				if len(e.Attachments) > 0 {
+					names := make([]string, 0, len(e.Attachments))
+					for _, a := range e.Attachments {
+						names = append(names, a.Name)
+					}
+					sb.WriteString("> 附件：" + strings.Join(names, "、") + "\n\n")
 				}
 				sb.WriteString("---\n\n")
 			}

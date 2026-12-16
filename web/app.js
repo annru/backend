@@ -153,6 +153,15 @@ async function route() {
             if (sub === 'detail') return renderDiaryDetail(id);
             return renderDiaryList();
         }
+        if (page === 'relation') {
+            if (sub === 'interactions') return renderRelationInteractions();
+            if (sub === 'groups') return renderRelationGroups();
+            if (sub === 'stats') return renderRelationStats();
+            if (sub === 'new') return renderRelationEditor(null);
+            if (sub === 'edit') return renderRelationEditor(id);
+            if (sub === 'detail') return renderRelationDetail(id);
+            return renderRelationList();
+        }
         if (page === 'topic') {
             if (sub === 'tennis-videos') {
                 if (id) return renderTennisVideoDetail(parseInt(id));
@@ -169,7 +178,7 @@ async function route() {
     }
 
     // 根据当前路由自动展开对应分组
-    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'topic' ? 'topic' : null;
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : null;
     if (activeGroup) {
         const btn = document.querySelector(`[data-group="${activeGroup}"]`);
         if (btn) {
@@ -2051,11 +2060,22 @@ async function renderRecordDetail(id) {
 async function renderRecordForm(id) {
     const view = $('#view');
     const isEdit = !!id;
-    let r = null;
-    if (isEdit) r = await api('GET','/api/diet/records/'+id);
+    const [r, allTagsRaw, categoriesRaw] = await Promise.all([
+        isEdit ? api('GET','/api/diet/records/'+id) : Promise.resolve(null),
+        api('GET','/api/diet/tags').catch(() => []),
+        api('GET','/api/diet/categories').catch(() => []),
+    ]);
+    const allTags = Array.isArray(allTagsRaw) ? [...allTagsRaw] : [];
+    const categories = Array.isArray(categoriesRaw) ? [...categoriesRaw] : [];
+    const escAttr = (s) => String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
     // 图片路径列表（保留旧值或从编辑记录读取）
     const imagePaths = String(r?.imageUris || '').split('\n').filter(s=>s.trim());
     const videoPaths = String(r?.videoUris || '').split('\n').filter(s=>s.trim());
+    // 已选标签（去重保序）
+    let selectedTags = [...new Set(String(r?.tags || '').split('\n').map(s=>s.trim()).filter(Boolean))];
 
     view.innerHTML = `
     <div class="mb-4 flex items-center gap-2">
@@ -2067,7 +2087,7 @@ async function renderRecordForm(id) {
         <div class="space-y-4">
             <div>
                 <label class="text-xs text-gray-500">标题</label>
-                <input id="f_title" value="${(r?.title||'').replace(/"/g,'&quot;')}" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="例如：肯德基午餐">
+                <input id="f_title" value="${escAttr(r?.title||'')}" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="例如：肯德基午餐">
             </div>
             <div class="grid grid-cols-2 gap-3">
                 <div>
@@ -2084,9 +2104,9 @@ async function renderRecordForm(id) {
                     </select>
                 </div>
             </div>
-            <div>
+            <div id="f_shopNameWrap">
                 <label class="text-xs text-gray-500">商家名称（可选）</label>
-                <input id="f_shopName" value="${(r?.shopName||'').replace(/"/g,'&quot;')}" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="例如：肯德基 · 朝阳店">
+                <input id="f_shopName" value="${escAttr(r?.shopName||'')}" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="例如：肯德基 · 朝阳店">
             </div>
 
             <!-- 图片上传 -->
@@ -2101,17 +2121,32 @@ async function renderRecordForm(id) {
                 <div id="f_imgs" class="mt-2 flex flex-wrap gap-2"></div>
             </div>
 
+            <!-- 标签选择（从标签列表读取并按分类展示） -->
             <div>
-                <label class="text-xs text-gray-500">标签（换行分隔）</label>
-                <textarea id="f_tags" rows="2" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="高蛋白&#10;低碳水">${r?.tags||''}</textarea>
+                <div class="flex items-center justify-between mb-1.5">
+                    <label class="text-xs text-gray-500">标签（从标签列表多选）</label>
+                    <a href="#/diet/tags" class="text-xs text-primary hover:underline">管理标签 →</a>
+                </div>
+                <div id="f_tags_selected" class="min-h-[38px] px-3 py-2 bg-gray-50/80 border border-gray-200 rounded-lg flex flex-wrap items-center gap-1.5 mb-2.5"></div>
+                <div id="f_tags_picker" class="border border-gray-100 rounded-xl p-3 bg-white space-y-2.5 max-h-60 overflow-y-auto"></div>
+                <div class="mt-2 flex items-center gap-2">
+                    <select id="f_newTagCat" class="px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white text-gray-600 focus:outline-none focus:border-primary">
+                        <option value="0">未分类</option>
+                        ${categories.sort((a,b)=>(a.sortOrder||0)-(b.sortOrder||0)||a.id-b.id).map(c=>`<option value="${c.id}">${escAttr(c.name)}</option>`).join('')}
+                    </select>
+                    <input id="f_newTagName" type="text" maxlength="20" placeholder="找不到？快速新建标签并选中"
+                        class="flex-1 px-3 py-1.5 text-xs border border-gray-200 rounded-lg focus:outline-none focus:border-primary">
+                    <button id="f_newTagAdd" type="button" class="px-3 py-1.5 text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg shrink-0">+ 新建</button>
+                </div>
             </div>
+
             <div>
                 <label class="text-xs text-gray-500">描述</label>
-                <textarea id="f_desc" rows="3" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="今天吃了...">${r?.description||''}</textarea>
+                <textarea id="f_desc" rows="3" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary" placeholder="今天吃了...">${escAttr(r?.description||'')}</textarea>
             </div>
             <div>
                 <label class="text-xs text-gray-500">备注</label>
-                <textarea id="f_notes" rows="2" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary">${r?.notes||''}</textarea>
+                <textarea id="f_notes" rows="2" class="w-full mt-1 px-3 py-2 border border-gray-200 rounded-lg focus:outline-none focus:border-primary">${escAttr(r?.notes||'')}</textarea>
             </div>
 
             <div class="flex gap-2 pt-3">
@@ -2120,6 +2155,128 @@ async function renderRecordForm(id) {
             </div>
         </div>
     </div>`;
+
+    // 场景为「在家做」时隐藏商家名称一栏
+    const toggleShopField = () => {
+        const isHome = $('#f_mealScene').value === '在家做';
+        $('#f_shopNameWrap').classList.toggle('hidden', isHome);
+    };
+    $('#f_mealScene').onchange = toggleShopField;
+    toggleShopField();
+
+    // 渲染标签选择器
+    const renderTagSelector = () => {
+        const tagColorMap = Object.fromEntries(allTags.map(t => [t.name, t.colorHex || '#10b981']));
+        const selBox = $('#f_tags_selected');
+        if (!selectedTags.length) {
+            selBox.innerHTML = `<span class="text-xs text-gray-400">未选择标签，点击下方标签即可添加</span>`;
+        } else {
+            selBox.innerHTML = selectedTags.map(name => {
+                const color = tagColorMap[name] || '#6b7280';
+                return `
+                <span class="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full border"
+                      style="background:${color}18;color:${color};border-color:${color}40">
+                    <span class="w-2 h-2 rounded-full shrink-0" style="background:${color}"></span>
+                    <span>${escAttr(name)}</span>
+                    <button type="button" data-rm-dtag="${escAttr(name)}" class="hover:opacity-70 leading-none ml-0.5 text-sm">×</button>
+                </span>`;
+            }).join('');
+        }
+
+        // 按分类分组展示
+        const catMap = { 0: '未分类' };
+        categories.forEach(c => { catMap[c.id] = c.name; });
+        const groups = {};
+        allTags.forEach(t => {
+            const key = t.categoryId ?? 0;
+            (groups[key] = groups[key] || []).push(t);
+        });
+        const sortedCatIds = [...categories]
+            .sort((a,b) => (a.sortOrder||0) - (b.sortOrder||0) || a.id - b.id)
+            .map(c => c.id);
+        if (groups[0] && !sortedCatIds.includes(0)) sortedCatIds.push(0);
+        Object.keys(groups).forEach(k => {
+            const cid = parseInt(k);
+            if (!sortedCatIds.includes(cid)) sortedCatIds.push(cid);
+        });
+
+        const picker = $('#f_tags_picker');
+        const sections = sortedCatIds.map(catId => {
+            const list = groups[catId] || [];
+            if (!list.length) return '';
+            const catName = catMap[catId] || `分类 #${catId}`;
+            return `
+            <div>
+                <div class="text-[11px] font-medium text-gray-400 mb-1.5">${escAttr(catName)}</div>
+                <div class="flex flex-wrap gap-1.5">
+                    ${list.map(t => {
+                        const active = selectedTags.includes(t.name);
+                        const color = t.colorHex || '#10b981';
+                        return `
+                        <button type="button" data-pick-dtag="${escAttr(t.name)}"
+                            class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border transition ${active ? 'font-medium shadow-sm' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}"
+                            style="${active ? `background:${color}1f;color:${color};border-color:${color}` : ''}">
+                            <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${color}"></span>
+                            <span>${escAttr(t.name)}</span>
+                            ${active ? '<span class="text-[10px]">✓</span>' : ''}
+                        </button>`;
+                    }).join('')}
+                </div>
+            </div>`;
+        }).filter(Boolean);
+
+        picker.innerHTML = sections.length
+            ? sections.join('')
+            : `<div class="text-xs text-gray-400 text-center py-2">标签库暂无标签，请在下方快速新建或前往「标签管理」添加</div>`;
+
+        $$('[data-rm-dtag]').forEach(btn => {
+            btn.onclick = () => {
+                const name = btn.dataset.rmDtag;
+                selectedTags = selectedTags.filter(x => x !== name);
+                renderTagSelector();
+            };
+        });
+        $$('[data-pick-dtag]').forEach(btn => {
+            btn.onclick = () => {
+                const name = btn.dataset.pickDtag;
+                if (selectedTags.includes(name)) selectedTags = selectedTags.filter(x => x !== name);
+                else selectedTags.push(name);
+                renderTagSelector();
+            };
+        });
+    };
+    renderTagSelector();
+
+    // 快速新建标签并同步写入 /api/diet/tags
+    const quickAddTag = async () => {
+        const inp = $('#f_newTagName');
+        const name = inp.value.trim();
+        if (!name) return;
+        const existing = allTags.find(t => t.name === name);
+        if (existing) {
+            if (!selectedTags.includes(existing.name)) selectedTags.push(existing.name);
+            inp.value = '';
+            renderTagSelector();
+            return;
+        }
+        const catId = parseInt($('#f_newTagCat').value) || 0;
+        const palette = ['#4C7C6B', '#E8A33D', '#8BB174', '#E46B4E', '#9B7EBD', '#D98E5A', '#D46A8C', '#A97C50'];
+        const colorHex = palette[allTags.length % palette.length];
+        const newTag = { id: Date.now(), name, colorHex, categoryId: catId };
+        try {
+            await api('POST', '/api/diet/tags/' + newTag.id, newTag);
+            allTags.push(newTag);
+            if (!selectedTags.includes(name)) selectedTags.push(name);
+            inp.value = '';
+            renderTagSelector();
+        } catch (err) {
+            alert('新建标签失败：' + err.message);
+        }
+    };
+    $('#f_newTagAdd').onclick = quickAddTag;
+    $('#f_newTagName').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); quickAddTag(); }
+    });
 
     // 渲染图片预览
     const renderImgs = () => {
@@ -2145,12 +2302,13 @@ async function renderRecordForm(id) {
 
     $('#f_save').onclick = async () => {
         const title = $('#f_title').value.trim();
+        const mealScene = $('#f_mealScene').value;
         const body = {
             id: isEdit ? parseInt(id) : Date.now(),
             timestamp: r?.timestamp || Date.now(),
-            title, mealType: $('#f_mealType').value, mealScene: $('#f_mealScene').value,
-            shopName: $('#f_shopName').value.trim(),
-            tags: $('#f_tags').value.trim(),
+            title, mealType: $('#f_mealType').value, mealScene,
+            shopName: mealScene === '在家做' ? '' : $('#f_shopName').value.trim(),
+            tags: selectedTags.join('\n'),
             description: $('#f_desc').value.trim(), notes: $('#f_notes').value.trim(),
             imageUris: imagePaths.join('\n'),
             videoUris: r?.videoUris || '',  // 视频暂不做前端编辑，保留旧值
@@ -7825,6 +7983,62 @@ async function renderTopics() {
     });
 }
 
+function topicAudioTitle(it) {
+    if (it && it.title && String(it.title).trim()) return String(it.title).trim();
+    const raw = String(it?.file_name || '');
+    const noExt = raw.replace(/\.[^.]+$/, '');
+    return noExt.replace(/_\d{13,22}$/, '').trim() || raw;
+}
+
+function topicAudioExt(it) {
+    const fn = String(it?.file_name || '');
+    const m = fn.match(/\.([^.]+)$/);
+    return m ? m[1].toUpperCase() : 'AUDIO';
+}
+
+function fmtAudioTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '00:00';
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function fmtAudioSampleRate(sr) {
+    const n = Number(sr || 0);
+    if (!n) return '';
+    const khz = n / 1000;
+    return (Number.isInteger(khz) ? String(khz) : khz.toFixed(1).replace(/\.0$/, '')) + 'kHz';
+}
+
+function fmtAudioSpecText(it) {
+    const m = it && it.audio_meta;
+    if (!m) return '';
+    const parts = [];
+    if (m.bit_depth > 0) parts.push(`${m.bit_depth}bit`);
+    if (m.sample_rate > 0) parts.push(fmtAudioSampleRate(m.sample_rate));
+    if (m.bitrate_kbps > 0) parts.push(`${m.bitrate_kbps}kbps`);
+    return parts.join(' · ');
+}
+
+function audioQualityTag(it) {
+    const m = it && it.audio_meta;
+    const ext = topicAudioExt(it);
+    if (m && m.lossless) {
+        if (m.bit_depth >= 24 || m.sample_rate > 48000) {
+            return { label: 'Hi-Res', cls: 'bg-amber-100 text-amber-800 border-amber-300' };
+        }
+        return { label: 'SQ 无损', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+    }
+    if (m && m.bitrate_kbps >= 300) {
+        return { label: 'HQ 高品', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    }
+    if (ext === 'FLAC' || ext === 'WAV') {
+        return { label: 'SQ 无损', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+    }
+    return null;
+}
+
 async function renderTopicDetail(id) {
     const view = $('#view');
     let topic, items;
@@ -7842,7 +8056,14 @@ async function renderTopicDetail(id) {
     const imgItems = items.filter(i => i.kind === 'image' && i.exists);
     const imgUrls = imgItems.map(i => i.url);
     const videoCount = items.filter(i => i.kind === 'video').length;
+    const audioItems = items.filter(i => i.kind === 'audio' && i.exists);
     const audioCount = items.filter(i => i.kind === 'audio').length;
+    const isPureAudio = audioCount > 0 && imgItems.length === 0 && videoCount === 0;
+
+    const viewPrefKey = `topic-detail-mode-${topic.id}`;
+    const defaultMode = isPureAudio ? 'playlist' : 'grid';
+    let detailMode = localStorage.getItem(viewPrefKey) || defaultMode;
+    if (!audioCount) detailMode = 'grid';
 
     // 按拍摄时间（年-月）分组，未知日期单独归组
     const groups = {};
@@ -7859,22 +8080,27 @@ async function renderTopicDetail(id) {
         if (b === 'unknown') return -1;
         return b.localeCompare(a);
     });
-    const tileHtml = (it, i) => `
-        <div class="group relative bg-white rounded-xl border border-gray-100 overflow-hidden ${it.exists ? 'cursor-pointer' : 'opacity-60'}" data-idx="${i}">
+
+    const tileHtml = (it, i) => {
+        const displayTitle = it.kind === 'audio' ? topicAudioTitle(it) : (it.title || it.file_name);
+        const specText = it.kind === 'audio' ? fmtAudioSpecText(it) : '';
+        return `
+        <div class="group relative bg-white rounded-xl border border-gray-100 overflow-hidden transition ${it.exists ? 'cursor-pointer hover:shadow-md' : 'opacity-60'}" data-idx="${i}" data-item-id="${it.id}">
             <div class="aspect-square bg-gray-100 flex items-center justify-center overflow-hidden">
                 ${it.kind === 'image' && it.exists
                     ? `<img src="${it.url}?thumb=1" class="w-full h-full object-cover" loading="lazy">`
                     : it.kind === 'video' && it.exists
                     ? `<video data-cover-video="${it.url}" muted playsinline preload="metadata" class="w-full h-full object-cover bg-black pointer-events-none"></video>`
                     : it.kind === 'audio' && it.exists
-                    ? `<div class="relative w-full h-full bg-gradient-to-br from-indigo-50 to-blue-50 pointer-events-none">
-                           <div class="w-full h-full flex flex-col items-center justify-center gap-1"><span class="text-4xl">🎵</span><span class="text-[10px] text-indigo-400">${escTopic((it.file_name.split('.').pop() || '').toUpperCase())}</span></div>
+                    ? `<div class="relative w-full h-full bg-gradient-to-br from-emerald-50 via-teal-50 to-indigo-50 pointer-events-none">
+                           <div class="w-full h-full flex flex-col items-center justify-center gap-1"><span class="text-4xl">🎵</span><span class="text-[10px] font-medium text-emerald-600/80">${escTopic(topicAudioExt(it))}</span></div>
                            <img src="${it.url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">
                        </div>`
                     : `<div class="text-center text-gray-400"><div class="text-3xl">⚠️</div><div class="text-[11px] mt-1">文件缺失</div></div>`}
             </div>
-            <div class="px-2 py-1.5 cursor-pointer" data-info="${i}" title="${escTopic(it.note || '')}">
-                <div class="text-xs font-medium text-gray-700 truncate">${escTopic(it.title || it.file_name)}</div>
+            <div class="px-2 py-1.5 cursor-pointer" data-info="${i}" title="${escTopic(displayTitle)}${specText ? ' · ' + escTopic(specText) : ''}${it.note ? ' · ' + escTopic(it.note) : ''}">
+                <div class="text-xs font-medium text-gray-700 truncate" data-item-title="${it.id}">${escTopic(displayTitle)}</div>
+                ${specText ? `<div class="text-[10px] text-emerald-700/80 font-mono truncate mt-0.5">${escTopic(specText)}</div>` : ''}
                 ${it.note ? `<div class="text-[11px] text-gray-400 leading-snug line-clamp-2 mt-0.5">${escTopic(it.note)}</div>` : ''}
             </div>
             <div class="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition">
@@ -7882,19 +8108,100 @@ async function renderTopicDetail(id) {
                 <button data-del="${it.id}" class="w-7 h-7 rounded-full bg-black/55 text-white text-xs" title="从专题移除">✕</button>
             </div>
             ${it.kind === 'video' && it.exists ? `<span class="absolute bottom-[46px] left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">▶ 视频</span>` : ''}
-            ${it.kind === 'audio' && it.exists ? `<span class="absolute bottom-[46px] left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">🎵 音频</span>` : ''}
+            ${it.kind === 'audio' && it.exists ? `<span data-audio-badge="${it.id}" class="absolute bottom-[46px] left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px]">🎵 ${escTopic(topicAudioExt(it))}</span>` : ''}
         </div>`;
+    };
+
+    const playlistRowsHtml = () => {
+        const list = items.filter(it => it.kind === 'audio');
+        return `
+        <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
+            <div class="px-4 py-3 border-b border-gray-100 bg-gray-50/70 flex flex-wrap items-center justify-between gap-3">
+                <div class="text-xs font-medium text-gray-500">🎵 歌单共 <span class="text-gray-800 font-semibold">${list.length}</span> 首 · 点击任意歌曲播放，自动连播下一首</div>
+                <div class="relative w-56 max-w-full">
+                    <input id="topicAudioSearch" type="text" placeholder="搜索歌名或备注..."
+                        class="w-full pl-7 pr-3 py-1 text-xs border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">
+                    <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs">🔍</span>
+                </div>
+            </div>
+            <div id="topicAudioListBody" class="divide-y divide-gray-100">
+                ${list.map((it, rowIdx) => {
+                    const displayTitle = topicAudioTitle(it);
+                    const ext = topicAudioExt(it);
+                    const specText = fmtAudioSpecText(it);
+                    const qTag = audioQualityTag(it);
+                    const durText = it.audio_meta && it.audio_meta.duration_sec > 0 ? fmtAudioTime(it.audio_meta.duration_sec) : '';
+                    const extColor = ext === 'FLAC' || ext === 'WAV'
+                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                        : 'bg-gray-100 text-gray-600 border-gray-200';
+                    const origIdx = items.indexOf(it);
+                    return `
+                    <div class="group flex items-center gap-3 px-4 py-2.5 transition ${it.exists ? 'cursor-pointer hover:bg-emerald-50/40' : 'opacity-50'}"
+                         data-idx="${origIdx}" data-audio-row="${it.id}" data-search-text="${escTopic((displayTitle + ' ' + (it.note || '') + ' ' + ext + ' ' + specText).toLowerCase())}">
+                        <div class="w-8 text-center shrink-0 flex items-center justify-center" data-row-num="${it.id}" data-orig-num="${rowIdx + 1}">
+                            <span class="text-xs text-gray-400 font-mono group-hover:hidden">${String(rowIdx + 1).padStart(2, '0')}</span>
+                            <span class="hidden group-hover:inline text-emerald-600 text-sm">▶</span>
+                        </div>
+                        <div class="relative w-10 h-10 rounded-lg overflow-hidden bg-gradient-to-br from-emerald-50 to-indigo-50 border border-gray-100 shrink-0 flex items-center justify-center">
+                            <span class="text-lg">🎵</span>
+                            ${it.exists ? `<img src="${it.url}?art=1" class="absolute inset-0 w-full h-full object-cover" loading="lazy" onerror="this.remove()">` : ''}
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="text-sm font-medium text-gray-800 truncate" data-row-title="${it.id}">${escTopic(displayTitle)}</span>
+                                ${qTag ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${qTag.cls}">${escTopic(qTag.label)}</span>` : ''}
+                            </div>
+                            ${it.note ? `<div class="text-xs text-gray-400 truncate mt-0.5">${escTopic(it.note)}</div>` : ''}
+                            ${specText ? `<div class="md:hidden text-[11px] text-gray-400 font-mono mt-0.5">${escTopic(ext)} · ${escTopic(specText)}${durText ? ' · ' + durText : ''}</div>` : ''}
+                        </div>
+                        ${specText ? `<span class="hidden md:inline-flex items-center px-2.5 py-0.5 rounded-full bg-gray-50 border border-gray-200/80 text-[11px] font-mono text-gray-600 shrink-0" title="位深 / 采样率 / 码率">${escTopic(specText)}</span>` : ''}
+                        <span class="hidden sm:inline text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${extColor}">${escTopic(ext)}</span>
+                        <span class="hidden sm:inline text-xs text-gray-500 w-12 text-right font-mono shrink-0">${durText || '-'}</span>
+                        <span class="hidden lg:inline text-xs text-gray-400 w-16 text-right font-mono shrink-0">${it.size ? fmtSize(it.size) : '-'}</span>
+                        <div class="flex items-center gap-1 shrink-0" onclick="event.stopPropagation()">
+                            <button data-edit="${it.id}" class="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 opacity-0 group-hover:opacity-100 transition text-xs" title="编辑标题/备注">✎</button>
+                            <button data-del="${it.id}" class="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition text-xs" title="从专题移除">✕</button>
+                        </div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>`;
+    };
+
+    const nonAudioGroupsHtml = () => {
+        const otherItems = items.filter(it => it.kind !== 'audio');
+        if (!otherItems.length) return '';
+        return `
+        <div class="mt-6">
+            <div class="flex items-center gap-2 mb-2.5">
+                <h2 class="text-sm font-semibold text-gray-700">🖼️ 照片与视频</h2>
+                <span class="text-[11px] text-gray-400">${otherItems.length} 项</span>
+                <div class="flex-1 h-px bg-gray-100"></div>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                ${otherItems.map(it => tileHtml(it, items.indexOf(it))).join('')}
+            </div>
+        </div>`;
+    };
 
     view.innerHTML = `
-    <div class="flex items-center justify-between gap-4 mb-5">
+    <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
         <div class="flex items-center gap-3 min-w-0">
             <a href="#/topic" class="w-9 h-9 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 flex items-center justify-center shrink-0">←</a>
             <div class="min-w-0">
-                <h1 class="text-2xl font-bold text-gray-800 truncate">📁 ${escTopic(topic.name)}</h1>
+                <h1 class="text-2xl font-bold text-gray-800 truncate">${isPureAudio ? '🎵' : '📁'} ${escTopic(topic.name)}</h1>
                 <p class="text-gray-400 text-sm mt-1">${items.length} 项（${imgItems.length} 图 / ${videoCount} 视频${audioCount ? ' / ' + audioCount + ' 音频' : ''}）${topic.description ? ' · ' + escTopic(topic.description) : ''}</p>
             </div>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
+            ${audioItems.length ? `
+            <button id="topic-play-all" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium shadow-sm flex items-center gap-1.5">
+                <span>▶</span><span>播放全部</span>
+            </button>
+            <div class="flex bg-gray-100 rounded-lg p-0.5">
+                <button id="topic-mode-playlist" class="px-2.5 py-1.5 text-xs rounded-md ${detailMode === 'playlist' ? 'bg-white shadow-sm text-emerald-600 font-medium' : 'text-gray-500 hover:text-gray-700'}">🎵 歌单</button>
+                <button id="topic-mode-grid" class="px-2.5 py-1.5 text-xs rounded-md ${detailMode === 'grid' ? 'bg-white shadow-sm text-emerald-600 font-medium' : 'text-gray-500 hover:text-gray-700'}">▦ 卡片</button>
+            </div>` : ''}
             <button id="topic-edit" class="px-4 py-2 border border-gray-200 text-gray-600 rounded-lg hover:bg-gray-50 text-sm">编辑</button>
             <button id="topic-add" class="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm font-medium">＋ 添加文件</button>
         </div>
@@ -7905,7 +8212,10 @@ async function renderTopicDetail(id) {
         <p class="text-gray-400 text-sm mb-1">这个专题还没有内容</p>
         <p class="text-gray-300 text-xs mb-6">添加时会复制一份到专题库，之后不再依赖原文件</p>
         <button id="topic-add2" class="px-5 py-2.5 bg-blue-500 text-white rounded-lg hover:bg-blue-600 text-sm">添加本地照片 / 视频 / 音频</button>
-    </div>` : `
+    </div>` : detailMode === 'playlist' && audioCount > 0 ? `
+    ${playlistRowsHtml()}
+    ${nonAudioGroupsHtml()}
+    ` : `
     ${groupKeys.map(k => `
     <div class="mb-7">
         <div class="flex items-center gap-2 mb-2.5">
@@ -7925,13 +8235,132 @@ async function renderTopicDetail(id) {
     $('#topic-edit').onclick = () => showTopicEditor(topic.id, topic.name, topic.description || '', topic.favorite);
     lazyVideoCovers(view);
 
+    // 视图模式切换
+    if ($('#topic-mode-playlist')) {
+        $('#topic-mode-playlist').onclick = () => {
+            localStorage.setItem(viewPrefKey, 'playlist');
+            renderTopicDetail(id);
+        };
+    }
+    if ($('#topic-mode-grid')) {
+        $('#topic-mode-grid').onclick = () => {
+            localStorage.setItem(viewPrefKey, 'grid');
+            renderTopicDetail(id);
+        };
+    }
+
+    // 歌单内搜索过滤
+    const searchInp = $('#topicAudioSearch');
+    if (searchInp) {
+        searchInp.oninput = () => {
+            const q = searchInp.value.trim().toLowerCase();
+            $$('[data-audio-row]').forEach(row => {
+                const hay = row.dataset.searchText || '';
+                row.classList.toggle('hidden', !!q && !hay.includes(q));
+            });
+        };
+    }
+
+    // 根据当前视图构造播放队列顺序（歌单按原顺序，卡片按日期分组展示顺序）
+    const orderedAudioPlaylist = detailMode === 'playlist'
+        ? audioItems
+        : groupKeys.flatMap(k => groups[k].map(g => g.it).filter(it => it.kind === 'audio' && it.exists));
+    const topicMeta = { id: topic.id, name: topic.name };
+
+    // 同步当前页面内正在播放曲目的高亮状态
+    const syncPlayingHighlight = () => {
+        const player = window.__topicMusicPlayer;
+        const cur = player ? player.current() : null;
+        const playing = player ? player.isPlaying() : false;
+        const curId = cur ? String(cur.id) : '';
+
+        // 顶部「播放全部」按钮状态
+        const playAllBtn = $('#topic-play-all');
+        if (playAllBtn) {
+            const sameTopic = player && player.topic && String(player.topic.id) === String(topic.id) && cur;
+            if (sameTopic && playing) {
+                playAllBtn.innerHTML = '<span>⏸</span><span>暂停播放</span>';
+            } else if (sameTopic && !playing) {
+                playAllBtn.innerHTML = '<span>▶</span><span>继续播放</span>';
+            } else {
+                playAllBtn.innerHTML = '<span>▶</span><span>播放全部</span>';
+            }
+        }
+
+        // 歌单行高亮
+        $$('[data-audio-row]').forEach(row => {
+            const rid = row.dataset.audioRow;
+            const active = rid === curId;
+            row.classList.toggle('bg-emerald-50/75', active);
+            const titleEl = row.querySelector(`[data-row-title="${rid}"]`);
+            if (titleEl) {
+                titleEl.classList.toggle('text-emerald-700', active);
+                titleEl.classList.toggle('font-semibold', active);
+            }
+            const numEl = row.querySelector(`[data-row-num="${rid}"]`);
+            if (numEl) {
+                if (active) {
+                    numEl.innerHTML = `<span class="inline-flex items-end gap-[2px] h-3.5 ${playing ? '' : 'music-eq-paused'}"><span class="music-eq-bar"></span><span class="music-eq-bar"></span><span class="music-eq-bar"></span></span>`;
+                } else {
+                    const n = numEl.dataset.origNum || '';
+                    numEl.innerHTML = `<span class="text-xs text-gray-400 font-mono group-hover:hidden">${String(n).padStart(2, '0')}</span><span class="hidden group-hover:inline text-emerald-600 text-sm">▶</span>`;
+                }
+            }
+        });
+
+        // 卡片视图高亮
+        $$('[data-audio-badge]').forEach(badge => {
+            const cid = badge.dataset.audioBadge;
+            const active = cid === curId;
+            const card = badge.closest('[data-item-id]');
+            if (card) {
+                card.classList.toggle('ring-2', active);
+                card.classList.toggle('ring-emerald-400', active);
+                card.classList.toggle('border-emerald-300', active);
+            }
+            if (active) {
+                badge.textContent = playing ? '▶ 播放中' : '⏸ 已暂停';
+                badge.classList.remove('bg-black/60');
+                badge.classList.add('bg-emerald-600');
+            } else {
+                const it = items.find(x => String(x.id) === cid);
+                badge.textContent = `🎵 ${it ? topicAudioExt(it) : '音频'}`;
+                badge.classList.add('bg-black/60');
+                badge.classList.remove('bg-emerald-600');
+            }
+        });
+    };
+
+    if ($('#topic-play-all')) {
+        $('#topic-play-all').onclick = () => {
+            const player = getTopicMusicPlayer();
+            if (player.topic && String(player.topic.id) === String(topic.id) && player.current()) {
+                player.togglePlay();
+            } else if (orderedAudioPlaylist.length) {
+                player.playList(orderedAudioPlaylist, 0, topicMeta);
+            }
+        };
+    }
+
+    // 绑定实时同步监听（替换旧页面监听防止堆积）
+    if (window.__topicMusicSyncHandler) {
+        window.removeEventListener('topic-music-change', window.__topicMusicSyncHandler);
+    }
+    window.__topicMusicSyncHandler = syncPlayingHighlight;
+    window.addEventListener('topic-music-change', syncPlayingHighlight);
+    syncPlayingHighlight();
+
     $$('[data-idx]').forEach(el => {
         el.onclick = (e) => {
             if (e.target.dataset.del || e.target.dataset.edit) return;
             const it = items[+el.dataset.idx];
             if (!it.exists) { alert('专题库中的文件已不存在：' + it.file_name); return; }
-                if (it.kind === 'video') { openTopicVideo(it); return; }
-                if (it.kind === 'audio') { openTopicAudio(it); return; }
+            if (it.kind === 'video') { openTopicVideo(it); return; }
+            if (it.kind === 'audio') {
+                const startIdx = orderedAudioPlaylist.findIndex(x => x.id === it.id);
+                openTopicAudio(it, orderedAudioPlaylist, topicMeta, startIdx >= 0 ? startIdx : 0);
+                return;
+            }
             const metas = imgItems.map(x => ({ id: x.id, title: x.title || x.file_name, note: x.note, taken_at: x.taken_at, size: x.size, device: x.device }));
             openImagePreview(imgUrls, imgItems.findIndex(x => x.id === it.id), metas, (m) => {
                 const target = imgItems.find(x => x.id === m.id);
@@ -8154,29 +8583,358 @@ function openTopicVideo(item) {
     document.body.appendChild(el);
 }
 
-// 音频播放弹层
-function openTopicAudio(item) {
-    const el = document.createElement('div');
-    el.className = 'fixed inset-0 z-[70] bg-black/80 flex items-center justify-center';
-    el.innerHTML = `
-    <div class="relative w-[420px] max-w-[92vw] bg-white rounded-2xl p-6">
-        <div class="text-5xl text-center mb-3">🎵</div>
-        <div class="text-gray-800 text-sm font-medium text-center break-all mb-4">${escTopic(item.title || item.file_name)}</div>
-        <audio src="${item.url}" controls autoplay class="w-full"></audio>
-        <div class="text-[11px] text-gray-400 text-center mt-3">浏览器不支持的格式（如 wma/amr）可能无法播放</div>
-        <button data-close class="absolute -top-3 -right-3 w-9 h-9 rounded-full bg-white text-gray-700 shadow">✕</button>
-    </div>`;
-    const close = () => {
-        const a = el.querySelector('audio');
-        if (a) a.pause();
-        el.remove();
-        document.removeEventListener('keydown', onKey);
+// 全局常驻简易音乐播放器（支持自动连播下一首、列表循环/单曲循环/随机、进度拖拽、音量、歌单抽屉、跨页不中断）
+function getTopicMusicPlayer() {
+    if (window.__topicMusicPlayer) return window.__topicMusicPlayer;
+
+    const MODES = [
+        { key: 'list', icon: '🔁', label: '列表循环' },
+        { key: 'single', icon: '🔂', label: '单曲循环' },
+        { key: 'shuffle', icon: '🔀', label: '随机播放' },
+    ];
+    const audio = new Audio();
+    audio.preload = 'metadata';
+
+    const savedVol = parseFloat(localStorage.getItem('topic-music-volume'));
+    audio.volume = Number.isFinite(savedVol) ? Math.max(0, Math.min(1, savedVol)) : 0.85;
+
+    let savedMode = localStorage.getItem('topic-music-mode') || 'list';
+    if (!MODES.some(m => m.key === savedMode)) savedMode = 'list';
+
+    const state = {
+        playlist: [],
+        index: -1,
+        topic: null,
+        mode: savedMode,
+        drawerOpen: false,
+        seeking: false,
+        errorMsg: '',
+        lastVolume: audio.volume > 0 ? audio.volume : 0.85,
     };
-    const onKey = e => { if (e.key === 'Escape') close(); };
-    el.onclick = (e) => { if (e.target === el) close(); };
-    el.querySelector('[data-close]').onclick = close;
-    document.addEventListener('keydown', onKey);
-    document.body.appendChild(el);
+
+    const bar = document.createElement('div');
+    bar.id = 'topicMusicBar';
+    bar.className = 'hidden fixed bottom-0 left-0 md:left-64 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-gray-200 shadow-[0_-4px_24px_rgba(0,0,0,0.08)]';
+    document.body.appendChild(bar);
+
+    const setBodyPadding = (show) => {
+        const v = $('#view');
+        if (v) v.classList.toggle('pb-24', show);
+    };
+
+    const emitChange = () => {
+        window.dispatchEvent(new CustomEvent('topic-music-change'));
+    };
+
+    const current = () => (state.index >= 0 && state.index < state.playlist.length) ? state.playlist[state.index] : null;
+
+    const updateMediaSession = (item) => {
+        if (!('mediaSession' in navigator) || !item) return;
+        try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+                title: topicAudioTitle(item),
+                artist: state.topic ? state.topic.name : '我的音乐',
+                artwork: [{ src: item.url + '?art=1' }],
+            });
+            navigator.mediaSession.setActionHandler('play', () => audio.play().catch(() => {}));
+            navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+            navigator.mediaSession.setActionHandler('previoustrack', () => apiObj.prev());
+            navigator.mediaSession.setActionHandler('nexttrack', () => apiObj.next(true));
+        } catch (_) {}
+    };
+
+    const updateProgressUI = () => {
+        if (state.seeking) return;
+        const curEl = bar.querySelector('#mpCurTime');
+        const durEl = bar.querySelector('#mpDurTime');
+        const rangeEl = bar.querySelector('#mpSeek');
+        const fillEl = bar.querySelector('#mpSeekFill');
+        const ct = audio.currentTime || 0;
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        if (curEl) curEl.textContent = fmtAudioTime(ct);
+        if (durEl) durEl.textContent = fmtAudioTime(dur);
+        const pct = dur > 0 ? Math.min(100, (ct / dur) * 100) : 0;
+        if (rangeEl) rangeEl.value = String(pct);
+        if (fillEl) fillEl.style.width = `${pct}%`;
+    };
+
+    const renderBar = () => {
+        const item = current();
+        if (!item) {
+            bar.classList.add('hidden');
+            setBodyPadding(false);
+            emitChange();
+            return;
+        }
+        bar.classList.remove('hidden');
+        setBodyPadding(true);
+
+        const playing = !audio.paused && !audio.ended;
+        const modeMeta = MODES.find(m => m.key === state.mode) || MODES[0];
+        const title = topicAudioTitle(item);
+        const ext = topicAudioExt(item);
+        const specText = fmtAudioSpecText(item);
+        const qTag = audioQualityTag(item);
+        const volPct = audio.muted ? 0 : Math.round(audio.volume * 100);
+        const volIcon = volPct === 0 ? '🔇' : volPct < 50 ? '🔉' : '🔊';
+        const dur = Number.isFinite(audio.duration) ? audio.duration : (item.audio_meta?.duration_sec || 0);
+        const ct = audio.currentTime || 0;
+        const pct = dur > 0 ? Math.min(100, (ct / dur) * 100) : 0;
+
+        bar.innerHTML = `
+        <div class="relative max-w-7xl mx-auto px-4 py-2.5">
+            <!-- 歌单抽屉 -->
+            ${state.drawerOpen ? `
+            <div id="mpDrawer" class="absolute bottom-full right-4 mb-2 w-[400px] max-w-[calc(100vw-2rem)] max-h-[58vh] bg-white rounded-2xl border border-gray-200 shadow-2xl flex flex-col overflow-hidden">
+                <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between bg-gray-50/80">
+                    <div class="text-xs font-semibold text-gray-700">🎵 播放列表（${state.index + 1} / ${state.playlist.length}）</div>
+                    <button id="mpDrawerClose" class="text-gray-400 hover:text-gray-600 text-base leading-none px-1">✕</button>
+                </div>
+                <div class="overflow-y-auto divide-y divide-gray-100 flex-1">
+                    ${state.playlist.map((it, idx) => {
+                        const active = idx === state.index;
+                        const rowSpec = fmtAudioSpecText(it);
+                        return `
+                        <div data-mp-pick="${idx}" class="flex items-center gap-2.5 px-3.5 py-2 cursor-pointer transition ${active ? 'bg-emerald-50 text-emerald-700' : 'hover:bg-gray-50 text-gray-700'}">
+                            <span class="w-5 text-center text-[11px] font-mono shrink-0 ${active ? 'text-emerald-600 font-bold' : 'text-gray-400'}">${active ? (playing ? '▶' : '⏸') : String(idx + 1).padStart(2, '0')}</span>
+                            <div class="flex-1 min-w-0">
+                                <div class="text-xs truncate ${active ? 'font-semibold' : ''}">${escTopic(topicAudioTitle(it))}</div>
+                                ${rowSpec ? `<div class="text-[10px] text-gray-400 font-mono truncate">${escTopic(topicAudioExt(it))} · ${escTopic(rowSpec)}</div>` : ''}
+                            </div>
+                            <span class="text-[10px] font-mono text-gray-400 shrink-0">${it.audio_meta?.duration_sec ? fmtAudioTime(it.audio_meta.duration_sec) : escTopic(topicAudioExt(it))}</span>
+                        </div>`;
+                    }).join('')}
+                </div>
+            </div>` : ''}
+
+            <div class="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4">
+                <!-- 左：封面与歌名 -->
+                <div class="flex items-center gap-3 sm:w-72 md:w-80 min-w-0 shrink-0">
+                    <div class="relative w-11 h-11 rounded-full overflow-hidden bg-gradient-to-br from-emerald-500 to-indigo-500 border-2 border-emerald-100 shadow-sm shrink-0 flex items-center justify-center music-spin ${playing ? '' : 'music-spin-paused'}">
+                        <span class="text-lg text-white">🎵</span>
+                        <img src="${item.url}?art=1" class="absolute inset-0 w-full h-full object-cover" onerror="this.remove()">
+                        <span class="w-2.5 h-2.5 rounded-full bg-white/90 border border-gray-200 absolute"></span>
+                    </div>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-sm font-semibold text-gray-800 truncate" title="${escTopic(title)}">${escTopic(title)}</span>
+                            ${qTag ? `<span class="text-[10px] px-1.5 py-0.5 rounded border font-semibold shrink-0 ${qTag.cls}">${escTopic(qTag.label)}</span>` : `<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-medium shrink-0">${escTopic(ext)}</span>`}
+                        </div>
+                        <div class="flex items-center gap-1.5 text-[11px] text-gray-400 mt-0.5 truncate">
+                            ${state.errorMsg
+                                ? `<span class="text-red-500">${escTopic(state.errorMsg)}</span>`
+                                : `${specText ? `<span class="font-mono text-emerald-700/85 shrink-0">${escTopic(ext)} · ${escTopic(specText)}</span>` : ''}
+                                   ${state.topic ? `<a href="#/topic/detail/${state.topic.id}" class="hover:text-emerald-600 truncate">· ${escTopic(state.topic.name)}</a>` : ''}`}
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 中：播放控制 + 进度条 -->
+                <div class="flex-1 flex flex-col items-center gap-1 min-w-0">
+                    <div class="flex items-center gap-3">
+                        <button id="mpMode" class="p-1.5 rounded-lg text-sm text-gray-500 hover:bg-gray-100 hover:text-emerald-600 transition" title="播放模式：${modeMeta.label}（点击切换）">${modeMeta.icon}</button>
+                        <button id="mpPrev" class="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-700 flex items-center justify-center text-sm transition" title="上一首">⏮</button>
+                        <button id="mpPlay" class="w-9 h-9 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-sm flex items-center justify-center text-sm transition" title="${playing ? '暂停' : '播放'}">${playing ? '⏸' : '▶'}</button>
+                        <button id="mpNext" class="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-700 flex items-center justify-center text-sm transition" title="下一首">⏭</button>
+                        <span class="hidden lg:inline text-[11px] text-gray-400 w-14">${modeMeta.label}</span>
+                    </div>
+                    <div class="w-full max-w-xl flex items-center gap-2">
+                        <span id="mpCurTime" class="text-[11px] font-mono text-gray-400 w-10 text-right shrink-0">${fmtAudioTime(ct)}</span>
+                        <div class="relative flex-1 h-4 flex items-center group">
+                            <div class="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                                <div id="mpSeekFill" class="h-full bg-emerald-500 rounded-full transition-[width] duration-75" style="width:${pct}%"></div>
+                            </div>
+                            <input id="mpSeek" type="range" min="0" max="100" step="0.1" value="${pct}"
+                                class="absolute inset-0 w-full h-full opacity-0 cursor-pointer">
+                        </div>
+                        <span id="mpDurTime" class="text-[11px] font-mono text-gray-400 w-10 shrink-0">${fmtAudioTime(dur)}</span>
+                    </div>
+                </div>
+
+                <!-- 右：音量 + 播放列表 + 关闭 -->
+                <div class="flex items-center justify-end gap-2 sm:w-48 shrink-0">
+                    <button id="mpMute" class="p-1.5 rounded-lg text-sm text-gray-500 hover:bg-gray-100" title="${audio.muted ? '取消静音' : '静音'}">${volIcon}</button>
+                    <input id="mpVol" type="range" min="0" max="100" value="${volPct}" class="w-20 accent-emerald-500 cursor-pointer" title="音量 ${volPct}%">
+                    <button id="mpDrawerToggle" class="px-2 py-1.5 rounded-lg text-xs border transition ${state.drawerOpen ? 'bg-emerald-50 border-emerald-300 text-emerald-700' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}" title="播放列表">☰ ${state.playlist.length}</button>
+                    <button id="mpClose" class="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 text-sm" title="关闭播放器">✕</button>
+                </div>
+            </div>
+        </div>`;
+
+        bar.querySelector('#mpPlay').onclick = () => apiObj.togglePlay();
+        bar.querySelector('#mpPrev').onclick = () => apiObj.prev();
+        bar.querySelector('#mpNext').onclick = () => apiObj.next(true);
+        bar.querySelector('#mpMode').onclick = () => {
+            const idx = MODES.findIndex(m => m.key === state.mode);
+            state.mode = MODES[(idx + 1) % MODES.length].key;
+            localStorage.setItem('topic-music-mode', state.mode);
+            renderBar();
+        };
+        bar.querySelector('#mpMute').onclick = () => {
+            if (audio.muted || audio.volume === 0) {
+                audio.muted = false;
+                audio.volume = state.lastVolume || 0.85;
+            } else {
+                state.lastVolume = audio.volume;
+                audio.muted = true;
+            }
+            renderBar();
+        };
+        bar.querySelector('#mpVol').oninput = (e) => {
+            const v = Math.max(0, Math.min(1, Number(e.target.value) / 100));
+            audio.muted = v === 0;
+            audio.volume = v;
+            if (v > 0) state.lastVolume = v;
+            localStorage.setItem('topic-music-volume', String(v));
+            const iconBtn = bar.querySelector('#mpMute');
+            if (iconBtn) iconBtn.textContent = v === 0 ? '🔇' : v < 0.5 ? '🔉' : '🔊';
+        };
+
+        const seekEl = bar.querySelector('#mpSeek');
+        const fillEl = bar.querySelector('#mpSeekFill');
+        const curEl = bar.querySelector('#mpCurTime');
+        seekEl.oninput = () => {
+            state.seeking = true;
+            const p = Number(seekEl.value);
+            if (fillEl) fillEl.style.width = `${p}%`;
+            if (curEl && Number.isFinite(audio.duration)) {
+                curEl.textContent = fmtAudioTime((p / 100) * audio.duration);
+            }
+        };
+        seekEl.onchange = () => {
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+                audio.currentTime = (Number(seekEl.value) / 100) * audio.duration;
+            }
+            state.seeking = false;
+            updateProgressUI();
+        };
+
+        bar.querySelector('#mpDrawerToggle').onclick = () => {
+            state.drawerOpen = !state.drawerOpen;
+            renderBar();
+        };
+        if (bar.querySelector('#mpDrawerClose')) {
+            bar.querySelector('#mpDrawerClose').onclick = () => {
+                state.drawerOpen = false;
+                renderBar();
+            };
+        }
+        bar.querySelectorAll('[data-mp-pick]').forEach(row => {
+            row.onclick = () => {
+                apiObj.playAt(parseInt(row.dataset.mpPick, 10));
+            };
+        });
+        bar.querySelector('#mpClose').onclick = () => apiObj.close();
+
+        emitChange();
+    };
+
+    audio.addEventListener('timeupdate', updateProgressUI);
+    audio.addEventListener('loadedmetadata', updateProgressUI);
+    audio.addEventListener('play', renderBar);
+    audio.addEventListener('pause', renderBar);
+    audio.addEventListener('ended', () => {
+        if (!state.playlist.length) return;
+        if (state.mode === 'single') {
+            audio.currentTime = 0;
+            audio.play().catch(() => {});
+            return;
+        }
+        apiObj.next(false);
+    });
+    audio.addEventListener('error', () => {
+        if (!current()) return;
+        state.errorMsg = '当前音频格式浏览器暂不支持播放';
+        renderBar();
+    });
+
+    const apiObj = {
+        get topic() { return state.topic; },
+        current,
+        isPlaying: () => !!current() && !audio.paused && !audio.ended,
+        playList(list, startIndex = 0, topicMeta = null) {
+            state.playlist = Array.isArray(list) ? list.filter(x => x && x.exists !== false) : [];
+            state.topic = topicMeta || state.topic;
+            if (!state.playlist.length) return;
+            this.playAt(Math.max(0, Math.min(startIndex, state.playlist.length - 1)));
+        },
+        playAt(idx) {
+            if (!state.playlist.length) return;
+            state.index = ((idx % state.playlist.length) + state.playlist.length) % state.playlist.length;
+            state.errorMsg = '';
+            const item = current();
+            if (!item) return;
+            audio.src = item.url;
+            audio.currentTime = 0;
+            updateMediaSession(item);
+            renderBar();
+            audio.play().catch(() => { renderBar(); });
+        },
+        togglePlay() {
+            if (!current()) return;
+            if (audio.paused) audio.play().catch(() => {});
+            else audio.pause();
+        },
+        next(manual = false) {
+            if (!state.playlist.length) return;
+            if (state.mode === 'shuffle' && state.playlist.length > 1) {
+                let nextIdx = state.index;
+                while (nextIdx === state.index) {
+                    nextIdx = Math.floor(Math.random() * state.playlist.length);
+                }
+                this.playAt(nextIdx);
+                return;
+            }
+            if (!manual && state.mode === 'single') {
+                this.playAt(state.index);
+                return;
+            }
+            this.playAt(state.index + 1);
+        },
+        prev() {
+            if (!state.playlist.length) return;
+            if (audio.currentTime > 3) {
+                audio.currentTime = 0;
+                return;
+            }
+            if (state.mode === 'shuffle' && state.playlist.length > 1) {
+                let prevIdx = state.index;
+                while (prevIdx === state.index) {
+                    prevIdx = Math.floor(Math.random() * state.playlist.length);
+                }
+                this.playAt(prevIdx);
+                return;
+            }
+            this.playAt(state.index - 1);
+        },
+        close() {
+            audio.pause();
+            audio.removeAttribute('src');
+            audio.load();
+            state.playlist = [];
+            state.index = -1;
+            state.drawerOpen = false;
+            state.errorMsg = '';
+            renderBar();
+        },
+    };
+
+    window.__topicMusicPlayer = apiObj;
+    return apiObj;
+}
+
+// 音频播放入口：接入全局常驻简易音乐播放器
+function openTopicAudio(item, playlist, topicMeta, startIndex = 0) {
+    const player = getTopicMusicPlayer();
+    const list = (Array.isArray(playlist) && playlist.length) ? playlist : [item];
+    const idx = list.findIndex(x => x && item && x.id === item.id);
+    // 如果点的是当前正在播放的同一首歌，直接切换播放/暂停
+    const cur = player.current();
+    if (cur && item && cur.id === item.id) {
+        player.togglePlay();
+        return;
+    }
+    player.playList(list, idx >= 0 ? idx : startIndex, topicMeta || null);
 }
 
 // 单项标题/备注编辑

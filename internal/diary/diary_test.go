@@ -258,6 +258,179 @@ func TestTagRenameAndDeleteCascade(t *testing.T) {
 	}
 }
 
+func TestAttachmentUploadAndCleanup(t *testing.T) {
+	mux, storageRoot := setupTestServer(t)
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", "voice_note.m4a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.Write([]byte("fake-m4a-audio-bytes"))
+	mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/diary/attachments/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rr := httptest.NewRecorder()
+	mux.ServeHTTP(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("upload attachment status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	var uploaded []Attachment
+	if err := json.Unmarshal(rr.Body.Bytes(), &uploaded); err != nil {
+		t.Fatalf("unmarshal uploaded: %v", err)
+	}
+	if len(uploaded) != 1 || uploaded[0].Kind != "audio" || !strings.HasPrefix(uploaded[0].Path, "diary/attachments/") {
+		t.Fatalf("unexpected uploaded attachment: %+v", uploaded)
+	}
+	absPath := filepath.Join(storageRoot, filepath.FromSlash(uploaded[0].Path))
+	if _, err := os.Stat(absPath); err != nil {
+		t.Fatalf("uploaded attachment missing: %v", err)
+	}
+
+	// 创建带录音附件的日记并删除，确认附件被清理
+	rrCreate := doJSON(t, mux, http.MethodPost, "/api/diary/entries", map[string]any{
+		"diary_date":  "2026-12-16",
+		"content":     "带录音测试",
+		"attachments": uploaded,
+	})
+	if rrCreate.Code != 201 {
+		t.Fatalf("create failed: %d %s", rrCreate.Code, rrCreate.Body.String())
+	}
+	var created Entry
+	json.Unmarshal(rrCreate.Body.Bytes(), &created)
+	if len(created.Attachments) != 1 || created.Attachments[0].Name != "voice_note.m4a" {
+		t.Fatalf("unexpected entry attachments: %+v", created.Attachments)
+	}
+
+	rrDel := doJSON(t, mux, http.MethodDelete, "/api/diary/entries/"+stringInt(created.ID), nil)
+	if rrDel.Code != 200 {
+		t.Fatalf("delete failed: %d", rrDel.Code)
+	}
+	if _, err := os.Stat(absPath); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned attachment removed, err=%v", err)
+	}
+}
+
+func TestEDiaryImportAndDedup(t *testing.T) {
+	mux, storageRoot := setupTestServer(t)
+
+	// 构造临时 eDiary 导出目录
+	exportRoot := t.TempDir()
+	diaryDayDir := filepath.Join(exportRoot, "日记", "2026-12-04")
+	if err := os.MkdirAll(diaryDayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 1x1 PNG base64
+	tinyPNG := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	diaryHTML := `<!DOCTYPE html><html><body>
+<p><span>2026年12月4日2026年12月4日 星期五 08:54 &nbsp;(上海市) 多云 16℃~19℃ &lt;3级风</span></p>
+<p><br></p>
+<p><span>测试日记标题</span></p>
+<p><br></p>
+<p><span>今天测试导入功能。</span></p>
+<p><img src="data:image/png;base64, ` + tinyPNG + `"></p>
+</body></html>`
+	diaryPath := filepath.Join(diaryDayDir, "测试日记标题.html")
+	if err := os.WriteFile(diaryPath, []byte(diaryHTML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attDir := diaryPath + ".附件"
+	if err := os.MkdirAll(attDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(attDir, "总结录音.m4a"), []byte("fake-audio"), 0o644)
+	os.WriteFile(filepath.Join(attDir, "资料.txt"), []byte("hello"), 0o644)
+
+	// 构造文档
+	docDir := filepath.Join(exportRoot, "文档", "个人健康记录", "健康记录")
+	os.MkdirAll(docDir, 0o755)
+	docHTML := `<!DOCTYPE html><html><body>
+<p><span>2015-06-19 肚子疼</span></p>
+<p><br></p>
+<p><span>去医院看了看。</span></p>
+</body></html>`
+	os.WriteFile(filepath.Join(docDir, "2015-06-19 肚子疼.html"), []byte(docHTML), 0o644)
+
+	// 1. 预览 dry_run
+	rrDry := doJSON(t, mux, http.MethodPost, "/api/diary/import/ediary", map[string]any{
+		"source_dir":     exportRoot,
+		"include_docs":   true,
+		"add_source_tag": true,
+		"dry_run":        true,
+	})
+	if rrDry.Code != 200 {
+		t.Fatalf("dry run status=%d body=%s", rrDry.Code, rrDry.Body.String())
+	}
+	var dryRes EDiaryImportResult
+	json.Unmarshal(rrDry.Body.Bytes(), &dryRes)
+	if dryRes.Imported != 2 || dryRes.ImportedDiaries != 1 || dryRes.ImportedDocs != 1 || dryRes.ImagesSaved != 1 || dryRes.AudioSaved != 1 || dryRes.FilesSaved != 1 {
+		t.Fatalf("unexpected dry run result: %+v", dryRes)
+	}
+
+	// 2. 正式导入
+	rrImp := doJSON(t, mux, http.MethodPost, "/api/diary/import/ediary", map[string]any{
+		"source_dir":     exportRoot,
+		"include_docs":   true,
+		"add_source_tag": true,
+		"dry_run":        false,
+	})
+	if rrImp.Code != 200 {
+		t.Fatalf("import status=%d body=%s", rrImp.Code, rrImp.Body.String())
+	}
+	var impRes EDiaryImportResult
+	json.Unmarshal(rrImp.Body.Bytes(), &impRes)
+	if impRes.Imported != 2 || len(impRes.Errors) != 0 {
+		t.Fatalf("unexpected import result: %+v", impRes)
+	}
+
+	// 验证列表内容
+	rrList := doJSON(t, mux, http.MethodGet, "/api/diary/entries", nil)
+	var entries []Entry
+	json.Unmarshal(rrList.Body.Bytes(), &entries)
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
+	}
+	// 最新日期 2026-12-04 排在前面
+	d1 := entries[0]
+	if d1.DiaryDate != "2026-12-04" || d1.Title != "测试日记标题" || d1.Location != "上海市" || !strings.Contains(d1.Weather, "多云") {
+		t.Fatalf("unexpected diary entry: %+v", d1)
+	}
+	if strings.HasPrefix(d1.Content, "测试日记标题") {
+		t.Fatalf("expected duplicate title stripped from content, got %q", d1.Content)
+	}
+	if len(d1.Images) != 1 || len(d1.Attachments) != 2 {
+		t.Fatalf("expected 1 image and 2 attachments, got imgs=%v atts=%v", d1.Images, d1.Attachments)
+	}
+	if _, err := os.Stat(filepath.Join(storageRoot, filepath.FromSlash(d1.Images[0]))); err != nil {
+		t.Fatalf("decoded base64 image missing on disk: %v", err)
+	}
+	// 文档记录
+	d2 := entries[1]
+	if d2.DiaryDate != "2015-06-19" || d2.Title != "2015-06-19 肚子疼" {
+		t.Fatalf("unexpected doc entry: %+v", d2)
+	}
+	tagStr := strings.Join(d2.Tags, ",")
+	if !strings.Contains(tagStr, "eDiary") || !strings.Contains(tagStr, "文档") || !strings.Contains(tagStr, "个人健康记录") || !strings.Contains(tagStr, "健康记录") {
+		t.Fatalf("unexpected doc tags: %v", d2.Tags)
+	}
+
+	// 3. 再次导入应全部去重跳过
+	rrImp2 := doJSON(t, mux, http.MethodPost, "/api/diary/import/ediary", map[string]any{
+		"source_dir":     exportRoot,
+		"include_docs":   true,
+		"add_source_tag": true,
+		"dry_run":        false,
+	})
+	var impRes2 EDiaryImportResult
+	json.Unmarshal(rrImp2.Body.Bytes(), &impRes2)
+	if impRes2.Imported != 0 || impRes2.Skipped != 2 {
+		t.Fatalf("expected dedup skip 2, got %+v", impRes2)
+	}
+}
+
 func stringInt(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)

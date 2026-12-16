@@ -21,6 +21,7 @@ import (
 	"homeserver/internal/diet"
 	"homeserver/internal/emr"
 	"homeserver/internal/media"
+	"homeserver/internal/relation"
 	"homeserver/internal/tennis"
 	"homeserver/internal/topic"
 	"homeserver/internal/trip"
@@ -54,14 +55,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("open diary db: %v", err)
 	}
+	// 人际关系为网页端专用数据，独立数据库，不参与手机端同步/恢复
+	relationDB, err := db.Open(filepath.Join(cfg.StorageRoot, "relations.db"))
+	if err != nil {
+		log.Fatalf("open relation db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
 	defer diaryDB.Close()
+	defer relationDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "diary", "media"), 0o755)
+	os.MkdirAll(filepath.Join(cfg.StorageRoot, "diary", "attachments"), 0o755)
+	os.MkdirAll(filepath.Join(cfg.StorageRoot, "relations", "avatars"), 0o755)
 
 	mux := http.NewServeMux()
 
@@ -161,8 +170,10 @@ func main() {
 		Model:          cfg.OpenAIModel,
 		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
 	})
+	topic.SetFfprobePath(cfg.FfprobePath)
 	topic.Register(mux, topicDB, cfg.StorageRoot)
 	diary.Register(mux, diaryDB, cfg.StorageRoot)
+	relation.Register(mux, relationDB, cfg.StorageRoot)
 
 	// === 前端静态文件 ===
 	// 去掉 embed 根目录前缀 "web/"

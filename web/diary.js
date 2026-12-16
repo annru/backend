@@ -149,6 +149,171 @@ async function uploadDiaryImages(fileList) {
     return (data || []).map(item => item.path).filter(Boolean);
 }
 
+// 附件与录音上传辅助（走 /api/diary/attachments/upload）
+async function uploadDiaryAttachments(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return [];
+    const fd = new FormData();
+    files.forEach(f => fd.append('file', f));
+    const res = await fetch('/api/diary/attachments/upload', { method: 'POST', body: fd });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+    if (!res.ok) throw new Error((data && data.error) || '附件上传失败');
+    return Array.isArray(data) ? data : [];
+}
+
+function fmtDiarySize(bytes) {
+    const n = Number(bytes || 0);
+    if (!n || n <= 0) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isDiaryAudioAtt(att) {
+    if (!att) return false;
+    if (att.kind === 'audio') return true;
+    return /\.(m4a|mp3|wav|ogg|aac|flac|webm|opus)$/i.test(att.name || att.path || '');
+}
+
+// eDiary 批量导入弹窗（支持先预览解析结果，再确认导入）
+function openEDiaryImportModal(onImported) {
+    const root = $('#modalRoot');
+    let previewData = null;
+
+    const close = () => { root.innerHTML = ''; };
+
+    const render = (busyText = '', errorMsg = '', doneData = null) => {
+        const dirVal = ($('#ediaryDirInput')?.value ?? 'E:\\eDiary_export');
+        const incDocs = $('#ediaryIncludeDocs') ? $('#ediaryIncludeDocs').checked : true;
+        const addTag = $('#ediaryAddSourceTag') ? $('#ediaryAddSourceTag').checked : true;
+
+        root.innerHTML = `
+        <div id="ediaryImportOverlay" class="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl shadow-xl border border-gray-100 w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+                <div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+                    <div>
+                        <h2 class="text-base font-bold text-gray-800">📥 导入 eDiary 日记</h2>
+                        <p class="text-xs text-gray-400 mt-0.5">支持 eDiary 导出的 HTML 目录（自动提取日期、时间、地点、天气、图片、录音与附件，重复导入自动去重）</p>
+                    </div>
+                    <button id="ediaryCloseBtn" class="text-gray-400 hover:text-gray-600 text-2xl leading-none px-1">&times;</button>
+                </div>
+
+                <div class="p-6 space-y-4 overflow-y-auto flex-1">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 mb-1.5">本地 eDiary 导出目录路径</label>
+                        <input id="ediaryDirInput" type="text" value="${escDiary(dirVal)}" placeholder="例如：E:\\eDiary_export"
+                            class="w-full px-3.5 py-2 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400">
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-5 text-sm text-gray-600">
+                        <label class="inline-flex items-center gap-2 cursor-pointer">
+                            <input id="ediaryIncludeDocs" type="checkbox" ${incDocs ? 'checked' : ''} class="rounded text-emerald-500">
+                            <span>同时导入「文档」目录（按文件夹自动打标签）</span>
+                        </label>
+                        <label class="inline-flex items-center gap-2 cursor-pointer">
+                            <input id="ediaryAddSourceTag" type="checkbox" ${addTag ? 'checked' : ''} class="rounded text-emerald-500">
+                            <span>统一添加「eDiary」标签</span>
+                        </label>
+                    </div>
+
+                    ${errorMsg ? `<div class="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">⚠️ ${escDiary(errorMsg)}</div>` : ''}
+                    ${busyText ? `<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">⏳ ${escDiary(busyText)}</div>` : ''}
+
+                    ${doneData ? `
+                    <div class="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                        <div class="text-sm font-semibold text-emerald-800">✅ 导入完成！</div>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-emerald-700">
+                            <div class="bg-white/80 rounded-lg p-2">新增篇数：<b class="text-sm">${doneData.imported}</b></div>
+                            <div class="bg-white/80 rounded-lg p-2">去重跳过：<b class="text-sm">${doneData.skipped}</b></div>
+                            <div class="bg-white/80 rounded-lg p-2">保存图片：<b class="text-sm">${doneData.images_saved}</b></div>
+                            <div class="bg-white/80 rounded-lg p-2">保存附件：<b class="text-sm">${doneData.attachments_saved}</b>（含 ${doneData.audio_saved} 录音）</div>
+                        </div>
+                        ${doneData.errors && doneData.errors.length ? `<div class="text-xs text-amber-700 mt-1">部分异常（${doneData.errors.length} 条）：${escDiary(doneData.errors.slice(0, 3).join('；'))}</div>` : ''}
+                    </div>` : ''}
+
+                    ${previewData && !doneData ? `
+                    <div class="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-semibold text-gray-700">🔍 预览统计（尚未写入数据库）</span>
+                            <span class="text-xs text-gray-400">${escDiary(previewData.earliest_date || '')} ～ ${escDiary(previewData.latest_date || '')}</span>
+                        </div>
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs text-gray-600">
+                            <div class="bg-white rounded-lg p-2 border border-gray-100">待导入：<b class="text-emerald-600 text-sm">${previewData.imported}</b> 篇</div>
+                            <div class="bg-white rounded-lg p-2 border border-gray-100">日记 / 文档：<b>${previewData.imported_diaries}</b> / <b>${previewData.imported_docs}</b></div>
+                            <div class="bg-white rounded-lg p-2 border border-gray-100">图片：<b>${previewData.images_saved}</b> 张</div>
+                            <div class="bg-white rounded-lg p-2 border border-gray-100">录音 / 文件：<b>${previewData.audio_saved}</b> / <b>${previewData.files_saved}</b></div>
+                        </div>
+                        ${previewData.skipped > 0 ? `<div class="text-xs text-amber-600">ℹ️ 检测到 ${previewData.skipped} 篇已导入过，将自动跳过不重复入库。</div>` : ''}
+                        ${(previewData.samples && previewData.samples.length) ? `
+                        <div class="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                            <div class="text-[11px] text-gray-400">解析样例：</div>
+                            ${previewData.samples.slice(0, 8).map(s => `
+                                <div class="bg-white rounded-lg px-3 py-2 border border-gray-100 text-xs">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <span class="px-1.5 py-0.5 rounded text-[10px] ${s.kind === 'doc' ? 'bg-sky-50 text-sky-700' : 'bg-emerald-50 text-emerald-700'}">${s.kind === 'doc' ? '文档' : '日记'}</span>
+                                        <span class="font-medium text-gray-700">${escDiary(s.diary_date)}</span>
+                                        <span class="font-semibold text-gray-800 truncate max-w-[220px]">${escDiary(s.title || '(无标题)')}</span>
+                                        ${s.location ? `<span class="text-gray-400">📍${escDiary(s.location)}</span>` : ''}
+                                        ${s.weather ? `<span class="text-sky-600">${escDiary(s.weather)}</span>` : ''}
+                                        ${s.image_count ? `<span class="text-gray-400">🖼️${s.image_count}</span>` : ''}
+                                        ${s.attach_count ? `<span class="text-gray-400">📎${s.attach_count}</span>` : ''}
+                                    </div>
+                                    <div class="text-[11px] text-gray-400 truncate mt-0.5">${escDiary(s.excerpt || '')}</div>
+                                </div>
+                            `).join('')}
+                        </div>` : ''}
+                    </div>` : ''}
+                </div>
+
+                <div class="px-6 py-3.5 border-t border-gray-100 bg-gray-50/70 flex items-center justify-end gap-2">
+                    <button id="ediaryCancelBtn" class="px-4 py-2 text-xs text-gray-600 bg-white border border-gray-200 rounded-xl hover:bg-gray-50">${doneData ? '关闭并刷新' : '取消'}</button>
+                    ${!doneData ? `
+                    <button id="ediaryPreviewBtn" ${busyText ? 'disabled' : ''} class="px-4 py-2 text-xs text-gray-700 bg-white border border-gray-300 rounded-xl hover:bg-gray-100 disabled:opacity-50">🔍 预览扫描</button>
+                    <button id="ediaryConfirmBtn" ${busyText ? 'disabled' : ''} class="px-4 py-2 text-xs text-white bg-emerald-500 rounded-xl hover:bg-emerald-600 font-medium disabled:opacity-50">📥 立即导入</button>
+                    ` : ''}
+                </div>
+            </div>
+        </div>`;
+
+        $('#ediaryCloseBtn').onclick = () => { close(); if (doneData && onImported) onImported(); };
+        $('#ediaryCancelBtn').onclick = () => { close(); if (doneData && onImported) onImported(); };
+        $('#ediaryImportOverlay').onclick = (e) => { if (e.target.id === 'ediaryImportOverlay') { close(); if (doneData && onImported) onImported(); } };
+
+        const run = async (dryRun) => {
+            const payload = {
+                source_dir: ($('#ediaryDirInput').value || '').trim(),
+                include_docs: $('#ediaryIncludeDocs').checked,
+                add_source_tag: $('#ediaryAddSourceTag').checked,
+                dry_run: dryRun,
+            };
+            if (!payload.source_dir) {
+                render('', '请先填写导出目录路径');
+                return;
+            }
+            render(dryRun ? '正在扫描解析导出目录，请稍候...' : '正在导入日记、图片与附件，请稍候...');
+            try {
+                const res = await api('POST', '/api/diary/import/ediary', payload);
+                if (dryRun) {
+                    previewData = res;
+                    render('');
+                } else {
+                    invalidateDiaryDashboardCache();
+                    render('', '', res);
+                }
+            } catch (err) {
+                render('', err.message || '导入失败');
+            }
+        };
+
+        if ($('#ediaryPreviewBtn')) $('#ediaryPreviewBtn').onclick = () => run(true);
+        if ($('#ediaryConfirmBtn')) $('#ediaryConfirmBtn').onclick = () => run(false);
+    };
+
+    render();
+}
+
 // ========== 1. 日记列表页 (#/diary) ==========
 window._diaryFilter = window._diaryFilter || {
     q: '',
@@ -220,6 +385,9 @@ async function renderDiaryList() {
             const wd = diaryWeekday(dt);
             const excerpt = String(e.content || '').trim();
             const imgs = e.images || [];
+            const atts = e.attachments || [];
+            const audioCount = atts.filter(isDiaryAudioAtt).length;
+            const fileCount = atts.length - audioCount;
             const titleText = e.title || (excerpt ? excerpt.split('\n')[0].slice(0, 36) : '无题日记');
 
             if (f.viewMode === 'list') {
@@ -235,6 +403,8 @@ async function renderDiaryList() {
                             ${e.is_pinned ? '<span class="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 font-medium shrink-0">置顶</span>' : ''}
                             <h3 class="font-medium text-sm text-gray-800 truncate">${escDiary(titleText)}</h3>
                             ${imgs.length ? `<span class="text-[11px] text-gray-400 shrink-0">🖼️ ${imgs.length}</span>` : ''}
+                            ${audioCount ? `<span class="text-[11px] text-indigo-500 shrink-0">🎙️ ${audioCount}</span>` : ''}
+                            ${fileCount ? `<span class="text-[11px] text-gray-400 shrink-0">📎 ${fileCount}</span>` : ''}
                         </div>
                         <div class="text-xs text-gray-400 truncate mt-0.5">${escDiary(excerpt.replace(/\s+/g, ' ').slice(0, 90))}</div>
                     </div>
@@ -279,6 +449,8 @@ async function renderDiaryList() {
                             ${mood ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${mood.badge}">${mood.icon} ${escDiary(mood.label)}</span>` : ''}
                             ${e.weather ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-100">${escDiary(e.weather)}</span>` : ''}
                             ${e.location ? `<span class="inline-flex items-center gap-0.5 text-gray-400">📍 ${escDiary(e.location)}</span>` : ''}
+                            ${audioCount ? `<span class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-600 border border-indigo-100">🎙️ ${audioCount} 录音</span>` : ''}
+                            ${fileCount ? `<span class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">📎 ${fileCount} 附件</span>` : ''}
                             <span class="text-gray-400 ml-auto">${e.word_count || 0} 字</span>
                         </div>
 
@@ -349,6 +521,7 @@ async function renderDiaryList() {
                     <button id="diary-mode-card" class="px-3 py-1.5 text-xs rounded-md ${f.viewMode === 'card' ? 'bg-white shadow-sm text-emerald-600 font-medium' : 'text-gray-500 hover:text-gray-700'}">▦ 卡片</button>
                     <button id="diary-mode-list" class="px-3 py-1.5 text-xs rounded-md ${f.viewMode === 'list' ? 'bg-white shadow-sm text-emerald-600 font-medium' : 'text-gray-500 hover:text-gray-700'}">☰ 列表</button>
                 </div>
+                <button id="diaryImportEDiaryBtn" class="px-3 py-2 text-xs text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50" title="从 eDiary HTML 导出目录批量导入">📥 导入 eDiary</button>
                 <a href="/api/diary/export?format=md" class="px-3 py-2 text-xs text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50" title="导出全部日记为 Markdown">⬇️ 导出 MD</a>
                 <a href="#/diary/new" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium shadow-sm">+ 写日记</a>
             </div>
@@ -438,6 +611,9 @@ async function renderDiaryList() {
         $('#diaryResetFilter')?.addEventListener('click', resetAll);
         $('#diaryEmptyReset')?.addEventListener('click', resetAll);
 
+        $('#diaryImportEDiaryBtn')?.addEventListener('click', () => {
+            openEDiaryImportModal(() => renderDiaryList());
+        });
         $('#diary-mode-card')?.addEventListener('click', () => {
             window._diaryFilter.viewMode = 'card';
             localStorage.setItem('diary-view-mode', 'card');
@@ -541,6 +717,7 @@ async function renderDiaryEditor(id) {
         location: entry?.location || '',
         tags: [...(entry?.tags || [])],
         images: [...(entry?.images || [])],
+        attachments: [...(entry?.attachments || [])],
         is_favorite: !!entry?.is_favorite,
         is_pinned: !!entry?.is_pinned,
     };
@@ -633,6 +810,19 @@ async function renderDiaryEditor(id) {
                 </div>
                 <div id="diaryImageGrid" class="flex items-center gap-3 flex-wrap"></div>
                 <input id="diaryFileInput" type="file" accept="image/*" multiple class="hidden">
+            </div>
+
+            <!-- 附件与录音上传 -->
+            <div>
+                <div class="flex items-center justify-between mb-2">
+                    <label class="text-xs font-medium text-gray-500">📎 附件与录音（支持 m4a / mp3 / wav 录音及 doc / pdf / txt 等文档）</label>
+                    <div class="flex items-center gap-2">
+                        <span id="diaryAttUploadStatus" class="text-xs text-emerald-600"></span>
+                        <button type="button" id="diaryAddAttBtn" class="px-2.5 py-1 text-xs bg-gray-100 hover:bg-emerald-50 hover:text-emerald-700 text-gray-600 rounded-lg border border-gray-200 transition">+ 添加附件/录音</button>
+                    </div>
+                </div>
+                <div id="diaryAttachmentList" class="space-y-2"></div>
+                <input id="diaryAttFileInput" type="file" accept=".m4a,.mp3,.wav,.ogg,.aac,.flac,.webm,.opus,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.rtf,.zip,.rar,.7z" multiple class="hidden">
             </div>
 
             <!-- 底部选项 -->
@@ -740,6 +930,56 @@ async function renderDiaryEditor(id) {
         }
     };
 
+    const renderAttachmentList = () => {
+        const box = $('#diaryAttachmentList');
+        if (!state.attachments.length) {
+            box.innerHTML = `<div class="text-xs text-gray-400">暂无附件</div>`;
+            return;
+        }
+        box.innerHTML = state.attachments.map((att, i) => {
+            const isAudio = isDiaryAudioAtt(att);
+            const url = mediaUrl(att.path);
+            return `
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-gray-200 bg-gray-50/70">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="text-base shrink-0">${isAudio ? '🎙️' : '📄'}</span>
+                    <a href="${escDiary(url)}" target="_blank" class="text-xs font-medium text-gray-700 hover:text-emerald-700 truncate">${escDiary(att.name || att.path)}</a>
+                    ${att.size ? `<span class="text-[11px] text-gray-400 shrink-0">${escDiary(fmtDiarySize(att.size))}</span>` : ''}
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    ${isAudio ? `<audio controls preload="none" src="${escDiary(url)}" class="h-8 max-w-[220px]"></audio>` : ''}
+                    <button type="button" data-rm-att="${i}" class="px-2 py-1 text-xs text-red-500 hover:bg-red-50 rounded-lg">移除</button>
+                </div>
+            </div>`;
+        }).join('');
+        $$('[data-rm-att]').forEach(b => {
+            b.onclick = () => {
+                state.attachments.splice(parseInt(b.dataset.rmAtt), 1);
+                renderAttachmentList();
+            };
+        });
+    };
+
+    const handleUploadAttachments = async (fileList) => {
+        if (!fileList || !fileList.length) return;
+        const status = $('#diaryAttUploadStatus');
+        status.textContent = '上传附件中...';
+        try {
+            const uploaded = await uploadDiaryAttachments(fileList);
+            if (uploaded.length) {
+                state.attachments.push(...uploaded);
+                renderAttachmentList();
+                status.textContent = `已上传 ${uploaded.length} 个`;
+                setTimeout(() => { if ($('#diaryAttUploadStatus')) $('#diaryAttUploadStatus').textContent = ''; }, 2500);
+            } else {
+                status.textContent = '';
+            }
+        } catch (err) {
+            status.textContent = '';
+            alert('附件上传失败：' + err.message);
+        }
+    };
+
     // 新建日记且天气为空时，悄悄预填当前天气（不覆盖已有值）
     if (!isEdit && !state.weather) {
         api('GET', '/api/weather').then(w => {
@@ -755,6 +995,7 @@ async function renderDiaryEditor(id) {
     renderMoodPicker();
     renderTagPicker();
     renderImageGrid();
+    renderAttachmentList();
 
     const updateCounter = () => {
         const wc = diaryCountWords($('#diaryTitleInput').value) + diaryCountWords($('#diaryContentInput').value);
@@ -802,6 +1043,11 @@ async function renderDiaryEditor(id) {
         handleUploadFiles(e.target.files);
         e.target.value = '';
     });
+    $('#diaryAddAttBtn').onclick = () => $('#diaryAttFileInput').click();
+    $('#diaryAttFileInput').addEventListener('change', (e) => {
+        handleUploadAttachments(e.target.files);
+        e.target.value = '';
+    });
 
     // 支持拖拽与粘贴图片
     const contentArea = $('#diaryContentInput');
@@ -838,11 +1084,12 @@ async function renderDiaryEditor(id) {
             location: $('#diaryLocationInput').value.trim(),
             tags: state.tags,
             images: state.images,
+            attachments: state.attachments,
             is_favorite: $('#diaryFavCheck').checked,
             is_pinned: $('#diaryPinCheck').checked,
         };
-        if (!payload.title && !payload.content.trim() && !payload.images.length) {
-            alert('标题、正文或配图至少填写一项');
+        if (!payload.title && !payload.content.trim() && !payload.images.length && !payload.attachments.length) {
+            alert('标题、正文、配图或附件至少填写一项');
             return;
         }
         saving = true;
@@ -945,6 +1192,42 @@ async function renderDiaryDetail(id) {
                             <img src="${escDiary(mediaUrl(p))}" class="w-full h-full object-cover group-hover:scale-105 transition" loading="lazy">
                         </div>
                     `).join('')}
+                </div>
+            </div>` : ''}
+
+            ${(entry.attachments && entry.attachments.length) ? `
+            <div class="mt-6 pt-5 border-t border-gray-100">
+                <div class="text-xs text-gray-400 mb-3">📎 附件与录音（${entry.attachments.length} 个）</div>
+                <div class="space-y-2.5">
+                    ${entry.attachments.map(att => {
+                        const isAudio = isDiaryAudioAtt(att);
+                        const url = mediaUrl(att.path);
+                        if (isAudio) {
+                            return `
+                            <div class="p-3.5 rounded-xl bg-indigo-50/40 border border-indigo-100 space-y-2">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <span class="text-base shrink-0">🎙️</span>
+                                        <span class="text-sm font-medium text-gray-800 truncate">${escDiary(att.name || att.path)}</span>
+                                        ${att.size ? `<span class="text-xs text-gray-400 shrink-0">${escDiary(fmtDiarySize(att.size))}</span>` : ''}
+                                    </div>
+                                    <a href="${escDiary(url)}" download="${escDiary(att.name || '')}" class="text-xs text-indigo-600 hover:underline shrink-0">⬇️ 下载</a>
+                                </div>
+                                <audio controls preload="metadata" src="${escDiary(url)}" class="w-full h-9"></audio>
+                            </div>`;
+                        }
+                        return `
+                        <div class="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-gray-50 border border-gray-100 hover:border-emerald-200 transition">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <span class="text-lg shrink-0">📄</span>
+                                <div class="min-w-0">
+                                    <div class="text-sm font-medium text-gray-800 truncate">${escDiary(att.name || att.path)}</div>
+                                    ${att.size ? `<div class="text-[11px] text-gray-400">${escDiary(fmtDiarySize(att.size))}</div>` : ''}
+                                </div>
+                            </div>
+                            <a href="${escDiary(url)}" download="${escDiary(att.name || '')}" target="_blank" class="px-3 py-1.5 text-xs bg-white border border-gray-200 text-gray-700 hover:border-emerald-300 hover:text-emerald-700 rounded-lg shrink-0">打开 / 下载</a>
+                        </div>`;
+                    }).join('')}
                 </div>
             </div>` : ''}
 
