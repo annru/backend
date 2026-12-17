@@ -1560,6 +1560,28 @@ function renderTripCard(tickets) {
         return Math.round((d - t) / 86400000);
     }
 
+    // 格式化距今已过去的天数：满 1 年（≥365 天）换算为 "X年Y天前"（整年时为 "X年前"）
+    function formatAgoText(ago) {
+        if (ago >= 365) {
+            const years = Math.floor(ago / 365);
+            const days = ago % 365;
+            return days > 0 ? `${years}年${days}天前` : `${years}年前`;
+        }
+        return `${ago} 天前`;
+    }
+
+    function formatAgoSummaryHtml(ago) {
+        if (ago >= 365) {
+            const years = Math.floor(ago / 365);
+            const days = ago % 365;
+            if (days > 0) {
+                return `${years}<span class="text-[10px] font-normal mx-0.5">年</span>${days}<span class="text-[10px] font-normal ml-0.5">天前</span>`;
+            }
+            return `${years}<span class="text-[10px] font-normal ml-0.5">年前</span>`;
+        }
+        return `${ago}<span class="text-[10px] font-normal ml-0.5">天前</span>`;
+    }
+
     if (!hasAny) {
         return `
         <div class="bg-white rounded-2xl border border-gray-100 p-5">
@@ -1582,13 +1604,13 @@ function renderTripCard(tickets) {
             if (diff < 0) {
                 const ago = -diff;
                 const desc = newest.from_name && newest.to_name ? `${newest.from_name}→${newest.to_name}` : '';
-                summaryHtml = `<div class="mb-3 px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-50 to-sky-50 flex items-center justify-between">
-                    <div>
+                summaryHtml = `<div class="mb-3 px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-50 to-sky-50 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
                         <div class="text-[10px] text-indigo-400 uppercase tracking-wide font-semibold">上次出行</div>
-                        <div class="text-xs text-gray-500 mt-0.5">${newest.type === 'PLANE' ? '✈️' : newest.type === 'TRAIN' ? '🚄' : '🚗'} ${desc}</div>
+                        <div class="text-xs text-gray-500 mt-0.5 truncate">${newest.type === 'PLANE' ? '✈️' : newest.type === 'TRAIN' ? '🚄' : '🚗'} ${desc}</div>
                     </div>
-                    <div class="text-right">
-                        <div class="text-lg font-bold text-indigo-600 tabular-nums">${ago}<span class="text-[10px] font-normal ml-0.5">天前</span></div>
+                    <div class="text-right shrink-0">
+                        <div class="text-lg font-bold text-indigo-600 tabular-nums whitespace-nowrap">${formatAgoSummaryHtml(ago)}</div>
                         <div class="text-[10px] text-gray-400">${newest.travel_date}</div>
                     </div>
                 </div>`;
@@ -1631,7 +1653,7 @@ function renderTripCard(tickets) {
                 const diff = daysFromNow(td);
                 let diffLabel = '', diffCls = '';
                 if (diff !== null) {
-                    if (diff < 0) { diffLabel = `${-diff} 天前`; diffCls = 'text-gray-500'; }
+                    if (diff < 0) { diffLabel = formatAgoText(-diff); diffCls = 'text-gray-500'; }
                     else if (diff === 0) { diffLabel = '今天'; diffCls = 'text-red-500 font-bold'; }
                     else { diffLabel = `${diff} 天后`; diffCls = 'text-amber-600 font-semibold'; }
                 }
@@ -1650,7 +1672,7 @@ function renderTripCard(tickets) {
                             </div>
                         </div>
                         <div class="text-right shrink-0">
-                            ${diffLabel ? `<div class="text-[11px] ${diffCls} font-semibold">${diffLabel}</div>` : ''}
+                            ${diffLabel ? `<div class="text-[11px] ${diffCls} font-semibold whitespace-nowrap">${diffLabel}</div>` : ''}
                             ${tic.price > 0 ? `<div class="text-[11px] text-gray-400 mt-0.5">¥${Number(tic.price).toFixed(0)}</div>` : ''}
                         </div>
                     </div>
