@@ -23,6 +23,13 @@ const __financeState = {
 const FIN_SALARY_TAG_PRESETS = ['deayea', '证大爱特', '天地汇', '曼荼罗', '诚锐科技', '龙码科技'];
 const FIN_TENNIS_COACH_START_MONTH = '2026-06'; // 2026-06-06 开始第一笔网球陪练收入
 const FIN_TENNIS_COACH_START_YEAR = '2026';
+const FIN_INVEST_TIANTIAN_START_MONTH = '2019-10'; // 2019年10月起开始天天基金投资
+const FIN_INVEST_TIANTIAN_START_YEAR = '2019';
+const FIN_INVEST_EASTMONEY_START_YEAR = '2020';    // 2020年起开始东方财富投资
+
+function finIsBeforeMonth(ym, startMonth) {
+    return /^\d{4}-\d{2}$/.test(ym || '') && ym < startMonth;
+}
 
 function finIsBeforeTennisStartMonth(month) {
     return /^\d{4}-\d{2}$/.test(month || '') && month < FIN_TENNIS_COACH_START_MONTH;
@@ -32,12 +39,26 @@ function finIsBeforeTennisStartYear(year) {
     return /^\d{4}$/.test(String(year || '')) && String(year) < FIN_TENNIS_COACH_START_YEAR;
 }
 
+function finIsBeforeYear(ymOrYear, startYear) {
+    const s = String(ymOrYear || '');
+    const y = s.length >= 4 ? s.slice(0, 4) : '';
+    return /^\d{4}$/.test(y) && y < startYear;
+}
+
 function finFmtTennisCell(v, isBeforeStart) {
     const n = Number(v || 0);
     if (isBeforeStart && (!isFinite(n) || Math.abs(n) < 0.005)) {
         return '<span class="text-gray-300 font-normal" title="2026年6月6日起开始网球陪练">-</span>';
     }
     return finFmtYuan(n);
+}
+
+function finFmtInvestCell(v, isBeforeStart, tip) {
+    const n = Number(v || 0);
+    if (isBeforeStart && (!isFinite(n) || Math.abs(n) < 0.005)) {
+        return `<span class="text-gray-300 font-normal" title="${escFin(tip)}">-</span>`;
+    }
+    return finFmtYuan(n, true);
 }
 
 function escFin(s) {
@@ -549,7 +570,7 @@ function renderFinanceMonthlySection(summary, yt, slots) {
             <div class="text-2xl font-bold text-emerald-600 mt-1.5">${finFmtYuan(yt.total_income)}</div>
             <div class="text-xs text-gray-400 mt-2 space-y-0.5">
                 <div>工资 ${finFmtYuan(yt.salary)} · 陪练 ${finFmtTennisCell(yt.tennis_coach, finIsBeforeTennisStartYear(y))}</div>
-                <div>投资 <span class="${finSignedColor(yt.invest_total)} font-medium">${finFmtYuan(yt.invest_total, true)}</span>（天天 ${finFmtYuan(yt.invest_tiantian, true)} / 东财 ${finFmtYuan(yt.invest_eastmoney, true)}）</div>
+                <div>投资 <span class="${finSignedColor(yt.invest_total)} font-medium">${finFmtInvestCell(yt.invest_total, finIsBeforeYear(y, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始投资')}</span>（天天 ${finFmtInvestCell(yt.invest_tiantian, finIsBeforeYear(y, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始天天基金投资')} / 东财 ${finFmtInvestCell(yt.invest_eastmoney, finIsBeforeYear(y, FIN_INVEST_EASTMONEY_START_YEAR), '2020年起开始东方财富投资')}）</div>
             </div>
         </div>
 
@@ -575,10 +596,10 @@ function renderFinanceMonthlySection(summary, yt, slots) {
 
         <div class="bg-white rounded-2xl border border-gray-100 p-5">
             <div class="text-xs text-gray-400">📈 ${escFin(y)} 年投资净盈亏</div>
-            <div class="text-2xl font-bold ${finSignedColor(yt.invest_total)} mt-1.5">${finFmtYuan(yt.invest_total, true)}</div>
+            <div class="text-2xl font-bold ${finSignedColor(yt.invest_total)} mt-1.5">${finFmtInvestCell(yt.invest_total, finIsBeforeYear(y, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始投资')}</div>
             <div class="text-xs text-gray-400 mt-2 space-y-0.5">
-                <div>天天基金 <span class="font-medium ${finSignedColor(yt.invest_tiantian)}">${finFmtYuan(yt.invest_tiantian, true)}</span></div>
-                <div>东方财富 <span class="font-medium ${finSignedColor(yt.invest_eastmoney)}">${finFmtYuan(yt.invest_eastmoney, true)}</span></div>
+                <div>天天基金 <span class="font-medium ${finSignedColor(yt.invest_tiantian)}">${finFmtInvestCell(yt.invest_tiantian, finIsBeforeYear(y, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始天天基金投资')}</span></div>
+                <div>东方财富 <span class="font-medium ${finSignedColor(yt.invest_eastmoney)}">${finFmtInvestCell(yt.invest_eastmoney, finIsBeforeYear(y, FIN_INVEST_EASTMONEY_START_YEAR), '2020年起开始东方财富投资')}</span></div>
             </div>
         </div>
     </div>
@@ -688,8 +709,8 @@ function renderFinanceMonthlySection(summary, yt, slots) {
                             </td>
                             <td class="px-3 py-3 text-right whitespace-nowrap border-b border-gray-100">${finRenderSalaryCell(r)}</td>
                             <td class="px-3 py-3 text-center whitespace-nowrap border-b border-gray-100">${finRenderSalaryMonthsCell(r)}</td>
-                            <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-b border-gray-100 ${finSignedColor(r.invest_tiantian)}">${finFmtYuan(r.invest_tiantian, true)}</td>
-                            <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-b border-gray-100 ${finSignedColor(r.invest_eastmoney)}">${finFmtYuan(r.invest_eastmoney, true)}</td>
+                            <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-b border-gray-100 ${finSignedColor(r.invest_tiantian)}">${finFmtInvestCell(r.invest_tiantian, finIsBeforeMonth(r.month, FIN_INVEST_TIANTIAN_START_MONTH), '2019年10月起开始天天基金投资')}</td>
+                            <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-b border-gray-100 ${finSignedColor(r.invest_eastmoney)}">${finFmtInvestCell(r.invest_eastmoney, finIsBeforeYear(r.month, FIN_INVEST_EASTMONEY_START_YEAR), '2020年起开始东方财富投资')}</td>
                             <td class="px-3 py-3 text-right whitespace-nowrap border-b border-gray-100">
                                 <div class="font-mono text-gray-700">${finFmtTennisCell(r.tennis_coach, finIsBeforeTennisStartMonth(r.month))}</div>
                                 ${r.tennis_coach_override
@@ -719,8 +740,8 @@ function renderFinanceMonthlySection(summary, yt, slots) {
                         </td>
                         <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200">${finFmtYuan(yt.salary)}</td>
                         <td class="px-3 py-3 text-center text-gray-300 border-t-2 border-gray-200">-</td>
-                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200 ${finSignedColor(yt.invest_tiantian)}">${finFmtYuan(yt.invest_tiantian, true)}</td>
-                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200 ${finSignedColor(yt.invest_eastmoney)}">${finFmtYuan(yt.invest_eastmoney, true)}</td>
+                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200 ${finSignedColor(yt.invest_tiantian)}">${finFmtInvestCell(yt.invest_tiantian, finIsBeforeYear(y, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始天天基金投资')}</td>
+                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200 ${finSignedColor(yt.invest_eastmoney)}">${finFmtInvestCell(yt.invest_eastmoney, finIsBeforeYear(y, FIN_INVEST_EASTMONEY_START_YEAR), '2020年起开始东方财富投资')}</td>
                         <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200">${finFmtTennisCell(yt.tennis_coach, finIsBeforeTennisStartYear(y))}</td>
                         <td class="px-3 py-3 text-right font-mono text-emerald-700 bg-emerald-50/60 whitespace-nowrap border-t-2 border-gray-200">${finFmtYuan(yt.total_income)}</td>
                         <td class="px-3 py-3 text-right font-mono whitespace-nowrap border-t-2 border-gray-200">${finFmtYuan(yt.living_expense)}</td>
@@ -735,8 +756,8 @@ function renderFinanceMonthlySection(summary, yt, slots) {
                         <td class="sticky left-0 z-10 bg-gray-50 px-3 py-2 whitespace-nowrap border-t border-gray-100 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.06)]" title="按已录 ${recordedCount} 个月计算月均">月均</td>
                         <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtYuan((yt.salary || 0) / recordedCount)}</td>
                         <td class="px-3 py-2 text-center text-gray-300 border-t border-gray-100">-</td>
-                        <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtYuan((yt.invest_tiantian || 0) / recordedCount, true)}</td>
-                        <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtYuan((yt.invest_eastmoney || 0) / recordedCount, true)}</td>
+                        <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtInvestCell((yt.invest_tiantian || 0) / recordedCount, finIsBeforeYear(y, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始天天基金投资')}</td>
+                        <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtInvestCell((yt.invest_eastmoney || 0) / recordedCount, finIsBeforeYear(y, FIN_INVEST_EASTMONEY_START_YEAR), '2020年起开始东方财富投资')}</td>
                         <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtTennisCell((yt.tennis_coach || 0) / recordedCount, finIsBeforeTennisStartYear(y))}</td>
                         <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtYuan(yt.avg_monthly_income)}</td>
                         <td class="px-3 py-2 text-right font-mono whitespace-nowrap border-t border-gray-100">${finFmtYuan((yt.living_expense || 0) / recordedCount)}</td>
@@ -904,9 +925,9 @@ function renderFinanceYearlySection(summary, at, yearlyList) {
                         </td>
                         <td class="px-3 py-3 text-center text-gray-500 whitespace-nowrap">${y.recorded_months} / 12</td>
                         <td class="px-3 py-3 text-right font-mono text-gray-700 whitespace-nowrap">${finFmtYuan(y.salary)}</td>
-                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap ${finSignedColor(y.invest_tiantian)}">${finFmtYuan(y.invest_tiantian, true)}</td>
-                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap ${finSignedColor(y.invest_eastmoney)}">${finFmtYuan(y.invest_eastmoney, true)}</td>
-                        <td class="px-3 py-3 text-right font-mono font-medium whitespace-nowrap ${finSignedColor(y.invest_total)}">${finFmtYuan(y.invest_total, true)}</td>
+                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap ${finSignedColor(y.invest_tiantian)}">${finFmtInvestCell(y.invest_tiantian, finIsBeforeYear(y.year, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始天天基金投资')}</td>
+                        <td class="px-3 py-3 text-right font-mono whitespace-nowrap ${finSignedColor(y.invest_eastmoney)}">${finFmtInvestCell(y.invest_eastmoney, finIsBeforeYear(y.year, FIN_INVEST_EASTMONEY_START_YEAR), '2020年起开始东方财富投资')}</td>
+                        <td class="px-3 py-3 text-right font-mono font-medium whitespace-nowrap ${finSignedColor(y.invest_total)}">${finFmtInvestCell(y.invest_total, finIsBeforeYear(y.year, FIN_INVEST_TIANTIAN_START_YEAR), '2019年起开始投资')}</td>
                         <td class="px-3 py-3 text-right font-mono text-gray-700 whitespace-nowrap">${finFmtTennisCell(y.tennis_coach, finIsBeforeTennisStartYear(y.year))}</td>
                         <td class="px-3 py-3 text-right font-mono font-semibold text-emerald-700 bg-emerald-50/40 whitespace-nowrap">${finFmtYuan(y.total_income)}</td>
                         <td class="px-3 py-3 text-right font-mono text-gray-700 whitespace-nowrap">${finFmtYuan(y.living_expense)}</td>
