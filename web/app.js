@@ -92,6 +92,10 @@ async function route() {
 
     const page = parts[0] || 'home';
     const sub = parts[1];
+    // 收支统计为多列宽表页面，单独放宽主容器宽度，其他页面保持默认 max-w-7xl
+    const isWideFinance = (page === 'other' && (!sub || sub === 'finance'));
+    view.classList.toggle('max-w-7xl', !isWideFinance);
+    view.style.maxWidth = isWideFinance ? '1760px' : '';
     // 离开来源模块后清除仪表盘来源标记
     if (window.__dashboardFrom && window.__dashboardFrom !== page) window.__dashboardFrom = '';
     const id = parts[2];
@@ -170,6 +174,10 @@ async function route() {
             if (sub === 'detail') return renderTopicDetail(id);
             return renderTopics();
         }
+        if (page === 'other') {
+            if (sub === 'review') return renderAnnualReviewPage();
+            if (sub === 'finance' || !sub) return renderFinancePage();
+        }
         if (page === 'changelog') return renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {
@@ -178,7 +186,7 @@ async function route() {
     }
 
     // 根据当前路由自动展开对应分组
-    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : null;
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : page === 'other' ? 'other' : null;
     if (activeGroup) {
         const btn = document.querySelector(`[data-group="${activeGroup}"]`);
         if (btn) {
@@ -7688,6 +7696,14 @@ async function renderEmrStats() {
 
 // ========== 版本更新记录 ==========
 const CHANGELOG = [
+    { date: '2026-12-18', title: '🧩 人生系统 v0.4.0：收支统计 + 年度复盘', items: [
+        '🧩 侧边栏新增「其他」分组，下设「💰 收支统计」与「✨ 年度复盘」两大网页端模块（独立 finance.db / review.db，不影响手机端同步）',
+        '💰 收支统计支持月度/年度双维度与 ECharts 可视化：工资支持多笔入账、对应工资年月、发放日展示及公司标签；投资按「天天基金 / 东方财富」分列并支持负收益；贷款利息按「浦发银行 / 招商银行」支持逐笔记录余额、还本金、利息、还款日与提前还款',
+        '🎾 网球陪练收入自动关联网球日志：进入页面自动同步当月最新金额（历史月份固定不变、尊重手动修改），2026年6月前统一以「-」替代 0 显示',
+        '🏢 年度统计「历史累计总收入」新增「ⓘ」公司标签细分浮层（悬停/点击展示各公司起止年月、累计工资、笔数与占比，按时间倒序排列）；表格支持宽屏显示、固定首尾列、横向年份滑条与 👁️ 一键隐藏/显示金额隐私模式（自动记忆状态）',
+        '📦 收支统计支持独立 JSON（合并/覆盖 + 预览）与 CSV 导入导出，方便公司与家里电脑跨端手动同步',
+        '✨ 全站「年度复盘」自动聚合 8 大模块实时数据，支持随数据更新持续迭代复盘（版本差异追踪）、手写年度感悟与关键词、Markdown 导出及可选 AI 总结',
+    ]},
     { date: '2026-12-16', title: '📔 新增「我的日记」功能模块', items: [
         '📔 侧边栏新增「我的日记」一级分组，与健康饮食日志、网球日志等并列，含日记列表 / 日记日历 / 标签管理 / 日记统计',
         '✍️ 支持写日记与编辑：日期、心情、天气（一键获取当前天气）、地点、自定义标签、多图上传/粘贴/拖拽、置顶与收藏、实时字数统计与 Ctrl+S 快捷保存',
@@ -7766,7 +7782,7 @@ function renderChangelogPage() {
     view.innerHTML = `
     <div class="mb-6">
         <h1 class="text-2xl font-bold text-gray-800">📦 更新记录</h1>
-        <p class="text-gray-400 text-sm mt-1">人生系统 v0.3.0 · 个人数据中心 · 持续迭代中</p>
+        <p class="text-gray-400 text-sm mt-1">人生系统 v0.4.0 · 个人数据中心 · 持续迭代中</p>
     </div>
     <div class="space-y-5">
         ${CHANGELOG.map((v, idx) => `

@@ -20,8 +20,10 @@ import (
 	"homeserver/internal/diary"
 	"homeserver/internal/diet"
 	"homeserver/internal/emr"
+	"homeserver/internal/finance"
 	"homeserver/internal/media"
 	"homeserver/internal/relation"
+	"homeserver/internal/review"
 	"homeserver/internal/tennis"
 	"homeserver/internal/topic"
 	"homeserver/internal/trip"
@@ -60,11 +62,23 @@ func main() {
 	if err != nil {
 		log.Fatalf("open relation db: %v", err)
 	}
+	// 收支统计为网页端专用数据，独立数据库，支持独立导入导出，不参与手机端同步/恢复
+	financeDB, err := db.Open(filepath.Join(cfg.StorageRoot, "finance.db"))
+	if err != nil {
+		log.Fatalf("open finance db: %v", err)
+	}
+	// 年度复盘为网页端专用数据，聚合全模块指标并保存历次复盘快照与个人感悟
+	reviewDB, err := db.Open(filepath.Join(cfg.StorageRoot, "review.db"))
+	if err != nil {
+		log.Fatalf("open review db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
 	defer diaryDB.Close()
 	defer relationDB.Close()
+	defer financeDB.Close()
+	defer reviewDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -79,7 +93,7 @@ func main() {
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{
 			"status":     "ok",
-			"version":    "0.2.0",
+			"version":    "0.4.0",
 			"tennisRoot": cfg.TennisVideoRoot,
 		})
 	})
@@ -174,6 +188,20 @@ func main() {
 	topic.Register(mux, topicDB, cfg.StorageRoot)
 	diary.Register(mux, diaryDB, cfg.StorageRoot)
 	relation.Register(mux, relationDB, cfg.StorageRoot)
+	finance.Register(mux, financeDB, tennisDB)
+	review.Register(mux, reviewDB, review.Sources{
+		DietDB:     dietDB,
+		TennisDB:   tennisDB,
+		TopicDB:    topicDB,
+		DiaryDB:    diaryDB,
+		RelationDB: relationDB,
+		FinanceDB:  financeDB,
+	}, review.AIConfig{
+		BaseURL:        cfg.OpenAIBaseURL,
+		APIKey:         cfg.OpenAIAPIKey,
+		Model:          cfg.OpenAIModel,
+		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
+	})
 
 	// === 前端静态文件 ===
 	// 去掉 embed 根目录前缀 "web/"
@@ -205,7 +233,7 @@ func main() {
 
 	addr := ":" + cfg.Port
 	url := "http://localhost:" + cfg.Port
-	log.Printf("HomeServer v0.2.0 listening on %s", addr)
+	log.Printf("HomeServer v0.4.0 listening on %s", addr)
 	log.Printf("  网页端  → %s", url)
 	log.Printf("  STORAGE_ROOT      = %s", cfg.StorageRoot)
 	log.Printf("  TENNIS_VIDEO_ROOT = %s", cfg.TennisVideoRoot)
