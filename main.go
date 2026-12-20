@@ -16,15 +16,18 @@ import (
 	"sync"
 	"time"
 
+	"homeserver/internal/aaa"
 	"homeserver/internal/db"
 	"homeserver/internal/diary"
 	"homeserver/internal/diet"
 	"homeserver/internal/emr"
 	"homeserver/internal/finance"
+	"homeserver/internal/library"
 	"homeserver/internal/media"
 	"homeserver/internal/relation"
 	"homeserver/internal/review"
 	"homeserver/internal/tennis"
+	"homeserver/internal/todo"
 	"homeserver/internal/topic"
 	"homeserver/internal/trip"
 )
@@ -72,6 +75,25 @@ func main() {
 	if err != nil {
 		log.Fatalf("open review db: %v", err)
 	}
+	// 阅读与影音为网页端专用数据，独立数据库，支持豆瓣导入与 JSON 备份，不参与手机端同步/恢复
+	libraryDB, err := db.Open(filepath.Join(cfg.StorageRoot, "library.db"))
+	if err != nil {
+		log.Fatalf("open library db: %v", err)
+	}
+	// 计划与待办为网页端专用数据，独立数据库，支持 Todo清单 .xls / CSV / JSON 导入，不参与手机端同步/恢复
+	todoDB, err := db.Open(filepath.Join(cfg.StorageRoot, "todo.db"))
+	if err != nil {
+		log.Fatalf("open todo db: %v", err)
+	}
+	// 「啊啊啊」为网页端专用加密账单模块，独立目录 storage/aaa/，数据库记录与图片/视频全部加密落盘
+	aaaDir := filepath.Join(cfg.StorageRoot, "aaa")
+	if err := os.MkdirAll(aaaDir, 0o700); err != nil {
+		log.Fatalf("create aaa dir: %v", err)
+	}
+	aaaDB, err := db.Open(filepath.Join(aaaDir, "aaa.db"))
+	if err != nil {
+		log.Fatalf("open aaa db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -79,22 +101,31 @@ func main() {
 	defer relationDB.Close()
 	defer financeDB.Close()
 	defer reviewDB.Close()
+	defer libraryDB.Close()
+	defer todoDB.Close()
+	defer aaaDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "diary", "media"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "diary", "attachments"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "relations", "avatars"), 0o755)
+	os.MkdirAll(filepath.Join(cfg.StorageRoot, "library", "covers"), 0o755)
 
 	mux := http.NewServeMux()
+
+	// 本机 hidden_modules 热读取器：改完 config.json 无需重启 exe，刷新网页即生效
+	hiddenStore := newHiddenModulesStore(cfg.ConfigPath, cfg.HiddenModules)
 
 	// === API（不走鉴权中间件，token 单独在 API 层面验） ===
 	// 通用
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		hidden, _ := hiddenStore.get()
 		writeJSON(w, 200, map[string]any{
-			"status":     "ok",
-			"version":    "0.4.0",
-			"tennisRoot": cfg.TennisVideoRoot,
+			"status":         "ok",
+			"version":        "0.4.0",
+			"tennisRoot":     cfg.TennisVideoRoot,
+			"hidden_modules": hidden,
 		})
 	})
 
@@ -188,7 +219,17 @@ func main() {
 	topic.Register(mux, topicDB, cfg.StorageRoot)
 	diary.Register(mux, diaryDB, cfg.StorageRoot)
 	relation.Register(mux, relationDB, cfg.StorageRoot)
+	library.Register(mux, libraryDB, cfg.StorageRoot)
+	todo.Register(mux, todoDB)
 	finance.Register(mux, financeDB, tennisDB)
+	// backend 同级目录（用于发现木木导出的 mumu* 文件）
+	workspaceDir := ""
+	if cwd, err := os.Getwd(); err == nil {
+		workspaceDir = filepath.Dir(cwd)
+	} else if exePath, err := os.Executable(); err == nil {
+		workspaceDir = filepath.Dir(filepath.Dir(exePath))
+	}
+	aaa.Register(mux, aaaDB, aaaDir, workspaceDir)
 	review.Register(mux, reviewDB, review.Sources{
 		DietDB:     dietDB,
 		TennisDB:   tennisDB,
@@ -227,8 +268,12 @@ func main() {
 	mux.Handle("/", spaHandler(sub, devWebDir))
 
 	var handler http.Handler = mux
+	handler = hiddenModulesStoreMiddleware(hiddenStore, handler)
+	if initialHidden, _ := hiddenStore.get(); len(initialHidden) > 0 {
+		log.Printf("  🙈 已隐藏模块       = %s（改 config.json 刷新网页即生效）", strings.Join(initialHidden, ", "))
+	}
 	if cfg.AuthToken != "" {
-		handler = tokenMiddleware(cfg.AuthToken, mux)
+		handler = tokenMiddleware(cfg.AuthToken, handler)
 	}
 
 	addr := ":" + cfg.Port
@@ -494,4 +539,177 @@ func aqiTextFrom(j map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// hiddenModulesStore 缓存并按 config.json 修改时间热更新 hidden_modules。
+type hiddenModulesStore struct {
+	mu       sync.RWMutex
+	cfgPath  string
+	modTime  time.Time
+	size     int64
+	fallback []string
+	hidden   []string
+	prefixes []string
+}
+
+func newHiddenModulesStore(cfgPath string, initial []string) *hiddenModulesStore {
+	s := &hiddenModulesStore{
+		cfgPath:  cfgPath,
+		fallback: cleanStringList(initial),
+	}
+	s.hidden = append([]string{}, s.fallback...)
+	s.prefixes = resolveHiddenAPIPrefixes(s.hidden)
+	if cfgPath != "" {
+		if fi, err := os.Stat(cfgPath); err == nil {
+			s.modTime = fi.ModTime()
+			s.size = fi.Size()
+		}
+	}
+	return s
+}
+
+func (s *hiddenModulesStore) get() ([]string, []string) {
+	if s.cfgPath != "" {
+		if fi, err := os.Stat(s.cfgPath); err == nil {
+			s.mu.RLock()
+			changed := !fi.ModTime().Equal(s.modTime) || fi.Size() != s.size
+			s.mu.RUnlock()
+			if changed {
+				s.reload(fi)
+			}
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.hidden == nil {
+		return []string{}, s.prefixes
+	}
+	return s.hidden, s.prefixes
+}
+
+func (s *hiddenModulesStore) reload(fi os.FileInfo) {
+	data, err := os.ReadFile(s.cfgPath)
+	if err != nil {
+		return
+	}
+	var fc Config
+	if err := json.Unmarshal(decodeConfigBytes(data), &fc); err != nil {
+		return
+	}
+	list := cleanStringList(fc.HiddenModules)
+	if list == nil {
+		list = []string{}
+	}
+	prefixes := resolveHiddenAPIPrefixes(list)
+	s.mu.Lock()
+	s.modTime = fi.ModTime()
+	s.size = fi.Size()
+	s.hidden = list
+	s.prefixes = prefixes
+	s.mu.Unlock()
+	log.Printf("  🔄 已热更新 hidden_modules = %v", list)
+}
+
+func hiddenModulesStoreMiddleware(store *hiddenModulesStore, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, prefixes := store.get()
+		p := r.URL.Path
+		for _, pref := range prefixes {
+			if strings.HasPrefix(p, pref) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "module disabled"})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hiddenModulesMiddleware 根据 config.json 中的 hidden_modules，在后端直接屏蔽对应独立模块的 API。
+// 支持填写中文菜单大模块名（如 "我的日记"、"其他"）、独立子模块名（如 "啊啊啊"、"收支统计"）、
+// "大模块/子模块"（如 "其他/啊啊啊"）或英文 key（如 "diary"、"other-aaa"）。
+func hiddenModulesMiddleware(hidden []string, next http.Handler) http.Handler {
+	prefixes := resolveHiddenAPIPrefixes(hidden)
+	if len(prefixes) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		for _, pref := range prefixes {
+			if strings.HasPrefix(p, pref) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "module disabled"})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func resolveHiddenAPIPrefixes(hidden []string) []string {
+	prefixMap := map[string][]string{
+		"健康饮食日志":        {"/api/diet/"},
+		"diet":          {"/api/diet/"},
+		"健康档案":          {"/api/emr/"},
+		"emr":           {"/api/emr/"},
+		"网球日志":          {"/api/tennis/"},
+		"tennis":        {"/api/tennis/"},
+		"我的旅行":          {"/api/trip/"},
+		"trip":          {"/api/trip/"},
+		"我的日记":          {"/api/diary/"},
+		"diary":         {"/api/diary/"},
+		"阅读与影音":         {"/api/library/"},
+		"library":       {"/api/library/"},
+		"计划与待办":         {"/api/todo/"},
+		"todo":          {"/api/todo/"},
+		"人际关系":          {"/api/relations/"},
+		"relation":      {"/api/relations/"},
+		"专题管理":          {"/api/topics/"},
+		"topic":         {"/api/topics/"},
+		"其他":            {"/api/finance/", "/api/review/", "/api/aaa/"},
+		"other":         {"/api/finance/", "/api/review/", "/api/aaa/"},
+		"收支统计":          {"/api/finance/"},
+		"其他/收支统计":       {"/api/finance/"},
+		"other-finance": {"/api/finance/"},
+		"年度复盘":          {"/api/review/"},
+		"其他/年度复盘":       {"/api/review/"},
+		"other-review":  {"/api/review/"},
+		"啊啊啊":           {"/api/aaa/"},
+		"其他/啊啊啊":        {"/api/aaa/"},
+		"other-aaa":     {"/api/aaa/"},
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range hidden {
+		k := normalizeModuleRule(raw)
+		for _, pref := range prefixMap[k] {
+			if !seen[pref] {
+				seen[pref] = true
+				out = append(out, pref)
+			}
+		}
+	}
+	return out
+}
+
+func normalizeModuleRule(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "\\", "/")
+	parts := strings.Split(s, "/")
+	for i, p := range parts {
+		parts[i] = strings.ToLower(strings.TrimSpace(stripLeadingNonText(p)))
+	}
+	return strings.Join(parts, "/")
+}
+
+// stripLeadingNonText 容错去掉用户可能顺手复制进来的 emoji 图标（如 "🔐 啊啊啊" → "啊啊啊"）。
+func stripLeadingNonText(s string) string {
+	s = strings.TrimSpace(s)
+	for len(s) > 0 {
+		r := []rune(s)[0]
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= 0x4E00 && r <= 0x9FFF) || r == '_' || r == '-' {
+			break
+		}
+		s = strings.TrimSpace(string([]rune(s)[1:]))
+	}
+	return s
 }

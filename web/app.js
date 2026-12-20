@@ -26,6 +26,11 @@ function mediaUrl(path) {
     let p = path.replace(/^\/+/, '');
     return '/api/media/stored/' + p;
 }
+function mediaThumbUrl(path, w = 720) {
+    const u = mediaUrl(path);
+    if (!u || !u.startsWith('/api/media/stored/')) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'w=' + w;
+}
 function parseMediaList(raw) {
     return String(raw || '').split('\n').map(s => s.trim()).filter(Boolean).map(mediaUrl);
 }
@@ -61,6 +66,97 @@ async function api(m, p, body=null) {
     throw lastErr;
 }
 
+// ========== 本机模块显隐控制（来自 config.json 的 hidden_modules） ==========
+const __hiddenState = {
+    loaded: false,
+    groups: new Set(),
+    routes: new Set(),
+};
+
+function normalizeHiddenRule(s) {
+    return String(s || '')
+        .trim()
+        .replace(/\\/g, '/')
+        .split('/')
+        .map(p => p.trim().replace(/^[^\u4e00-\u9fa5A-Za-z0-9_-]+/, '').trim().toLowerCase())
+        .join('/');
+}
+
+function applyHiddenModules(rawList) {
+    __hiddenState.groups.clear();
+    __hiddenState.routes.clear();
+    __hiddenState.loaded = true;
+
+    const rules = new Set((rawList || []).map(normalizeHiddenRule).filter(Boolean));
+    if (!rules.size) return;
+
+    $$('.group-toggle[data-group]').forEach(btn => {
+        const groupId = String(btn.dataset.group || '').toLowerCase();
+        const groupTitle = normalizeHiddenRule((btn.querySelector('span') || btn).textContent);
+        const wrapper = btn.parentElement;
+        const nav = document.querySelector(`[data-group-items="${btn.dataset.group}"]`);
+        const links = nav ? $$('a.sidebar-item[data-route]', nav) : [];
+
+        if (rules.has(groupId) || (groupTitle && rules.has(groupTitle))) {
+            __hiddenState.groups.add(groupId);
+            links.forEach(a => __hiddenState.routes.add(String(a.dataset.route || '').toLowerCase()));
+            if (wrapper) wrapper.classList.add('hidden');
+            return;
+        }
+
+        let visibleCount = 0;
+        links.forEach(a => {
+            const routeKey = String(a.dataset.route || '').toLowerCase();
+            const spans = a.querySelectorAll('span');
+            const subLabel = normalizeHiddenRule(spans.length >= 2 ? spans[1].textContent : a.textContent);
+            const fullLabel = groupTitle && subLabel ? `${groupTitle}/${subLabel}` : '';
+            const fullKey = groupId && subLabel ? `${groupId}/${subLabel}` : '';
+            const hit = rules.has(routeKey) ||
+                (subLabel && rules.has(subLabel)) ||
+                (fullLabel && rules.has(fullLabel)) ||
+                (fullKey && rules.has(fullKey));
+            if (hit) {
+                __hiddenState.routes.add(routeKey);
+                a.classList.add('hidden');
+            } else {
+                visibleCount++;
+            }
+        });
+
+        if (links.length > 0 && visibleCount === 0) {
+            __hiddenState.groups.add(groupId);
+            if (wrapper) wrapper.classList.add('hidden');
+        }
+    });
+
+    $$('aside a.sidebar-item[data-route]').forEach(a => {
+        if (a.closest('[data-group-items]')) return;
+        const routeKey = String(a.dataset.route || '').toLowerCase();
+        const spans = a.querySelectorAll('span');
+        const label = normalizeHiddenRule(spans.length >= 2 ? spans[1].textContent : a.textContent);
+        if (rules.has(routeKey) || (label && rules.has(label))) {
+            __hiddenState.routes.add(routeKey);
+            a.classList.add('hidden');
+        }
+    });
+}
+
+function isModuleGroupHidden(groupId) {
+    return __hiddenState.groups.has(String(groupId || '').toLowerCase());
+}
+
+function isRouteHidden(page, sub) {
+    const p = String(page || '').toLowerCase();
+    const s = String(sub || '').toLowerCase();
+    if (!p || p === 'home') return false;
+    if (__hiddenState.groups.has(p)) return true;
+    const key = s ? `${p}-${s}` : p;
+    if (__hiddenState.routes.has(key)) return true;
+    if (p === 'other' && !s && __hiddenState.routes.has('other-finance')) return true;
+    if (p === 'library' && !s && __hiddenState.routes.has('library-watching')) return true;
+    return false;
+}
+
 // ========== 路由 ==========
 const MEAL_TYPES = ['早餐','午餐','晚餐','加餐','夜宵'];
 const MEAL_SCENES = ['堂食','外卖','在家做','食堂','聚餐'];
@@ -81,6 +177,7 @@ async function route() {
     const parts = pathHash.split('/').filter(Boolean);
     let key = parts[0] || 'diet';          // 默认只取第一级
     if (parts.length >= 2) key = parts.slice(0, 2).join('-'); // 两级拼接
+    if (key === 'tennis-coach-analysis') key = 'tennis-stats';
     const active = $(`.sidebar-item[data-route="${key}"]`);
     if (active) {
         active.classList.add('active');
@@ -92,10 +189,11 @@ async function route() {
 
     const page = parts[0] || 'home';
     const sub = parts[1];
-    // 收支统计为多列宽表页面，单独放宽主容器宽度，其他页面保持默认 max-w-7xl
-    const isWideFinance = (page === 'other' && (!sub || sub === 'finance'));
-    view.classList.toggle('max-w-7xl', !isWideFinance);
-    view.style.maxWidth = isWideFinance ? '1760px' : '';
+    if (isRouteHidden(page, sub)) {
+        location.hash = '#/home';
+        return;
+    }
+    // 所有页面统一采用宽屏容器（max-w-[1760px]，定义在 index.html #view 上）
     // 离开来源模块后清除仪表盘来源标记
     if (window.__dashboardFrom && window.__dashboardFrom !== page) window.__dashboardFrom = '';
     const id = parts[2];
@@ -118,10 +216,11 @@ async function route() {
         if (page === 'tennis') {
             if (sub === 'courts') return renderTennisCourts();
             if (sub === 'partners') return renderTennisPartners();
-            if (sub === 'coach-analysis') return renderCoachAnalysis();
+            if (sub === 'stats' || sub === 'coach-analysis') return renderTennisStats();
             if (sub === 'tags') return renderTennisTags();
             if (sub === 'match-watching') return renderMatchWatching();
             if (sub === 'match-watching-detail') return renderMatchWatchingDetail(id);
+            if (sub === 'gear') return renderTennisGear();
             if (sub === 'photos') return renderTennisPhotos();
             if (sub === 'ai-reports') return renderAIReports();
             if (sub === 'storage') return renderTennisStorage();
@@ -157,6 +256,15 @@ async function route() {
             if (sub === 'detail') return renderDiaryDetail(id);
             return renderDiaryList();
         }
+        if (page === 'library') {
+            if (sub === 'reading') return renderLibraryPage('reading');
+            return renderLibraryPage('watching');
+        }
+        if (page === 'todo') {
+            if (sub === 'calendar') return renderTodoCalendarPage();
+            if (sub === 'stats') return renderTodoStatsPage();
+            return renderTodoListPage();
+        }
         if (page === 'relation') {
             if (sub === 'interactions') return renderRelationInteractions();
             if (sub === 'groups') return renderRelationGroups();
@@ -176,6 +284,7 @@ async function route() {
         }
         if (page === 'other') {
             if (sub === 'review') return renderAnnualReviewPage();
+            if (sub === 'aaa') return renderAaaPage();
             if (sub === 'finance' || !sub) return renderFinancePage();
         }
         if (page === 'changelog') return renderChangelogPage();
@@ -186,7 +295,7 @@ async function route() {
     }
 
     // 根据当前路由自动展开对应分组
-    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : page === 'other' ? 'other' : null;
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'library' ? 'library' : page === 'todo' ? 'todo' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : page === 'other' ? 'other' : null;
     if (activeGroup) {
         const btn = document.querySelector(`[data-group="${activeGroup}"]`);
         if (btn) {
@@ -1060,20 +1169,33 @@ async function renderDashboard() {
 }
 
 async function refreshDashboardInBg() {
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll] = await Promise.all([
+    const hideTennis = isModuleGroupHidden('tennis');
+    const hideDiet = isModuleGroupHidden('diet');
+    const hideTrip = isModuleGroupHidden('trip');
+    const hideDiary = isModuleGroupHidden('diary');
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
-        api('GET','/api/tennis/records').catch(() => []),
-        api('GET','/api/diet/records').catch(() => []),
-        api('GET','/api/tennis/courts').catch(() => []),
-        api('GET','/api/tennis/partners').catch(() => []),
-        api('GET','/api/trip/tickets').catch(() => []),
-        api('GET','/api/diary/entries').catch(() => []),
+        hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/records').catch(() => []),
+        hideDiet ? Promise.resolve([]) : api('GET','/api/diet/records').catch(() => []),
+        hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/courts').catch(() => []),
+        hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/partners').catch(() => []),
+        hideTrip ? Promise.resolve([]) : api('GET','/api/trip/tickets').catch(() => []),
+        hideDiary ? Promise.resolve([]) : api('GET','/api/diary/entries').catch(() => []),
+        hideDiet ? Promise.resolve([]) : api('GET','/api/diet/ingredients').catch(() => []),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll }) {
+    const hideTennis = isModuleGroupHidden('tennis');
+    const hideDiet = isModuleGroupHidden('diet');
+    const hideTrip = isModuleGroupHidden('trip');
+    const hideDiary = isModuleGroupHidden('diary');
+    if (hideTennis) { tennisAll = []; courts = []; partners = []; }
+    if (hideDiet) { dietAll = []; ingredientsAll = []; }
+    if (hideTrip) tripAll = [];
+    if (hideDiary) diaryAll = [];
 
     const partnerGender = Object.fromEntries((partners || []).map(p => [p.name, p.gender]));
     const today = new Date();
@@ -1090,16 +1212,19 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
 
     // === 卡片 2: 网球月历 + 贴合在下方的往年今日 ===
     const memoriesHtml = renderOnThisDayCard(tennisAll, dietAll, tripAll, courts, partnerGender, diaryAll);
-    const tennisCards = renderTennisMonthCard(tennisAll, y, m, courts, !!memoriesHtml, partnerGender);
+    const tennisCards = hideTennis ? '' : renderTennisMonthCard(tennisAll, y, m, courts, !!memoriesHtml, partnerGender);
 
     // === 卡片 3: 最近饮食 ===
-    const dietHtml = renderRecentDietCard(dietAll);
+    const dietHtml = hideDiet ? '' : renderRecentDietCard(dietAll);
+
+    // === 卡片 3.5: 库存消耗提醒 ===
+    const ingReminderHtml = hideDiet ? '' : renderIngredientReminderCard(ingredientsAll || []);
 
     // === 卡片 4: 服务器状态 ===
     const statusHtml = renderServerStatusCard(health, tennisAll, dietAll, diaryAll);
 
     // === 卡片 5: 旅行出行 ===
-    const tripHtml = renderTripCard(tripAll);
+    const tripHtml = hideTrip ? '' : renderTripCard(tripAll);
 
     view.innerHTML = `
     <!-- 顶部欢迎 -->
@@ -1114,13 +1239,33 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
             ${weatherHtml}
             <div>${tennisCards}${memoriesHtml}</div>
         </div>
-        <!-- 右列 3 个 -->
+        <!-- 右列 -->
         <div class="space-y-5">
+            ${ingReminderHtml}
             ${tripHtml}
             ${dietHtml}
             ${statusHtml}
         </div>
     </div>`;
+
+    // 仪表盘库存提醒快捷按钮（-1 / 更新日期）
+    $$('[data-dash-ing-update]').forEach(btn => {
+        btn.onclick = async e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const id = Number(btn.dataset.dashIngUpdate);
+            const delta = btn.dataset.dashIngDelta != null ? Number(btn.dataset.dashIngDelta) : null;
+            btn.disabled = true;
+            try {
+                await api('POST', `/api/diet/ingredients/${id}/update`, delta != null ? { delta } : {});
+                if (window.__dashCache) window.__dashCache.at = 0;
+                renderDashboard();
+            } catch (err) {
+                alert('更新失败：' + (err.message || err));
+                btn.disabled = false;
+            }
+        };
+    });
 
     // 记录从仪表盘进入的模块，用于在目标页显示“返回仪表盘”
     $$('[data-from-dashboard]').forEach(a => {
@@ -1222,7 +1367,7 @@ function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender, diari
             year: d.getFullYear(), time: d.getTime(), icon: '🥗', kind: '饮食', title,
             detail: [meal, shop && shop !== title ? shop : ''].filter(Boolean).join(' · '),
             href: `#/diet/detail/${r.id}`,
-            images: parseMediaList(r.imageUris).map(mediaUrl)
+            images: parseMediaList(r.imageUris || r.image_uris)
         });
     });
 
@@ -1236,7 +1381,7 @@ function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender, diari
             detail: [r.partner && court ? court : '', r.appoint_type || r.type || '',
                 r.duration_minutes ? `${r.duration_minutes} 分钟` : ''].filter(Boolean).join(' · '),
             href: `#/tennis/detail/${r.id}`,
-            images: parseMediaList(r.image_paths).map(mediaUrl),
+            images: parseMediaList(r.image_paths).filter(u => !/\.(mp4|mov|mkv|webm|3gp|m4v|avi)$/i.test(u)),
             genderIcon: tennisGenderIcon(r.partner, partnerGender)
         });
     });
@@ -1253,13 +1398,20 @@ function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender, diari
             const parsed = JSON.parse(t.photos || '[]');
             photos = Array.isArray(parsed) ? parsed : [];
         } catch (_) {
-            photos = parseMediaList(t.photos);
+            photos = String(t.photos || '').split('\n').map(s => s.trim()).filter(Boolean);
         }
+        const tripPhotoUrl = p => {
+            const s = String(p || '').trim();
+            if (!s) return '';
+            if (/^https?:\/\//i.test(s) || s.startsWith('/api/')) return s;
+            if (s.startsWith('mytrip/')) return mediaUrl(s);
+            return '/api/media/stored/mytrip/trip/photos/' + encodeURIComponent(s.split(/[\\/]/).pop());
+        };
         events.push({
             year: d.getFullYear(), time: d.getTime(), icon: meta.icon, kind: meta.label, title,
             detail: t.type === 'HOTEL' && t.check_out_date ? `入住至 ${t.check_out_date}` : '',
             href: `#/trip/detail/${t.id}`,
-            images: photos.map(mediaUrl)
+            images: photos.map(tripPhotoUrl).filter(Boolean)
         });
     });
 
@@ -1272,7 +1424,7 @@ function renderOnThisDayCard(tennis, diet, tickets, courts, partnerGender, diari
             title: entry.title || snippet || '无题日记',
             detail: [entry.mood && typeof diaryMoodLabel === 'function' ? diaryMoodLabel(entry.mood) : '', entry.weather || '', entry.word_count ? `${entry.word_count} 字` : ''].filter(Boolean).join(' · '),
             href: `#/diary/detail/${entry.id}`,
-            images: (entry.images || []).map(mediaUrl)
+            images: (entry.images || []).map(mediaUrl).filter(Boolean)
         });
     });
 
@@ -2641,10 +2793,7 @@ const INGREDIENT_CATEGORIES = ['蔬菜','肉类','蛋奶','主食','调料','水
 const INGREDIENT_UNITS = ['g','kg','个','份','ml','L','包','瓶','袋','盒','只'];
 
 // ========== 图片相关 Helper ==========
-function mediaUrl(path) {
-    if (!path) return '';
-    return `/api/media/stored/${path}`;
-}
+// mediaUrl 定义在文件顶部（自动兼容完整 URL、/api/ 前缀与相对存储路径）
 function primaryImage(uris) {
     if (!uris) return '';
     const first = String(uris).split('\n').find(s => s.trim());
@@ -2679,6 +2828,201 @@ function imagePreviewList(uris, namePrefix) {
         </div>`).join('');
 }
 
+let _ingActiveTab = (() => { try { return localStorage.getItem('homeserver_ing_tab') || 'pur'; } catch (_) { return 'pur'; } })();
+let _ingFilter = 'all'; // 'all' | 'refrigerated' | 'frozen' | 'overdue'
+const ING_REMINDER_PRESETS = [0, 7, 15, 30];
+
+function ingDaysSinceUpdate(ing) {
+    const ts = Number(ing && ing.lastUpdatedAt || 0);
+    if (!ts) return null;
+    return Math.max(0, Math.floor((Date.now() - ts) / 86400000));
+}
+
+function ingIsOverdue(ing) {
+    const cycle = Number(ing && ing.reminderDays || 0);
+    if (cycle <= 0) return false;
+    const days = ingDaysSinceUpdate(ing);
+    if (days === null) return true;
+    return days >= cycle;
+}
+
+function ingDaysToExpiry(ing) {
+    const ts = Number(ing && ing.expiresAt || 0);
+    if (!ts) return null;
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const expDay = new Date(ts);
+    expDay.setHours(0, 0, 0, 0);
+    return Math.round((expDay.getTime() - todayStart.getTime()) / 86400000);
+}
+
+function ingIsExpiringSoon(ing, warnDays = 7) {
+    const left = ingDaysToExpiry(ing);
+    return left !== null && left <= warnDays;
+}
+
+function ingNeedsAttention(ing) {
+    return ingIsOverdue(ing) || ingIsExpiringSoon(ing, 7);
+}
+
+function ingExpiryBadge(ing) {
+    const left = ingDaysToExpiry(ing);
+    if (left === null) return '';
+    if (left < 0) {
+        return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-600">⚠️ 已过期 ${-left}天</span>`;
+    }
+    if (left === 0) {
+        return '<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-600">⚠️ 今天过期</span>';
+    }
+    if (left <= 7) {
+        return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-700">⏳ 剩 ${left}天过期</span>`;
+    }
+    return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] bg-gray-100 text-gray-500">📅 ${ingFmtDate(ing.expiresAt)}</span>`;
+}
+
+function ingTsToDateInput(ts) {
+    if (!ts) return '';
+    const d = new Date(Number(ts));
+    if (isNaN(d.getTime())) return '';
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function ingDateInputToTs(str) {
+    if (!str) return 0;
+    const d = new Date(str + 'T12:00:00');
+    return isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+// 按日历月顺延（如 生产日期 2026-06-30 + 18个月 → 2027-12-30，月末自动截断不跨月）
+function ingAddMonthsTs(baseDateStr, months) {
+    const m = parseInt(months, 10);
+    if (!m || m < 1) return 0;
+    const base = baseDateStr ? new Date(baseDateStr + 'T12:00:00') : new Date();
+    if (isNaN(base.getTime())) return 0;
+    const origDay = base.getDate();
+    const target = new Date(base.getFullYear(), base.getMonth() + m, 1, 12, 0, 0);
+    const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+    target.setDate(Math.min(origDay, lastDay));
+    return target.getTime();
+}
+
+function ingStorageBadge(storageType) {
+    if (storageType === 'refrigerated') {
+        return '<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-sky-50 text-sky-600 border border-sky-200">❄️ 冷藏</span>';
+    }
+    if (storageType === 'frozen') {
+        return '<span class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-indigo-50 text-indigo-600 border border-indigo-200">🧊 冷冻</span>';
+    }
+    return '';
+}
+
+function ingFmtDate(ts) {
+    if (!ts) return '未记录';
+    const d = new Date(Number(ts));
+    if (isNaN(d.getTime())) return '未记录';
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function ingFmtQty(v) {
+    const n = Number(v);
+    if (!isFinite(n) || n < 0) return '';
+    return n % 1 === 0 ? String(n) : String(Number(n.toFixed(2)));
+}
+
+// 仪表盘首页「库存消耗提醒」视图卡片（合并：保质期过期/7天临期 + 超更新周期未更新）
+function renderIngredientReminderCard(ingredients) {
+    const tracked = (ingredients || []).filter(i => Number(i.reminderDays || 0) > 0 || Number(i.expiresAt || 0) > 0);
+    if (!tracked.length) return '';
+
+    const alerts = tracked
+        .filter(ingNeedsAttention)
+        .sort((a, b) => {
+            const ea = ingDaysToExpiry(a);
+            const eb = ingDaysToExpiry(b);
+            const expA = ea !== null && ea <= 7 ? ea : 9999;
+            const expB = eb !== null && eb <= 7 ? eb : 9999;
+            if (expA !== expB) return expA - expB; // 已过期/越临期越靠前
+            const da = (ingDaysSinceUpdate(a) ?? 9999) - Number(a.reminderDays || 0);
+            const db = (ingDaysSinceUpdate(b) ?? 9999) - Number(b.reminderDays || 0);
+            return db - da;
+        });
+
+    if (!alerts.length) {
+        return `
+        <div class="bg-white rounded-2xl border border-emerald-100 p-4 shadow-sm flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-8 h-8 rounded-xl bg-emerald-50 flex items-center justify-center text-base shrink-0">🥬</span>
+                <div class="min-w-0">
+                    <div class="text-sm font-semibold text-gray-800">库存消耗与保质期提醒</div>
+                    <div class="text-xs text-emerald-600 truncate">已跟踪 ${tracked.length} 种食材，均未临期且在周期内</div>
+                </div>
+            </div>
+            <a href="#/diet/ingredients" data-from-dashboard="diet" class="text-xs text-gray-400 hover:text-emerald-600 shrink-0">查看 →</a>
+        </div>`;
+    }
+
+    return `
+    <div class="bg-gradient-to-br from-rose-50 via-amber-50/70 to-white rounded-2xl border border-rose-200/80 p-4 shadow-sm">
+        <div class="flex items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+                <span class="w-8 h-8 rounded-xl bg-rose-100 flex items-center justify-center text-base">⏰</span>
+                <div>
+                    <div class="text-sm font-bold text-gray-800 flex items-center gap-1.5">
+                        <span>库存消耗提醒</span>
+                        <span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500 text-white">${alerts.length}</span>
+                    </div>
+                    <div class="text-[11px] text-rose-600/90">临期/过期或超期未更新，注意尽快消耗</div>
+                </div>
+            </div>
+            <a href="#/diet/ingredients" data-from-dashboard="diet" class="text-xs text-rose-600 hover:underline shrink-0">管理 →</a>
+        </div>
+        <div class="space-y-2">
+            ${alerts.slice(0, 8).map(ing => {
+                const days = ingDaysSinceUpdate(ing);
+                const overdue = ingIsOverdue(ing);
+                const expLeft = ingDaysToExpiry(ing);
+                const hasQty = Number(ing.stockQty) >= 0;
+                const reasons = [];
+                if (expLeft !== null && expLeft <= 7) {
+                    reasons.push(expLeft < 0 ? `已过期 ${-expLeft} 天` : expLeft === 0 ? '今天过期' : `保质期剩 ${expLeft} 天`);
+                }
+                if (overdue) {
+                    reasons.push(`${days === null ? '从未更新' : `已 ${days} 天未更新`}（周期 ${ing.reminderDays} 天）`);
+                }
+                return `
+                <div class="bg-white/90 rounded-xl border border-rose-100 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <a href="#/diet/ingredients" data-from-dashboard="diet" class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="text-sm font-semibold text-gray-800 truncate">${escTopic(ing.name)}</span>
+                            ${ingStorageBadge(ing.storageType)}
+                            ${ingExpiryBadge(ing)}
+                            ${hasQty ? `<span class="text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">余 ${ingFmtQty(ing.stockQty)} ${escTopic(ing.defaultUnit || '')}</span>` : ''}
+                        </div>
+                        <div class="text-[11px] text-rose-500 mt-0.5">${reasons.join(' · ')}</div>
+                    </a>
+                    <div class="flex items-center gap-1 shrink-0">
+                        ${hasQty ? `<button type="button" data-dash-ing-update="${ing.id}" data-dash-ing-delta="-1" title="数量 -1 并记录今日更新" class="px-2 py-1 text-xs rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 font-semibold">-1</button>` : ''}
+                        <button type="button" data-dash-ing-update="${ing.id}" title="记录今日已更新/消耗" class="px-2.5 py-1 text-xs rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 font-medium">更新</button>
+                    </div>
+                </div>`;
+            }).join('')}
+            ${alerts.length > 8 ? `<div class="text-center text-xs text-gray-400 pt-1">还有 ${alerts.length - 8} 项提醒，点击右上角查看全部</div>` : ''}
+        </div>
+    </div>`;
+}
+
+function groupBy(arr, keyOrFn) {
+    const map = {};
+    (arr || []).forEach(item => {
+        const k = typeof keyOrFn === 'function' ? keyOrFn(item) : (item && item[keyOrFn] ? item[keyOrFn] : '其他');
+        if (!map[k]) map[k] = [];
+        map[k].push(item);
+    });
+    return Object.entries(map);
+}
+
 async function renderIngredients() {
     const view = $('#view');
     const [ingredients, purchases] = await Promise.all([
@@ -2705,68 +3049,131 @@ async function renderIngredients() {
         <div class="mb-3 flex justify-end">
             <button id="add-pur-btn" class="px-4 py-2 bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 text-sm font-medium">+ 新增采购</button>
         </div>
-        ${purchases.length ? `
-        <div class="space-y-2">
-            ${purchases.map(p => {
-                const d = new Date(p.purchaseDate);
-                const dateStr = d.toLocaleDateString('zh-CN', {month:'2-digit',day:'2-digit'});
-                const weekday = ['日','一','二','三','四','五','六'][d.getDay()];
-                return `
-                <div class="pur-card bg-white rounded-xl border border-gray-100 p-4 flex items-center gap-3 hover:border-emerald-300 transition" data-id="${p.id}">
-                    ${imageThumbHtml(p.imageUris||'', 'shrink-0', 50)}
-                    <div class="shrink-0 w-14 text-center">
-                        <div class="text-lg font-bold text-gray-700">${dateStr}</div>
-                        <div class="text-xs text-gray-400">周${weekday}</div>
-                    </div>
-                    <div class="flex-1 min-w-0">
-                        <div class="font-medium text-gray-800 truncate">${p.ingredientName}</div>
-                        <div class="text-xs text-gray-500 mt-0.5">
-                            ${p.quantity} ${p.unit}
-                            ${p.pricePerUnit > 0 ? ` · ¥${p.pricePerUnit}/${p.unit}` : ''}
-                            ${p.place ? ` · ${p.place}` : ''}
+        ${purchases.length ? (() => {
+            const byDay = new Map();
+            purchases.forEach(p => {
+                const d = new Date(p.purchaseDate || 0);
+                const key = isNaN(d.getTime())
+                    ? 'unknown'
+                    : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                if (!byDay.has(key)) byDay.set(key, { key, date: d, items: [] });
+                byDay.get(key).items.push(p);
+            });
+            const groups = [...byDay.values()].sort((a, b) => b.key.localeCompare(a.key));
+            const curYear = new Date().getFullYear();
+            return `
+            <div class="space-y-3">
+                ${groups.map(g => {
+                    const d = g.date;
+                    const validD = !isNaN(d.getTime());
+                    const dateStr = validD ? d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) : '--/--';
+                    const weekday = validD ? '周' + ['日','一','二','三','四','五','六'][d.getDay()] : '';
+                    const yearHint = validD && d.getFullYear() !== curYear ? `${d.getFullYear()}年` : '';
+                    const dayTotal = g.items.reduce((s, p) => s + Number(p.totalPrice || 0), 0);
+                    return `
+                    <div class="bg-white rounded-xl border border-gray-100 hover:border-emerald-300 transition overflow-hidden">
+                        <div class="flex flex-col sm:flex-row">
+                            <div class="shrink-0 sm:w-28 bg-gray-50/70 sm:border-r border-b sm:border-b-0 border-gray-100 px-4 py-3 flex sm:flex-col items-center sm:justify-center justify-between gap-1 text-center">
+                                <div class="flex sm:flex-col items-baseline sm:items-center gap-1.5 sm:gap-0.5">
+                                    ${yearHint ? `<div class="text-[11px] text-gray-400">${yearHint}</div>` : ''}
+                                    <div class="text-lg font-bold text-gray-700 leading-tight">${dateStr}</div>
+                                    <div class="text-xs text-gray-400">${weekday}</div>
+                                </div>
+                                ${g.items.length > 1 ? `
+                                <div class="sm:mt-1.5 flex sm:flex-col items-center gap-1.5 sm:gap-0">
+                                    <span class="text-[11px] text-gray-400">${g.items.length} 项</span>
+                                    <span class="text-xs font-bold text-emerald-600">合计 ¥${dayTotal.toFixed(2)}</span>
+                                </div>` : ''}
+                            </div>
+                            <div class="flex-1 min-w-0 divide-y divide-gray-100">
+                                ${g.items.map(p => `
+                                <div class="pur-card group px-4 py-3 flex items-center gap-3 hover:bg-gray-50/60 transition" data-id="${p.id}">
+                                    ${imageThumbHtml(p.imageUris||'', 'shrink-0', 48)}
+                                    <div class="flex-1 min-w-0">
+                                        <div class="font-medium text-gray-800 truncate">${escTopic(p.ingredientName)}</div>
+                                        <div class="text-xs text-gray-500 mt-0.5">
+                                            ${p.quantity} ${escTopic(p.unit || '')}
+                                            ${p.pricePerUnit > 0 ? ` · ¥${p.pricePerUnit}/${escTopic(p.unit || '')}` : ''}
+                                            ${p.place ? ` · ${escTopic(p.place)}` : ''}
+                                        </div>
+                                        ${p.note ? `<div class="text-xs text-gray-400 mt-1 truncate">${escTopic(p.note)}</div>` : ''}
+                                    </div>
+                                    <div class="shrink-0 text-right">
+                                        <div class="font-bold text-emerald-600">¥${Number(p.totalPrice || 0).toFixed(2)}</div>
+                                        ${p.expiresDate ? `<div class="text-xs text-amber-500 mt-0.5">保质期 ${new Date(p.expiresDate).toLocaleDateString('zh-CN')}</div>` : ''}
+                                    </div>
+                                    <div class="flex gap-1 opacity-40 group-hover:opacity-100 transition shrink-0">
+                                        <button class="pur-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
+                                        <button class="pur-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
+                                    </div>
+                                </div>`).join('')}
+                            </div>
                         </div>
-                        ${p.note ? `<div class="text-xs text-gray-400 mt-1 truncate">${p.note}</div>` : ''}
-                    </div>
-                    <div class="shrink-0 text-right">
-                        <div class="font-bold text-emerald-600">¥${Number(p.totalPrice).toFixed(2)}</div>
-                        ${p.expiresDate ? `<div class="text-xs text-amber-500 mt-0.5">保质期 ${new Date(p.expiresDate).toLocaleDateString('zh-CN')}</div>` : ''}
-                    </div>
-                    <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
-                        <button class="pur-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
-                        <button class="pur-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
-                    </div>
-                </div>`;
-            }).join('')}
-        </div>
-        ` : '<div class="text-center text-gray-400 py-16">还没有采购记录</div>'}
+                    </div>`;
+                }).join('')}
+            </div>`;
+        })() : '<div class="text-center text-gray-400 py-16">还没有采购记录</div>'}
     </div>
 
     <div id="pane-ing" hidden>
-        ${ingredients.length ? `
-        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-            ${groupBy(ingredients, 'category').map(([cat, list]) => `
-            <div class="col-span-full">
-                <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2 mt-2">${cat} · ${list.length}</h3>
+        ${(() => {
+            const coldCnt = ingredients.filter(i => i.storageType === 'refrigerated').length;
+            const frozenCnt = ingredients.filter(i => i.storageType === 'frozen').length;
+            const overdueCnt = ingredients.filter(ingNeedsAttention).length;
+            const filteredIngs = ingredients.filter(i => {
+                if (_ingFilter === 'refrigerated') return i.storageType === 'refrigerated';
+                if (_ingFilter === 'frozen') return i.storageType === 'frozen';
+                if (_ingFilter === 'overdue') return ingNeedsAttention(i);
+                return true;
+            });
+            return `
+            <div class="flex flex-wrap items-center gap-2 mb-3">
+                <button type="button" data-ing-filter="all" class="chip ${_ingFilter === 'all' ? 'chip-active' : 'chip-normal'}">全部 (${ingredients.length})</button>
+                <button type="button" data-ing-filter="refrigerated" class="chip ${_ingFilter === 'refrigerated' ? 'chip-active' : 'chip-normal'}">❄️ 冰箱冷藏 (${coldCnt})</button>
+                <button type="button" data-ing-filter="frozen" class="chip ${_ingFilter === 'frozen' ? 'chip-active' : 'chip-normal'}">🧊 冰箱冷冻 (${frozenCnt})</button>
+                <button type="button" data-ing-filter="overdue" class="chip ${_ingFilter === 'overdue' ? 'chip-active' : 'chip-normal'}">⏰ 临期 / 待更新 (${overdueCnt})</button>
             </div>
-            ${list.map(ing => `
-            <div class="ing-card bg-white rounded-xl border border-gray-100 p-3 hover:border-emerald-300 transition flex gap-3" data-id="${ing.id}">
-                ${imageThumbHtml(ing.imageUris||'', 'shrink-0', 60)}
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-start justify-between">
-                        <div class="font-medium text-gray-800 truncate">${ing.name}</div>
-                        <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
-                            <button class="ing-edit-btn text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
-                            <button class="ing-del-btn text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
-                        </div>
-                    </div>
-                    <div class="text-xs text-gray-400 mt-0.5">默认 ${ing.defaultUnit}</div>
-                    ${ing.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">${ing.note}</div>` : ''}
+            ${filteredIngs.length ? `
+            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                ${groupBy(filteredIngs, 'category').map(([cat, list]) => `
+                <div class="col-span-full">
+                    <h3 class="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2 mt-2">${escTopic(cat)} · ${list.length}</h3>
                 </div>
+                ${list.map(ing => {
+                    const overdue = ingIsOverdue(ing);
+                    const attn = ingNeedsAttention(ing);
+                    const days = ingDaysSinceUpdate(ing);
+                    const hasQty = Number(ing.stockQty) >= 0;
+                    return `
+                <div class="ing-card bg-white rounded-xl border ${attn ? 'border-rose-300 bg-rose-50/20' : 'border-gray-100'} p-3.5 hover:border-emerald-300 hover:shadow-sm transition cursor-pointer flex gap-3" data-id="${ing.id}">
+                    ${imageThumbHtml(ing.imageUris||'', 'shrink-0', 60)}
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-start justify-between gap-1">
+                            <div class="font-medium text-gray-800 truncate">${escTopic(ing.name)}</div>
+                            <div class="flex gap-0.5 shrink-0">
+                                <button class="ing-edit-btn text-gray-400 hover:text-emerald-500 p-1 text-xs" title="编辑">✏️</button>
+                                <button class="ing-del-btn text-gray-400 hover:text-red-500 p-1 text-xs" title="删除">🗑️</button>
+                            </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1 mt-1">
+                            ${ingStorageBadge(ing.storageType)}
+                            ${ingExpiryBadge(ing)}
+                            ${hasQty ? `<span class="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">余 ${ingFmtQty(ing.stockQty)} ${escTopic(ing.defaultUnit || '')}</span>` : `<span class="text-[11px] text-gray-400">单位 ${escTopic(ing.defaultUnit || '')}</span>`}
+                            ${ing.reminderDays > 0 ? (overdue
+                                ? `<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-600 font-semibold">⏰ 超期 (${days === null ? '未更新' : days + '天'})</span>`
+                                : `<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-500">周期 ${ing.reminderDays}天</span>`) : ''}
+                        </div>
+                        <div class="text-[11px] text-gray-400 mt-1.5">
+                            ${ing.lastUpdatedAt ? `更新于 ${ingFmtDate(ing.lastUpdatedAt)}` : '点击进入详情更新库存'}
+                        </div>
+                        ${ing.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-1">${escTopic(ing.note)}</div>` : ''}
+                    </div>
+                </div>`;
+                }).join('')}
+                `).join('')}
             </div>
-            `).join('')}
-            `).join('')}
-        </div>
-        ` : '<div class="text-center text-gray-400 py-16">还没有食材，点右上角 + 新增吧</div>'}
+            ` : `<div class="text-center text-gray-400 py-16">${ingredients.length ? '当前筛选下没有食材' : '还没有食材，点右上角 + 新增吧'}</div>`}`;
+        })()}
     </div>
 
     <div id="pane-set" hidden>
@@ -2778,6 +3185,8 @@ async function renderIngredients() {
 
     // Tab 切换
     const activateTab = (active) => {
+        _ingActiveTab = active;
+        try { localStorage.setItem('homeserver_ing_tab', active); } catch (_) {}
         ['pur','ing','set'].forEach(k => {
             const pane = $(`#pane-${k}`);
             const btn = $(`#tab-${k}`);
@@ -2794,14 +3203,30 @@ async function renderIngredients() {
     $('#tab-pur').onclick = () => activateTab('pur');
     $('#tab-ing').onclick = () => activateTab('ing');
     $('#tab-set').onclick = () => activateTab('set');
+    activateTab(_ingActiveTab);
 
-    // 食材 CRUD
+    // 食材筛选 + 详情 + CRUD
+    $$('[data-ing-filter]').forEach(btn => {
+        btn.onclick = () => {
+            _ingFilter = btn.dataset.ingFilter;
+            renderIngredients();
+        };
+    });
     $('#add-ingredient-btn').onclick = () => openIngredientForm(null, ingredients);
-    $$('.ing-edit-btn').forEach(b => b.onclick = async () => {
+    $$('.ing-card').forEach(card => {
+        card.onclick = () => {
+            const id = card.dataset.id;
+            const ing = ingredients.find(i => String(i.id) === id);
+            if (ing) openIngredientDetail(ing, purchases, ingredients);
+        };
+    });
+    $$('.ing-edit-btn').forEach(b => b.onclick = async e => {
+        e.stopPropagation();
         const id = b.closest('.ing-card').dataset.id;
         openIngredientForm(ingredients.find(i => String(i.id) === id), ingredients);
     });
-    $$('.ing-del-btn').forEach(b => b.onclick = async () => {
+    $$('.ing-del-btn').forEach(b => b.onclick = async e => {
+        e.stopPropagation();
         const id = b.closest('.ing-card').dataset.id;
         if (!confirm('确定删除这个食材？')) return;
         await api('DELETE', `/api/diet/ingredients/${id}`);
@@ -2822,38 +3247,380 @@ async function renderIngredients() {
     });
 }
 
+// ========== 库存详情页（支持更新数量 -1/+1、更新日期打卡、更新周期 7/15/30天、冰箱冷藏/冷冻勾选） ==========
+function openIngredientDetail(ingInit, allPurchases, allIngredients) {
+    let ing = { ...ingInit };
+    const root = $('#modalRoot');
+
+    const renderModal = () => {
+        const imgs = String(ing.imageUris || '').split('\n').map(s => s.trim()).filter(Boolean);
+        const hasQty = Number(ing.stockQty) >= 0;
+        const days = ingDaysSinceUpdate(ing);
+        const overdue = ingIsOverdue(ing);
+        const relatedPur = (allPurchases || []).filter(p =>
+            (p.ingredientId && Number(p.ingredientId) === Number(ing.id)) ||
+            (p.ingredientName && p.ingredientName.trim() === ing.name.trim())
+        ).slice(0, 5);
+
+        root.innerHTML = `
+        <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4 overflow-y-auto" id="_ing_detail_bd">
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden" onclick="event.stopPropagation()">
+                <!-- 头部 -->
+                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <h3 class="text-lg font-bold text-gray-800 truncate">${escTopic(ing.name)}</h3>
+                            <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">${escTopic(ing.category || '其他')}</span>
+                            ${ingStorageBadge(ing.storageType)}
+                        </div>
+                        <div class="text-xs text-gray-400 mt-0.5">
+                            上次更新：${ing.lastUpdatedAt ? `${ingFmtDate(ing.lastUpdatedAt)}（${days === 0 ? '今天' : days + '天前'}）` : '尚未记录'}
+                            ${overdue ? `<span class="text-rose-500 font-semibold ml-1">· 已超期，建议尽快消耗</span>` : ''}
+                        </div>
+                    </div>
+                    <button type="button" id="_id_close" class="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-500 text-lg flex items-center justify-center shrink-0">×</button>
+                </div>
+
+                <div class="p-5 overflow-y-auto space-y-4 text-sm">
+                    <!-- 1. 库存更新区（有明确数量支持 -1/+1/改数；无明确数量点击更新记录今日日期） -->
+                    <div class="rounded-2xl border ${overdue ? 'border-rose-200 bg-rose-50/40' : 'border-emerald-200/80 bg-emerald-50/30'} p-4 space-y-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="font-semibold text-gray-700 text-xs">📦 库存消耗更新</div>
+                            <span id="_id_toast" class="text-xs text-emerald-600 font-medium hidden"></span>
+                        </div>
+                        ${hasQty ? `
+                        <div class="flex items-center justify-between gap-3 flex-wrap">
+                            <div>
+                                <div class="text-xs text-gray-400">当前余量</div>
+                                <div class="text-2xl font-black text-gray-800 mt-0.5">${ingFmtQty(ing.stockQty)} <span class="text-sm font-normal text-gray-500">${escTopic(ing.defaultUnit || '')}</span></div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button type="button" id="_id_minus1" class="px-3.5 py-2 rounded-xl bg-amber-500 text-white hover:bg-amber-600 font-bold shadow-sm transition">-1</button>
+                                <button type="button" id="_id_plus1" class="px-3 py-2 rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 font-semibold transition">+1</button>
+                                <button type="button" id="_id_touch" class="px-3.5 py-2 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 font-medium shadow-sm transition">✅ 更新</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 pt-2 border-t border-gray-200/60">
+                            <input id="_id_setqty" type="number" step="0.01" min="0" value="${ingFmtQty(ing.stockQty)}" class="w-28 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white" placeholder="直接改数量">
+                            <button type="button" id="_id_applyqty" class="px-2.5 py-1.5 text-xs rounded-lg bg-gray-800 text-white hover:bg-gray-700">设置数量并更新</button>
+                            <button type="button" id="_id_clearqty" class="text-xs text-gray-400 hover:text-gray-600 ml-auto">改为不计数量</button>
+                        </div>` : `
+                        <div class="flex items-center justify-between gap-3 flex-wrap">
+                            <div class="text-xs text-gray-500">该食材未设置具体数量，点击右侧按钮记录本次更新日期</div>
+                            <button type="button" id="_id_touch" class="px-4 py-2 rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 font-medium shadow-sm transition shrink-0">✅ 更新（记录今日）</button>
+                        </div>
+                        <div class="flex items-center gap-2 pt-2 border-t border-gray-200/60">
+                            <input id="_id_setqty" type="number" step="0.01" min="0" placeholder="若想按数量跟踪，输入余量..." class="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white">
+                            <button type="button" id="_id_applyqty" class="px-3 py-1.5 text-xs rounded-lg bg-white border border-gray-200 text-gray-700 hover:bg-gray-100 shrink-0">启用数量跟踪</button>
+                        </div>`}
+                    </div>
+
+                    <!-- 2. 冰箱冷藏 / 冷冻 快捷勾选 -->
+                    <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5">
+                        <div class="text-xs font-semibold text-gray-600 mb-2">🧊 存放方式（放入冰箱请勾选，再次点击可取消）</div>
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <button type="button" data-id-storage="refrigerated" class="px-3 py-2.5 rounded-xl border text-sm font-medium flex items-center justify-center gap-2 transition ${ing.storageType === 'refrigerated' ? 'bg-sky-500 text-white border-sky-500 shadow-sm' : 'bg-white text-gray-600 border-gray-200 hover:border-sky-300'}">
+                                <span>❄️</span><span>冰箱冷藏</span>${ing.storageType === 'refrigerated' ? '<span>✓</span>' : ''}
+                            </button>
+                            <button type="button" data-id-storage="frozen" class="px-3 py-2.5 rounded-xl border text-sm font-medium flex items-center justify-center gap-2 transition ${ing.storageType === 'frozen' ? 'bg-indigo-500 text-white border-indigo-500 shadow-sm' : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-300'}">
+                                <span>🧊</span><span>冰箱冷冻</span>${ing.storageType === 'frozen' ? '<span>✓</span>' : ''}
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 3. 保质期（支持直接选到期日 OR 生产日期 + 月数如 12/18/24个月） -->
+                    <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5 space-y-2.5">
+                        <div class="flex items-center justify-between gap-2 flex-wrap">
+                            <div class="text-xs font-semibold text-gray-600">📅 保质期（到期前 7 天自动首页提醒）</div>
+                            ${ingExpiryBadge(ing)}
+                        </div>
+                        <div class="inline-flex bg-white p-0.5 rounded-lg border border-gray-200 text-[11px]">
+                            <button type="button" data-id-expmode="date" class="px-2.5 py-1 rounded-md font-medium transition bg-emerald-500 text-white">指定到期日</button>
+                            <button type="button" data-id-expmode="months" class="px-2.5 py-1 rounded-md font-medium transition text-gray-600">按月数计算 (12/18/24个月)</button>
+                        </div>
+                        <div id="_id_exp_pane_date" class="space-y-2">
+                            <div class="flex items-center gap-2">
+                                <input id="_id_exp" type="date" value="${ingTsToDateInput(ing.expiresAt)}" class="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white">
+                                <button type="button" id="_id_apply_exp" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 font-medium shrink-0">保存</button>
+                                ${ing.expiresAt ? `<button type="button" id="_id_clear_exp" class="px-2.5 py-1.5 text-xs rounded-lg bg-white border border-gray-200 text-gray-500 hover:bg-gray-100 shrink-0">清除</button>` : ''}
+                            </div>
+                            <div class="flex flex-wrap gap-1.5">
+                                ${[7, 15, 30, 90].map(d => `<button type="button" data-id-exp-add="${d}" class="px-2 py-0.5 text-[11px] rounded-full bg-white border border-gray-200 text-gray-600 hover:border-emerald-400">+${d}天</button>`).join('')}
+                            </div>
+                        </div>
+                        <div id="_id_exp_pane_months" class="hidden space-y-2">
+                            <div class="flex items-center gap-2">
+                                <span class="text-[11px] text-gray-500 shrink-0">生产日期</span>
+                                <input id="_id_mfg_date" type="date" value="${ingTsToDateInput(Date.now())}" class="flex-1 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white">
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                ${[3, 6, 12, 18, 24, 36].map(m => `<button type="button" data-id-exp-months="${m}" class="px-2.5 py-1 text-xs rounded-lg bg-white border border-gray-200 text-gray-700 hover:border-emerald-400 hover:text-emerald-700 font-medium">${m}个月</button>`).join('')}
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <input id="_id_custom_months" type="number" min="1" max="120" placeholder="自定义月数" class="w-28 px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white">
+                                <span class="text-xs text-gray-400">个月</span>
+                                <button type="button" id="_id_apply_months" class="px-3 py-1.5 text-xs rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 font-medium shrink-0">计算并保存</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 4. 更新提醒周期（7天 / 15天 / 30天 / 自定义） -->
+                    <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5 space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <div class="text-xs font-semibold text-gray-600">⏰ 消耗提醒周期（超期未更新将在首页仪表盘提醒）</div>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            ${ING_REMINDER_PRESETS.map(d => {
+                                const active = Number(ing.reminderDays || 0) === d;
+                                const label = d === 0 ? '不提醒' : `${d} 天`;
+                                return `<button type="button" data-id-cycle="${d}" class="px-3 py-1.5 rounded-xl text-xs font-medium border transition ${active ? 'bg-emerald-500 text-white border-emerald-500 shadow-sm' : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-300'}">${label}</button>`;
+                            }).join('')}
+                            <div class="inline-flex items-center gap-1 ml-auto">
+                                <input id="_id_custom_cycle" type="number" min="1" max="365" value="${!ING_REMINDER_PRESETS.includes(Number(ing.reminderDays || 0)) ? ing.reminderDays : ''}" placeholder="自定义天数" class="w-24 px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white">
+                                <button type="button" id="_id_apply_cycle" class="px-2 py-1 text-xs rounded-lg bg-white border border-gray-200 hover:bg-gray-100 text-gray-600">应用</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    ${ing.note ? `<div class="text-xs text-gray-600 bg-amber-50/60 border border-amber-100 rounded-xl px-3 py-2">📝 ${escTopic(ing.note)}</div>` : ''}
+
+                    ${imgs.length ? `
+                    <div>
+                        <div class="text-xs text-gray-400 mb-1.5">📷 图片</div>
+                        <div class="flex flex-wrap gap-2">
+                            ${imgs.map(p => `<img src="${mediaUrl(p)}" class="w-20 h-20 object-cover rounded-xl border border-gray-200">`).join('')}
+                        </div>
+                    </div>` : ''}
+
+                    ${relatedPur.length ? `
+                    <div>
+                        <div class="text-xs text-gray-400 mb-1.5">🛒 最近采购记录</div>
+                        <div class="space-y-1.5">
+                            ${relatedPur.map(p => `
+                            <div class="flex items-center justify-between text-xs bg-gray-50 rounded-lg px-3 py-2">
+                                <span class="text-gray-600">${ingFmtDate(p.purchaseDate)} · ${p.quantity} ${escTopic(p.unit || '')}${p.place ? ' · ' + escTopic(p.place) : ''}</span>
+                                <span class="font-semibold text-emerald-600">¥${Number(p.totalPrice || 0).toFixed(2)}</span>
+                            </div>`).join('')}
+                        </div>
+                    </div>` : ''}
+                </div>
+
+                <!-- 底部操作 -->
+                <div class="px-5 py-3.5 border-t border-gray-100 bg-gray-50 flex items-center justify-between shrink-0">
+                    <button type="button" id="_id_del" class="px-3 py-1.5 text-xs rounded-lg text-rose-500 hover:bg-rose-50">🗑️ 删除</button>
+                    <div class="flex gap-2">
+                        <button type="button" id="_id_edit" class="px-4 py-1.5 text-xs rounded-xl border border-gray-200 bg-white text-gray-700 hover:bg-gray-100 font-medium">✏️ 编辑资料</button>
+                        <button type="button" id="_id_done" class="px-4 py-1.5 text-xs rounded-xl bg-gray-800 text-white hover:bg-gray-700 font-medium">完成</button>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+
+        const showMsg = txt => {
+            const el = $('#_id_toast');
+            if (!el) return;
+            el.textContent = txt;
+            el.classList.remove('hidden');
+        };
+        const doUpdate = async (payload, tip) => {
+            try {
+                const updated = await api('POST', `/api/diet/ingredients/${ing.id}/update`, payload);
+                ing = updated;
+                if (window.__dashCache) window.__dashCache.at = 0;
+                // 同步回当前列表内存，关闭弹窗后列表立即可见
+                const idx = allIngredients.findIndex(x => Number(x.id) === Number(ing.id));
+                if (idx >= 0) allIngredients[idx] = updated;
+                renderModal();
+                showMsg(tip);
+            } catch (err) {
+                alert('更新失败：' + (err.message || err));
+            }
+        };
+
+        const closeAndRefresh = () => {
+            root.innerHTML = '';
+            renderIngredients();
+        };
+        $('#_ing_detail_bd').onclick = closeAndRefresh;
+        $('#_id_close').onclick = closeAndRefresh;
+        $('#_id_done').onclick = closeAndRefresh;
+
+        const minusBtn = $('#_id_minus1');
+        if (minusBtn) minusBtn.onclick = () => doUpdate({ delta: -1 }, '✅ 数量 -1，已记录今日更新');
+        const plusBtn = $('#_id_plus1');
+        if (plusBtn) plusBtn.onclick = () => doUpdate({ delta: 1 }, '✅ 数量 +1，已记录今日更新');
+        const touchBtn = $('#_id_touch');
+        if (touchBtn) touchBtn.onclick = () => doUpdate({ touchTime: true }, '✅ 已记录今日更新日期');
+        const applyQtyBtn = $('#_id_applyqty');
+        if (applyQtyBtn) {
+            applyQtyBtn.onclick = () => {
+                const raw = ($('#_id_setqty').value || '').trim();
+                if (raw === '') return alert('请输入数量');
+                const n = Number(raw);
+                if (!isFinite(n) || n < 0) return alert('请输入有效非负数字');
+                doUpdate({ stockQty: n, touchTime: true }, '✅ 已更新库存数量');
+            };
+        }
+        const clearQtyBtn = $('#_id_clearqty');
+        if (clearQtyBtn) clearQtyBtn.onclick = () => doUpdate({ stockQty: -1, touchTime: false }, '✅ 已切换为不计数量模式');
+
+        $$('[data-id-storage]', root).forEach(btn => {
+            btn.onclick = () => {
+                const target = btn.dataset.idStorage;
+                const next = ing.storageType === target ? '' : target;
+                doUpdate({ storageType: next, touchTime: false }, next === 'refrigerated' ? '❄️ 已标记冰箱冷藏' : next === 'frozen' ? '🧊 已标记冰箱冷冻' : '✅ 已取消冰箱标记');
+            };
+        });
+
+        $$('[data-id-cycle]', root).forEach(btn => {
+            btn.onclick = () => {
+                const d = Number(btn.dataset.idCycle || 0);
+                doUpdate({ reminderDays: d, touchTime: false }, d > 0 ? `⏰ 已设为每 ${d} 天提醒` : '✅ 已关闭提醒');
+            };
+        });
+        const applyCycleBtn = $('#_id_apply_cycle');
+        if (applyCycleBtn) {
+            applyCycleBtn.onclick = () => {
+                const d = parseInt($('#_id_custom_cycle').value || '0', 10);
+                if (!d || d < 1) return alert('请输入大于 0 的天数');
+                doUpdate({ reminderDays: d, touchTime: false }, `⏰ 已设为每 ${d} 天提醒`);
+            };
+        }
+
+        const applyExpBtn = $('#_id_apply_exp');
+        if (applyExpBtn) {
+            applyExpBtn.onclick = () => {
+                const ts = ingDateInputToTs($('#_id_exp').value);
+                doUpdate({ expiresAt: ts, touchTime: false }, ts ? '📅 已保存保质期' : '✅ 已清除保质期');
+            };
+        }
+        const clearExpBtn = $('#_id_clear_exp');
+        if (clearExpBtn) {
+            clearExpBtn.onclick = () => doUpdate({ expiresAt: 0, touchTime: false }, '✅ 已清除保质期');
+        }
+        $$('[data-id-exp-add]', root).forEach(btn => {
+            btn.onclick = () => {
+                const addDays = Number(btn.dataset.idExpAdd || 0);
+                const ts = Date.now() + addDays * 86400000;
+                doUpdate({ expiresAt: ts, touchTime: false }, `📅 已设保质期至 ${ingFmtDate(ts)}`);
+            };
+        });
+        $$('[data-id-expmode]', root).forEach(btn => {
+            btn.onclick = () => {
+                const mode = btn.dataset.idExpmode;
+                $$('[data-id-expmode]', root).forEach(b => {
+                    b.className = 'px-2.5 py-1 rounded-md font-medium transition ' + (b === btn ? 'bg-emerald-500 text-white' : 'text-gray-600');
+                });
+                $('#_id_exp_pane_date').classList.toggle('hidden', mode !== 'date');
+                $('#_id_exp_pane_months').classList.toggle('hidden', mode !== 'months');
+            };
+        });
+        $$('[data-id-exp-months]', root).forEach(btn => {
+            btn.onclick = () => {
+                const m = Number(btn.dataset.idExpMonths || 0);
+                const mfg = $('#_id_mfg_date').value;
+                const ts = ingAddMonthsTs(mfg, m);
+                if (ts) doUpdate({ expiresAt: ts, touchTime: false }, `📅 ${m}个月 → 保质期至 ${ingFmtDate(ts)}`);
+            };
+        });
+        const applyMonthsBtn = $('#_id_apply_months');
+        if (applyMonthsBtn) {
+            applyMonthsBtn.onclick = () => {
+                const m = parseInt($('#_id_custom_months').value || '0', 10);
+                if (!m || m < 1) return alert('请输入大于 0 的月数');
+                const mfg = $('#_id_mfg_date').value;
+                const ts = ingAddMonthsTs(mfg, m);
+                if (ts) doUpdate({ expiresAt: ts, touchTime: false }, `📅 ${m}个月 → 保质期至 ${ingFmtDate(ts)}`);
+            };
+        }
+
+        $('#_id_edit').onclick = () => openIngredientForm(ing, allIngredients);
+        $('#_id_del').onclick = async () => {
+            if (!confirm(`确定删除「${ing.name}」吗？`)) return;
+            await api('DELETE', `/api/diet/ingredients/${ing.id}`);
+            if (window.__dashCache) window.__dashCache.at = 0;
+            closeAndRefresh();
+        };
+    };
+
+    renderModal();
+}
+
 // ========== 食材表单 ==========
 function openIngredientForm(existing, allIngredients) {
     const isEdit = !!existing;
-    const i = existing || { name:'', category:'其他', defaultUnit:'g', note:'', imageUris:'' };
+    const i = existing || { name:'', category:'其他', defaultUnit:'g', note:'', imageUris:'', stockQty:-1, reminderDays:0, storageType:'', expiresAt:0 };
     const imagePaths = String(i.imageUris || '').split('\n').filter(s=>s.trim());
+    let selStorage = i.storageType || '';
+    let selReminder = Number(i.reminderDays || 0);
     const root = $('#modalRoot');
     root.innerHTML = `
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" id="_if">
-        <div class="bg-white rounded-2xl w-full max-w-md p-5">
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto" id="_if">
+        <div class="bg-white rounded-2xl w-full max-w-md p-5 max-h-[92vh] overflow-y-auto">
             <h3 class="text-lg font-bold mb-4">${isEdit ? '编辑食材' : '新增食材'}</h3>
             <div class="space-y-3">
                 <div>
                     <label class="text-xs text-gray-500">名称 *</label>
-                    <input id="_if_name" value="${i.name}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm focus:border-emerald-500 focus:outline-none" placeholder="如：五花肉">
+                    <input id="_if_name" value="${escTopic(i.name)}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm focus:border-emerald-500 focus:outline-none" placeholder="如：五花肉">
                 </div>
-                <div class="grid grid-cols-2 gap-3">
+                <div class="grid grid-cols-3 gap-2.5">
                     <div>
                         <label class="text-xs text-gray-500">分类</label>
-                        <select id="_if_cat" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                        <select id="_if_cat" class="w-full mt-1 px-2.5 py-2 border rounded-lg text-sm bg-white">
                             ${INGREDIENT_CATEGORIES.map(c => `<option ${c===i.category?'selected':''}>${c}</option>`).join('')}
                         </select>
                     </div>
                     <div>
                         <label class="text-xs text-gray-500">默认单位</label>
-                        <select id="_if_unit" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm">
+                        <select id="_if_unit" class="w-full mt-1 px-2.5 py-2 border rounded-lg text-sm bg-white">
                             ${INGREDIENT_UNITS.map(u => `<option ${u===i.defaultUnit?'selected':''}>${u}</option>`).join('')}
                         </select>
+                    </div>
+                    <div>
+                        <label class="text-xs text-gray-500">当前数量(可选)</label>
+                        <input id="_if_qty" type="number" step="0.01" min="0" value="${Number(i.stockQty) >= 0 ? ingFmtQty(i.stockQty) : ''}" placeholder="不计数量" class="w-full mt-1 px-2.5 py-2 border rounded-lg text-sm">
+                    </div>
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500 block mb-1">存放方式（冰箱食物请勾选）</label>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button type="button" data-if-storage="refrigerated" class="px-3 py-2 rounded-lg border text-xs font-medium transition ${selStorage==='refrigerated' ? 'bg-sky-500 text-white border-sky-500' : 'bg-white text-gray-600 border-gray-200 hover:border-sky-300'}">❄️ 冰箱冷藏</button>
+                        <button type="button" data-if-storage="frozen" class="px-3 py-2 rounded-lg border text-xs font-medium transition ${selStorage==='frozen' ? 'bg-indigo-500 text-white border-indigo-500' : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-300'}">🧊 冰箱冷冻</button>
+                    </div>
+                </div>
+                <div class="rounded-xl border border-gray-100 bg-gray-50/70 p-3 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <label class="text-xs text-gray-600 font-medium">📅 保质期（可选，临期 7 天内首页提醒）</label>
+                        <div class="inline-flex bg-white p-0.5 rounded-lg border border-gray-200 text-[11px]">
+                            <button type="button" data-if-expmode="date" class="px-2 py-0.5 rounded font-medium bg-emerald-500 text-white">到期日</button>
+                            <button type="button" data-if-expmode="months" class="px-2 py-0.5 rounded font-medium text-gray-600">按月数</button>
+                        </div>
+                    </div>
+                    <div id="_if_exp_pane_date">
+                        <input id="_if_exp" type="date" value="${ingTsToDateInput(i.expiresAt)}" class="w-full px-3 py-1.5 border rounded-lg text-sm bg-white">
+                    </div>
+                    <div id="_if_exp_pane_months" class="hidden space-y-2">
+                        <div class="flex items-center gap-2">
+                            <span class="text-[11px] text-gray-500 shrink-0">生产日期</span>
+                            <input id="_if_mfg_date" type="date" value="${ingTsToDateInput(Date.now())}" class="flex-1 px-2.5 py-1.5 border rounded-lg text-xs bg-white">
+                        </div>
+                        <div class="flex flex-wrap gap-1.5">
+                            ${[3, 6, 12, 18, 24, 36].map(m => `<button type="button" data-if-exp-months="${m}" class="px-2 py-1 text-xs rounded-lg bg-white border border-gray-200 text-gray-700 hover:border-emerald-400">${m}个月</button>`).join('')}
+                            <input id="_if_custom_months" type="number" min="1" max="120" placeholder="自填月数" class="w-20 px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white">
+                        </div>
+                        <div id="_if_exp_preview" class="text-[11px] text-emerald-600 hidden"></div>
+                    </div>
+                </div>
+                <div>
+                    <label class="text-xs text-gray-500 block mb-1">更新提醒周期（超期将在首页仪表盘提醒）</label>
+                    <div class="flex flex-wrap gap-1.5">
+                        ${ING_REMINDER_PRESETS.map(d => `
+                        <button type="button" data-if-cycle="${d}" class="px-3 py-1.5 rounded-lg border text-xs font-medium transition ${selReminder===d ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-300'}">${d===0 ? '不提醒' : d + '天'}</button>`).join('')}
                     </div>
                 </div>
                 <div>
                     <label class="text-xs text-gray-500">备注</label>
-                    <input id="_if_note" value="${i.note||''}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="可选">
+                    <input id="_if_note" value="${escTopic(i.note||'')}" class="w-full mt-1 px-3 py-2 border rounded-lg text-sm" placeholder="可选">
                 </div>
                 <div>
                     <label class="text-xs text-gray-500">图片（可选，支持多张）</label>
@@ -2873,6 +3640,60 @@ function openIngredientForm(existing, allIngredients) {
         </div>
     </div>`;
     const close = () => root.innerHTML = '';
+    const refreshStorageBtns = () => {
+        $$('[data-if-storage]', root).forEach(b => {
+            const st = b.dataset.ifStorage;
+            const on = selStorage === st;
+            b.className = 'px-3 py-2 rounded-lg border text-xs font-medium transition ' + (on
+                ? (st === 'refrigerated' ? 'bg-sky-500 text-white border-sky-500' : 'bg-indigo-500 text-white border-indigo-500')
+                : 'bg-white text-gray-600 border-gray-200 hover:border-gray-400');
+        });
+    };
+    const refreshCycleBtns = () => {
+        $$('[data-if-cycle]', root).forEach(b => {
+            const d = Number(b.dataset.ifCycle || 0);
+            b.className = 'px-3 py-1.5 rounded-lg border text-xs font-medium transition ' + (selReminder === d
+                ? 'bg-emerald-500 text-white border-emerald-500'
+                : 'bg-white text-gray-600 border-gray-200 hover:border-emerald-300');
+        });
+    };
+    $$('[data-if-storage]', root).forEach(b => {
+        b.onclick = () => { selStorage = (selStorage === b.dataset.ifStorage) ? '' : b.dataset.ifStorage; refreshStorageBtns(); };
+    });
+    $$('[data-if-cycle]', root).forEach(b => {
+        b.onclick = () => { selReminder = Number(b.dataset.ifCycle || 0); refreshCycleBtns(); };
+    });
+    const setFormExpMonths = m => {
+        const ts = ingAddMonthsTs($('#_if_mfg_date').value, m);
+        if (!ts) return;
+        $('#_if_exp').value = ingTsToDateInput(ts);
+        const pv = $('#_if_exp_preview');
+        pv.textContent = `✅ 已换算：${m}个月 → 到期日 ${ingFmtDate(ts)}`;
+        pv.classList.remove('hidden');
+    };
+    $$('[data-if-expmode]', root).forEach(btn => {
+        btn.onclick = () => {
+            const mode = btn.dataset.ifExpmode;
+            $$('[data-if-expmode]', root).forEach(b => {
+                b.className = 'px-2 py-0.5 rounded font-medium ' + (b === btn ? 'bg-emerald-500 text-white' : 'text-gray-600');
+            });
+            $('#_if_exp_pane_date').classList.toggle('hidden', mode !== 'date');
+            $('#_if_exp_pane_months').classList.toggle('hidden', mode !== 'months');
+        };
+    });
+    $$('[data-if-exp-months]', root).forEach(btn => {
+        btn.onclick = () => {
+            const m = Number(btn.dataset.ifExpMonths || 0);
+            $('#_if_custom_months').value = m;
+            setFormExpMonths(m);
+        };
+    });
+    const recalcFormMonths = () => {
+        const m = parseInt($('#_if_custom_months').value || '0', 10);
+        if (m > 0) setFormExpMonths(m);
+    };
+    $('#_if_custom_months').oninput = recalcFormMonths;
+    $('#_if_mfg_date').onchange = recalcFormMonths;
     const renderImgs = () => {
         $('#_if_imgs').innerHTML = imagePaths.map((p,idx) => `
             <div class="relative group" style="width:72px;height:72px;">
@@ -2896,17 +3717,30 @@ function openIngredientForm(existing, allIngredients) {
     $('#_if_save').onclick = async () => {
         const name = $('#_if_name').value.trim();
         if (!name) { alert('请输入名称'); return; }
-        const body = {
-            id: isEdit ? i.id : undefined,
-            name,
-            category: $('#_if_cat').value,
-            defaultUnit: $('#_if_unit').value,
-            note: $('#_if_note').value,
-            imageUris: imagePaths.join('\n'),
-        };
-        const url = isEdit ? `/api/diet/ingredients/${i.id}` : '/api/diet/ingredients';
-        await api(isEdit ? 'PUT' : 'POST', url, body);
-        close(); renderIngredients();
+        try {
+            const rawQty = ($('#_if_qty').value || '').trim();
+            const stockQty = rawQty === '' ? -1 : (Number(rawQty) >= 0 ? Number(rawQty) : -1);
+            const body = {
+                id: isEdit ? i.id : undefined,
+                name,
+                category: $('#_if_cat').value,
+                defaultUnit: $('#_if_unit').value,
+                note: $('#_if_note').value,
+                imageUris: imagePaths.join('\n'),
+                stockQty,
+                reminderDays: selReminder,
+                storageType: selStorage,
+                expiresAt: ingDateInputToTs($('#_if_exp').value),
+            };
+            const url = isEdit ? `/api/diet/ingredients/${i.id}` : '/api/diet/ingredients';
+            await api(isEdit ? 'PUT' : 'POST', url, body);
+            if (window.__dashCache) window.__dashCache.at = 0;
+            _ingActiveTab = 'ing';
+            try { localStorage.setItem('homeserver_ing_tab', 'ing'); } catch (_) {}
+            close(); renderIngredients();
+        } catch (err) {
+            alert('保存失败：' + (err.message || err));
+        }
     };
 }
 
@@ -3011,23 +3845,28 @@ function openPurchaseForm(existing, ingredients) {
     $('#_pf_save').onclick = async () => {
         const name = $('#_pf_name').value.trim();
         if (!name) { alert('请输入食材名称'); return; }
-        const body = {
-            id: isEdit ? p.id : undefined,
-            ingredientId: isEdit ? p.ingredientId : 0,
-            ingredientName: name,
-            quantity: Number($('#_pf_qty').value) || 0,
-            unit: $('#_pf_unit').value,
-            pricePerUnit: Number($('#_pf_ppu').value) || 0,
-            totalPrice: Number($('#_pf_tp').value) || 0,
-            purchaseDate: new Date($('#_pf_date').value).getTime(),
-            expiresDate: $('#_pf_exp').value ? new Date($('#_pf_exp').value).getTime() : null,
-            place: $('#_pf_place').value,
-            note: $('#_pf_note').value,
-            imageUris: imagePaths.join('\n'),
-        };
-        const url = isEdit ? `/api/diet/purchases/${p.id}` : '/api/diet/purchases';
-        await api(isEdit ? 'PUT' : 'POST', url, body);
-        close(); renderIngredients();
+        try {
+            const body = {
+                id: isEdit ? p.id : undefined,
+                ingredientId: isEdit ? p.ingredientId : 0,
+                ingredientName: name,
+                quantity: Number($('#_pf_qty').value) || 0,
+                unit: $('#_pf_unit').value,
+                pricePerUnit: Number($('#_pf_ppu').value) || 0,
+                totalPrice: Number($('#_pf_tp').value) || 0,
+                purchaseDate: new Date($('#_pf_date').value).getTime(),
+                expiresDate: $('#_pf_exp').value ? new Date($('#_pf_exp').value).getTime() : null,
+                place: $('#_pf_place').value,
+                note: $('#_pf_note').value,
+                imageUris: imagePaths.join('\n'),
+            };
+            const url = isEdit ? `/api/diet/purchases/${p.id}` : '/api/diet/purchases';
+            await api(isEdit ? 'PUT' : 'POST', url, body);
+            _ingActiveTab = 'pur';
+            close(); renderIngredients();
+        } catch (err) {
+            alert('保存失败：' + (err.message || err));
+        }
     };
 }
 
@@ -4098,6 +4937,812 @@ async function renderMatchWatching() {
     });
 }
 
+// ========== 🧵 穿线记录 & 🎾 网球耗材购买（合并页面） ==========
+const __tennisGearState = {
+    tab: 'stringing',   // 'stringing' | 'consumables'
+    strFilter: 'all',   // 'all' | 'active' | 'archived'
+    catFilter: 'all',   // 'all' | '网球' | '网球线' | '手胶/吸汗带' | '其他配件'
+    data: null,
+};
+
+async function renderTennisGear() {
+    const view = $('#view');
+    view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
+    const data = await api('GET', '/api/tennis/gear').catch(() => ({ stringing_records: [], ball_purchase_records: [] }));
+    __tennisGearState.data = data || { stringing_records: [], ball_purchase_records: [] };
+    renderTennisGearView();
+}
+
+function renderTennisGearView() {
+    const view = $('#view');
+    const data = __tennisGearState.data || { stringing_records: [], ball_purchase_records: [] };
+    const stringingAll = data.stringing_records || [];
+    const consumablesAll = data.ball_purchase_records || [];
+    const fmtY = v => {
+        const n = Number(v || 0);
+        if (!isFinite(n)) return '¥0';
+        return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: n % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 });
+    };
+    const fmtDay = ts => {
+        if (!ts) return '-';
+        const d = new Date(Number(ts));
+        if (isNaN(d.getTime())) return '-';
+        const p = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    };
+    const unitOf = cat => ({ '网球线': '条', '手胶/吸汗带': '个', '其他配件': '件' }[cat] || '罐');
+    const catStyle = cat => ({
+        '网球': 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        '网球线': 'bg-amber-50 text-amber-700 border-amber-200',
+        '手胶/吸汗带': 'bg-blue-50 text-blue-700 border-blue-200',
+        '其他配件': 'bg-slate-100 text-slate-700 border-slate-200',
+    }[cat] || 'bg-emerald-50 text-emerald-700 border-emerald-200');
+
+    const activeTab = __tennisGearState.tab;
+
+    // 穿线记录区 HTML
+    const activeCount = stringingAll.filter(r => !r.isArchived).length;
+    const archivedCount = stringingAll.length - activeCount;
+    const strFiltered = stringingAll.filter(r => {
+        if (__tennisGearState.strFilter === 'active') return !r.isArchived;
+        if (__tennisGearState.strFilter === 'archived') return !!r.isArchived;
+        return true;
+    });
+    const totalStrPrice = strFiltered.reduce((s, r) => s + Number(r.stringPrice || 0), 0);
+    const totalSvcFee = strFiltered.reduce((s, r) => s + Number(r.serviceFee || 0), 0);
+    const totalStrCost = totalStrPrice + totalSvcFee;
+    const avgStrCost = strFiltered.length ? totalStrCost / strFiltered.length : 0;
+
+    const stringingSectionHtml = `
+    <div class="space-y-4">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">球线总计</div>
+                <div class="text-2xl font-bold text-gray-800 mt-1">${fmtY(totalStrPrice)}</div>
+                <div class="text-xs text-gray-400 mt-1">在役 ${activeCount} 条 · 已归档 ${archivedCount} 条</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">服务费总计</div>
+                <div class="text-2xl font-bold text-gray-800 mt-1">${fmtY(totalSvcFee)}</div>
+                <div class="text-xs text-gray-400 mt-1">当前展示 ${strFiltered.length} 条记录</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">穿线总费用</div>
+                <div class="text-2xl font-bold text-emerald-600 mt-1">${fmtY(totalStrCost)}</div>
+                <div class="text-xs text-gray-400 mt-1">含球线 + 穿线手工费</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">平均单次</div>
+                <div class="text-2xl font-bold text-indigo-600 mt-1">${fmtY(avgStrCost)}</div>
+                <div class="text-xs text-gray-400 mt-1">每次穿线平均花费</div>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            ${[['all', `全部 (${stringingAll.length})`], ['active', `在役 (${activeCount})`], ['archived', `已归档 (${archivedCount})`]].map(([k, label]) => `
+            <button type="button" data-gear-str-filter="${k}" class="chip ${__tennisGearState.strFilter === k ? 'chip-active' : 'chip-normal'}">${label}</button>`).join('')}
+        </div>
+
+        ${strFiltered.length === 0 ? `
+        <div class="bg-white rounded-2xl border border-gray-100 py-16 text-center text-gray-400">
+            <div class="text-4xl mb-2">🧵</div>
+            <div class="text-sm">${stringingAll.length === 0 ? '暂无穿线记录，在手机端 TennisLog 上传同步后即可在此展示' : '当前筛选下没有穿线记录'}</div>
+        </div>` : `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            ${strFiltered.map(r => {
+                const now = Date.now();
+                const endTs = r.isArchived && r.archiveDate ? Number(r.archiveDate) : now;
+                const days = Math.max(0, Math.floor((endTs - Number(r.date || now)) / 86400000));
+                const tension = r.tensionMain === r.tensionCross ? `${r.tensionMain} lbs` : `竖 ${r.tensionMain} / 横 ${r.tensionCross} lbs`;
+                const rowCost = Number(r.stringPrice || 0) + Number(r.serviceFee || 0);
+                const usage = r.usage || {};
+                const imgs = r.image_urls || [];
+                const feedbacks = r.feedbacks || [];
+                const dateRange = r.isArchived && r.archiveDate ? `${fmtDay(r.date)} 至 ${fmtDay(r.archiveDate)}` : fmtDay(r.date);
+                return `
+                <div class="bg-white rounded-2xl border ${r.isArchived ? 'border-gray-200/80 bg-gray-50/40' : 'border-emerald-200/80'} p-5 shadow-sm flex flex-col justify-between gap-3">
+                    <div>
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="font-bold text-gray-800 text-base">${escTopic(r.brand || '未知品牌')}</span>
+                                    <span class="text-sm text-gray-600 font-medium">${escTopic(r.stringName || '')}</span>
+                                    ${r.gauge ? `<span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">${escTopic(r.gauge)}</span>` : ''}
+                                    ${r.color ? `<span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">${escTopic(r.color)}</span>` : ''}
+                                </div>
+                                <div class="text-xs text-gray-500 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <span>🎾 球拍：<b>${escTopic(r.racket || '-')}</b></span>
+                                    <span>⚖️ 磅数：<b class="text-emerald-700">${escTopic(tension)}</b></span>
+                                    ${r.stringer ? `<span>🔧 穿线师：${escTopic(r.stringer)}</span>` : ''}
+                                </div>
+                            </div>
+                            <div class="text-right shrink-0">
+                                <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${r.isArchived ? 'bg-gray-200 text-gray-600' : 'bg-emerald-100 text-emerald-700'}">
+                                    ${r.isArchived ? ('已归档' + (r.archiveReason ? ' · ' + escTopic(r.archiveReason) : '')) : '在役中'}
+                                </span>
+                                <div class="text-xl font-black mt-1 ${r.isArchived ? 'text-gray-400' : (days > 30 ? 'text-amber-500' : 'text-emerald-600')}">${days}天</div>
+                                <div class="text-[11px] text-gray-400">${r.isArchived ? '服役时长' : '已穿时长'}</div>
+                            </div>
+                        </div>
+
+                        <div class="mt-3 pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div class="flex flex-wrap items-center gap-2 text-gray-500">
+                                <span>📅 ${dateRange}</span>
+                                <span class="px-2 py-0.5 rounded bg-gray-100 text-gray-600">${r.isOwnString ? '自带线' : '店里购买'}</span>
+                                <span>线 ${fmtY(r.stringPrice)} + 费 ${fmtY(r.serviceFee)} = <b class="text-gray-800">${fmtY(rowCost)}</b></span>
+                            </div>
+                            ${usage.total_minutes > 0 ? `
+                            <div class="flex items-center gap-1.5 text-emerald-700 font-medium">
+                                <span>⏱️ 已打 ${(usage.total_minutes / 60).toFixed(1)}h (${usage.sessions}场)</span>
+                                ${usage.high_minutes > 0 ? `<span class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 text-[10px]">高 ${(usage.high_minutes / 60).toFixed(1)}h</span>` : ''}
+                                ${usage.medium_minutes > 0 ? `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-600 text-[10px]">中 ${(usage.medium_minutes / 60).toFixed(1)}h</span>` : ''}
+                                ${usage.low_minutes > 0 ? `<span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-600 text-[10px]">低 ${(usage.low_minutes / 60).toFixed(1)}h</span>` : ''}
+                            </div>` : ''}
+                        </div>
+
+                        ${r.notes ? `<div class="mt-2.5 text-xs text-gray-600 bg-amber-50/60 border border-amber-100 rounded-xl px-3 py-2">📝 ${escTopic(r.notes)}</div>` : ''}
+
+                        ${feedbacks.length ? `
+                        <div class="mt-2.5 space-y-1">
+                            <div class="text-[11px] font-semibold text-gray-400">💬 使用感受 (${feedbacks.length})</div>
+                            ${feedbacks.map(fb => `
+                            <div class="text-xs text-gray-600 bg-gray-50 rounded-lg px-2.5 py-1.5 flex items-start gap-2">
+                                <span class="text-gray-400 shrink-0 font-mono">${fmtDay(fb.date)}</span>
+                                <span>${escTopic(fb.content || '')}</span>
+                            </div>`).join('')}
+                        </div>` : ''}
+                    </div>
+
+                    ${imgs.length ? `
+                    <div class="flex items-center gap-2 flex-wrap pt-1">
+                        ${imgs.map(u => `
+                        <img src="${escTopic(u)}" data-gear-img="${escTopic(u)}" loading="lazy" class="w-16 h-16 object-cover rounded-xl border border-gray-200 cursor-pointer hover:ring-2 hover:ring-emerald-400 transition">`).join('')}
+                    </div>` : ''}
+
+                    <div class="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                        ${!r.isArchived ? `<button type="button" data-gear-str-archive="${r.id}" class="text-xs px-3 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 font-medium transition">✂️ 断线 / 归档</button>` : ''}
+                        <button type="button" data-gear-str-edit="${r.id}" class="text-xs px-3 py-1 rounded-lg text-blue-600 hover:bg-blue-50 transition">✏️ 编辑</button>
+                        <button type="button" data-gear-str-del="${r.id}" class="text-xs px-2.5 py-1 rounded-lg text-rose-500 hover:bg-rose-50 transition">删除</button>
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>`}
+    </div>`;
+
+    // 耗材购买区 HTML
+    const cats = ['网球', '网球线', '手胶/吸汗带', '其他配件'];
+    const consFiltered = __tennisGearState.catFilter === 'all'
+        ? consumablesAll
+        : consumablesAll.filter(r => (r.category || '网球') === __tennisGearState.catFilter);
+    const totalConsCost = consFiltered.reduce((s, r) => s + Number(r.price || 0), 0);
+    const totalConsQty = consFiltered.reduce((s, r) => s + Number(r.cans || 0), 0);
+    const selectedUnit = __tennisGearState.catFilter === 'all' ? null : unitOf(__tennisGearState.catFilter);
+    const avgConsCost = selectedUnit
+        ? (totalConsQty > 0 ? totalConsCost / totalConsQty : 0)
+        : (consFiltered.length > 0 ? totalConsCost / consFiltered.length : 0);
+    const inStockCount = consFiltered.reduce((s, r) => {
+        const rem = r.remainingCans == null ? -1 : Number(r.remainingCans);
+        const eff = rem < 0 ? Number(r.cans || 0) : rem;
+        return s + Math.max(0, eff);
+    }, 0);
+
+    const consumablesSectionHtml = `
+    <div class="space-y-4">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">累计购买</div>
+                <div class="text-2xl font-bold text-gray-800 mt-1">${selectedUnit ? `${totalConsQty} ${selectedUnit}` : `${consFiltered.length} 笔`}</div>
+                <div class="text-xs text-gray-400 mt-1">共 ${consumablesAll.length} 笔耗材记录</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">总花费</div>
+                <div class="text-2xl font-bold text-emerald-600 mt-1">${fmtY(totalConsCost)}</div>
+                <div class="text-xs text-gray-400 mt-1">${__tennisGearState.catFilter === 'all' ? '全部耗材分类' : escTopic(__tennisGearState.catFilter)}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">${selectedUnit ? `均价 / ${selectedUnit}` : '均价 / 笔'}</div>
+                <div class="text-2xl font-bold text-indigo-600 mt-1">${fmtY(avgConsCost)}</div>
+                <div class="text-xs text-gray-400 mt-1">按当前筛选计算</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                <div class="text-xs text-gray-400">当前剩余库存</div>
+                <div class="text-2xl font-bold text-amber-600 mt-1">${inStockCount} <span class="text-sm font-normal text-gray-400">${selectedUnit || '件'}</span></div>
+                <div class="text-xs text-gray-400 mt-1">未标库存的记录按满库存计</div>
+            </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-gear-cat-filter="all" class="chip ${__tennisGearState.catFilter === 'all' ? 'chip-active' : 'chip-normal'}">全部 (${consumablesAll.length})</button>
+            ${cats.map(cat => {
+                const cnt = consumablesAll.filter(r => (r.category || '网球') === cat).length;
+                return `<button type="button" data-gear-cat-filter="${escTopic(cat)}" class="chip ${__tennisGearState.catFilter === cat ? 'chip-active' : 'chip-normal'}">${escTopic(cat)} (${cnt})</button>`;
+            }).join('')}
+        </div>
+
+        ${consFiltered.length === 0 ? `
+        <div class="bg-white rounded-2xl border border-gray-100 py-16 text-center text-gray-400">
+            <div class="text-4xl mb-2">🎾</div>
+            <div class="text-sm">${consumablesAll.length === 0 ? '暂无耗材购买记录，在手机端 TennisLog 上传同步后即可在此展示' : '该分类下暂无购买记录'}</div>
+        </div>` : `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            ${consFiltered.map(r => {
+                const cat = r.category || '网球';
+                const unit = unitOf(cat);
+                const qty = Number(r.cans || 0);
+                const price = Number(r.price || 0);
+                const unitPrice = qty > 0 ? price / qty : 0;
+                const rem = r.remainingCans == null ? -1 : Number(r.remainingCans);
+                const stockBadge = rem === 0
+                    ? '<span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-400">已用完</span>'
+                    : (rem > 0
+                        ? `<span class="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">余 ${rem}/${qty} ${unit}</span>`
+                        : `<span class="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600">库存 ${qty} ${unit}</span>`);
+                const specs = [];
+                specs.push(`${qty} ${unit}`);
+                if (cat === '网球' && r.ballsPerCan) specs.push(`${r.ballsPerCan}粒/罐`);
+                if (cat === '网球线' && r.gauge) specs.push(r.gauge);
+                if (cat === '网球线' && r.stringType) specs.push(r.stringType);
+                const imgs = r.image_urls || [];
+                return `
+                <div class="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm flex flex-col justify-between gap-3">
+                    <div>
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-xs px-2 py-0.5 rounded-full border font-medium ${catStyle(cat)}">${escTopic(cat)}</span>
+                                    <span class="font-bold text-gray-800 text-base">${escTopic(r.brand || '')} ${escTopic(r.name || '')}</span>
+                                </div>
+                                <div class="text-xs text-gray-500 mt-1.5 flex flex-wrap items-center gap-2">
+                                    <span>📦 ${escTopic(specs.join(' · '))}</span>
+                                    ${r.channel ? `<span>🛒 ${escTopic(r.channel)}</span>` : ''}
+                                    <span>📅 ${fmtDay(r.date)}</span>
+                                </div>
+                            </div>
+                            <div class="text-right shrink-0">
+                                <div class="text-lg font-bold text-rose-600">${fmtY(price)}</div>
+                                ${qty > 0 ? `<div class="text-[11px] text-gray-400">${fmtY(unitPrice)}/${unit}</div>` : ''}
+                                <div class="mt-1">${stockBadge}</div>
+                            </div>
+                        </div>
+                        ${r.notes ? `<div class="mt-2.5 text-xs text-gray-600 bg-gray-50 rounded-xl px-3 py-2">📝 ${escTopic(r.notes)}</div>` : ''}
+                    </div>
+                    ${imgs.length ? `
+                    <div class="flex items-center gap-2 flex-wrap pt-1">
+                        ${imgs.map(u => `
+                        <img src="${escTopic(u)}" data-gear-img="${escTopic(u)}" loading="lazy" class="w-16 h-16 object-cover rounded-xl border border-gray-200 cursor-pointer hover:ring-2 hover:ring-emerald-400 transition">`).join('')}
+                    </div>` : ''}
+
+                    <div class="flex items-center justify-end gap-2 pt-2 border-t border-gray-100">
+                        <button type="button" data-gear-cons-edit="${r.id}" class="text-xs px-3 py-1 rounded-lg text-blue-600 hover:bg-blue-50 transition">✏️ 编辑</button>
+                        <button type="button" data-gear-cons-del="${r.id}" class="text-xs px-2.5 py-1 rounded-lg text-rose-500 hover:bg-rose-50 transition">删除</button>
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>`}
+    </div>`;
+
+    view.innerHTML = `
+    <div class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h1 class="text-2xl font-bold text-gray-800">🧵 穿线 & 耗材</h1>
+                <p class="text-xs text-gray-400 mt-1">与手机端 TennisLog 双向同步的穿线记录与网球耗材购买记录（自动关联约球使用时长）</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">
+                <div class="inline-flex bg-white p-1 rounded-xl border border-gray-200 shadow-sm">
+                    <button type="button" data-gear-tab="stringing" class="px-4 py-1.5 text-sm rounded-lg font-medium transition ${activeTab === 'stringing' ? 'bg-emerald-500 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-50'}">
+                        🧵 穿线记录 (${stringingAll.length})
+                    </button>
+                    <button type="button" data-gear-tab="consumables" class="px-4 py-1.5 text-sm rounded-lg font-medium transition ${activeTab === 'consumables' ? 'bg-emerald-500 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-50'}">
+                        🎾 耗材购买 (${consumablesAll.length})
+                    </button>
+                </div>
+                <button type="button" id="gearBtnAdd" class="px-4 py-2 text-sm rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 font-medium shadow-sm transition">
+                    ${activeTab === 'stringing' ? '➕ 新增穿线' : '➕ 新增耗材'}
+                </button>
+            </div>
+        </div>
+
+        ${activeTab === 'stringing' ? stringingSectionHtml : consumablesSectionHtml}
+    </div>`;
+
+    $$('[data-gear-tab]').forEach(btn => {
+        btn.onclick = () => {
+            __tennisGearState.tab = btn.dataset.gearTab;
+            renderTennisGearView();
+        };
+    });
+    $$('[data-gear-str-filter]').forEach(btn => {
+        btn.onclick = () => {
+            __tennisGearState.strFilter = btn.dataset.gearStrFilter;
+            renderTennisGearView();
+        };
+    });
+    $$('[data-gear-cat-filter]').forEach(btn => {
+        btn.onclick = () => {
+            __tennisGearState.catFilter = btn.dataset.gearCatFilter;
+            renderTennisGearView();
+        };
+    });
+    const addBtn = $('#gearBtnAdd');
+    if (addBtn) {
+        addBtn.onclick = () => {
+            if (__tennisGearState.tab === 'stringing') openStringingEditorModal(null);
+            else openConsumableEditorModal(null);
+        };
+    }
+    $$('[data-gear-str-archive]').forEach(btn => {
+        btn.onclick = () => {
+            const id = Number(btn.dataset.gearStrArchive);
+            const rec = stringingAll.find(x => Number(x.id) === id);
+            if (rec) openStringingArchiveModal(rec);
+        };
+    });
+    $$('[data-gear-str-edit]').forEach(btn => {
+        btn.onclick = () => {
+            const id = Number(btn.dataset.gearStrEdit);
+            const rec = stringingAll.find(x => Number(x.id) === id);
+            if (rec) openStringingEditorModal(rec);
+        };
+    });
+    $$('[data-gear-str-del]').forEach(btn => {
+        btn.onclick = async () => {
+            const id = Number(btn.dataset.gearStrDel);
+            if (!confirm('确定要删除这条穿线记录吗？')) return;
+            try {
+                await api('DELETE', '/api/tennis/gear/stringing/' + id);
+                await renderTennisGear();
+            } catch (e) {
+                alert('删除失败：' + e.message);
+            }
+        };
+    });
+    $$('[data-gear-cons-edit]').forEach(btn => {
+        btn.onclick = () => {
+            const id = Number(btn.dataset.gearConsEdit);
+            const rec = consumablesAll.find(x => Number(x.id) === id);
+            if (rec) openConsumableEditorModal(rec);
+        };
+    });
+    $$('[data-gear-cons-del]').forEach(btn => {
+        btn.onclick = async () => {
+            const id = Number(btn.dataset.gearConsDel);
+            if (!confirm('确定要删除这条耗材购买记录吗？')) return;
+            try {
+                await api('DELETE', '/api/tennis/gear/consumables/' + id);
+                await renderTennisGear();
+            } catch (e) {
+                alert('删除失败：' + e.message);
+            }
+        };
+    });
+    $$('[data-gear-img]').forEach(img => {
+        img.onclick = () => {
+            const url = img.dataset.gearImg;
+            const ov = document.createElement('div');
+            ov.className = 'fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4 cursor-pointer';
+            ov.innerHTML = `<img src="${escTopic(url)}" class="max-w-[92vw] max-h-[90vh] object-contain rounded-xl shadow-2xl">`;
+            ov.onclick = () => ov.remove();
+            document.body.appendChild(ov);
+        };
+    });
+}
+
+function gearTsToDateInput(ts) {
+    const d = ts ? new Date(Number(ts)) : new Date();
+    if (isNaN(d.getTime())) return gearTsToDateInput(Date.now());
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function gearDateInputToTs(str) {
+    if (!str) return Date.now();
+    const d = new Date(str + 'T12:00:00');
+    return isNaN(d.getTime()) ? Date.now() : d.getTime();
+}
+
+// 快捷归档弹窗（断线了 / 要换线 + 归档日期）
+function openStringingArchiveModal(rec) {
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                <div>
+                    <h3 class="font-bold text-gray-800 text-lg">✂️ 归档穿线记录</h3>
+                    <div class="text-xs text-gray-400 mt-0.5">${escTopic(rec.brand || '')} ${escTopic(rec.stringName || '')} · ${escTopic(rec.racket || '')}</div>
+                </div>
+                <button type="button" id="gearArchClose" class="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-500 text-lg flex items-center justify-center">×</button>
+            </div>
+            <div class="p-5 space-y-4 text-sm">
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">断线 / 换线日期</label>
+                    <input id="gearArchDate" type="date" value="${gearTsToDateInput(Date.now())}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1.5">归档原因</label>
+                    <div class="flex flex-wrap gap-2 mb-2">
+                        <button type="button" data-arch-preset="断线了" class="chip chip-active">💥 断线了</button>
+                        <button type="button" data-arch-preset="要换线" class="chip chip-normal">🔄 要换线</button>
+                        <button type="button" data-arch-preset="掉磅剪线" class="chip chip-normal">✂️ 掉磅剪线</button>
+                    </div>
+                    <input id="gearArchReason" value="断线了" placeholder="可输入自定义原因" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                </div>
+            </div>
+            <div class="px-5 py-3.5 border-t border-gray-100 bg-gray-50 flex items-center justify-end gap-2">
+                <button type="button" id="gearArchCancel" class="px-4 py-2 text-sm rounded-xl border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">取消</button>
+                <button type="button" id="gearArchSave" class="px-5 py-2 text-sm rounded-xl bg-amber-500 text-white hover:bg-amber-600 font-medium shadow-sm">确认归档</button>
+            </div>
+        </div>
+    </div>`;
+
+    const close = () => { root.innerHTML = ''; };
+    $('#gearArchClose').onclick = close;
+    $('#gearArchCancel').onclick = close;
+    $$('[data-arch-preset]', root).forEach(btn => {
+        btn.onclick = () => {
+            $('#gearArchReason').value = btn.dataset.archPreset;
+            $$('[data-arch-preset]', root).forEach(b => b.className = b === btn ? 'chip chip-active' : 'chip chip-normal');
+        };
+    });
+    $('#gearArchSave').onclick = async () => {
+        const btn = $('#gearArchSave');
+        btn.disabled = true;
+        btn.textContent = '保存中...';
+        try {
+            const reason = ($('#gearArchReason').value || '').trim() || '断线了';
+            const archiveDate = gearDateInputToTs($('#gearArchDate').value);
+            await api('PUT', '/api/tennis/gear/stringing/' + rec.id, {
+                isArchived: true,
+                archiveReason: reason,
+                archiveDate,
+            });
+            close();
+            await renderTennisGear();
+        } catch (e) {
+            alert('保存失败：' + e.message);
+            btn.disabled = false;
+            btn.textContent = '确认归档';
+        }
+    };
+}
+
+// 穿线记录完整新增/编辑弹窗（含状态切换、断线/换线日期与使用感受）
+function openStringingEditorModal(rec) {
+    const isEdit = Boolean(rec && rec.id);
+    const allStr = (__tennisGearState.data && __tennisGearState.data.stringing_records) || [];
+    const brands = [...new Set(allStr.map(x => x.brand).filter(Boolean))];
+    const names = [...new Set(allStr.map(x => x.stringName).filter(Boolean))];
+    const rackets = [...new Set(allStr.map(x => x.racket).filter(Boolean))];
+    const stringers = [...new Set(allStr.map(x => x.stringer).filter(Boolean))];
+    const feedbacks = rec && Array.isArray(rec.feedbacks) ? rec.feedbacks.map(f => ({ date: Number(f.date || Date.now()), content: String(f.content || '') })) : [];
+
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4 overflow-y-auto">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+                <h3 class="font-bold text-gray-800 text-lg">${isEdit ? '✏️ 编辑穿线记录' : '➕ 新增穿线记录'}</h3>
+                <button type="button" id="strEdClose" class="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-500 text-lg flex items-center justify-center">×</button>
+            </div>
+            <div class="p-5 overflow-y-auto space-y-4 text-sm">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">穿线日期</label>
+                        <input id="strEdDate" type="date" value="${gearTsToDateInput(rec && rec.date)}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">球线品牌</label>
+                        <input id="strEdBrand" list="strBrandList" value="${escTopic(rec ? rec.brand : '')}" placeholder="如 Head / SOLINCO" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                        <datalist id="strBrandList">${brands.map(v => `<option value="${escTopic(v)}">`).join('')}</datalist>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">球线名称</label>
+                        <input id="strEdName" list="strNameList" value="${escTopic(rec ? rec.stringName : '')}" placeholder="如 HAWK TOUCH" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                        <datalist id="strNameList">${names.map(v => `<option value="${escTopic(v)}">`).join('')}</datalist>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">所用球拍</label>
+                        <input id="strEdRacket" list="strRacketList" value="${escTopic(rec ? rec.racket : '')}" placeholder="如 Head speed mp" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                        <datalist id="strRacketList">${rackets.map(v => `<option value="${escTopic(v)}">`).join('')}</datalist>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">竖线磅数 (Main)</label>
+                        <input id="strEdMain" type="number" value="${rec ? (rec.tensionMain || 52) : 52}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">横线磅数 (Cross)</label>
+                        <input id="strEdCross" type="number" value="${rec ? (rec.tensionCross || 52) : 52}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">线径</label>
+                        <input id="strEdGauge" value="${escTopic(rec ? rec.gauge : '')}" placeholder="如 1.25" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">颜色</label>
+                        <input id="strEdColor" value="${escTopic(rec ? rec.color : '')}" placeholder="如 岩灰色" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">球线价格（元）</label>
+                        <input id="strEdPrice" type="number" step="0.01" min="0" value="${rec ? Number(rec.stringPrice || 0) : ''}" placeholder="0" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">穿线手工费（元）</label>
+                        <input id="strEdFee" type="number" step="0.01" min="0" value="${rec ? Number(rec.serviceFee || 0) : ''}" placeholder="0" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">穿线师</label>
+                        <input id="strEdStringer" list="strStringerList" value="${escTopic(rec ? rec.stringer : '')}" placeholder="如 MT网球场曹老板" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                        <datalist id="strStringerList">${stringers.map(v => `<option value="${escTopic(v)}">`).join('')}</datalist>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">购买方式</label>
+                        <select id="strEdOwn" class="w-full px-3 py-2 border border-gray-200 rounded-xl bg-white">
+                            <option value="1" ${!rec || rec.isOwnString !== false ? 'selected' : ''}>自带线</option>
+                            <option value="0" ${rec && rec.isOwnString === false ? 'selected' : ''}>店里购买</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- 状态控制：在役 / 已归档（断线了 / 要换线 + 日期） -->
+                <div class="border border-amber-200/80 bg-amber-50/40 rounded-xl p-3.5 space-y-3">
+                    <div class="flex items-center justify-between flex-wrap gap-2">
+                        <div class="font-semibold text-gray-700 text-xs">📌 球线状态</div>
+                        <div class="inline-flex bg-white p-0.5 rounded-lg border border-gray-200 text-xs">
+                            <button type="button" data-str-status="active" class="px-3 py-1 rounded-md font-medium transition ${!(rec && rec.isArchived) ? 'bg-emerald-500 text-white' : 'text-gray-600'}">在役中</button>
+                            <button type="button" data-str-status="archived" class="px-3 py-1 rounded-md font-medium transition ${(rec && rec.isArchived) ? 'bg-amber-500 text-white' : 'text-gray-600'}">已归档（断线/换线）</button>
+                        </div>
+                    </div>
+                    <div id="strArchiveFields" class="${(rec && rec.isArchived) ? '' : 'hidden'} grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div>
+                            <label class="block text-xs text-gray-500 mb-1">归档原因</label>
+                            <div class="flex gap-1.5 mb-1.5">
+                                <button type="button" data-str-reason="断线了" class="px-2 py-0.5 text-xs rounded-full bg-white border border-gray-200 hover:border-amber-400">💥 断线了</button>
+                                <button type="button" data-str-reason="要换线" class="px-2 py-0.5 text-xs rounded-full bg-white border border-gray-200 hover:border-amber-400">🔄 要换线</button>
+                                <button type="button" data-str-reason="掉磅剪线" class="px-2 py-0.5 text-xs rounded-full bg-white border border-gray-200 hover:border-amber-400">✂️ 掉磅剪线</button>
+                            </div>
+                            <input id="strEdArchReason" value="${escTopic((rec && rec.archiveReason) || '断线了')}" placeholder="如 断线了 / 要换线" class="w-full px-3 py-2 border border-gray-200 rounded-xl bg-white">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-500 mb-1">断线 / 归档日期</label>
+                            <input id="strEdArchDate" type="date" value="${gearTsToDateInput(rec && rec.archiveDate ? rec.archiveDate : Date.now())}" class="w-full px-3 py-2 border border-gray-200 rounded-xl bg-white mt-6">
+                        </div>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">备注</label>
+                    <textarea id="strEdNotes" rows="2" placeholder="穿线备注..." class="w-full px-3 py-2 border border-gray-200 rounded-xl">${escTopic(rec ? rec.notes : '')}</textarea>
+                </div>
+
+                <!-- 使用感受 -->
+                <div class="border border-gray-100 bg-gray-50/70 rounded-xl p-3.5 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-semibold text-gray-600">💬 使用感受</span>
+                        <button type="button" id="strAddFbBtn" class="text-xs px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-gray-100 text-emerald-700">+ 添加一条感受</button>
+                    </div>
+                    <div id="strFbList" class="space-y-2"></div>
+                </div>
+            </div>
+            <div class="px-5 py-3.5 border-t border-gray-100 bg-gray-50 flex items-center justify-end gap-2 shrink-0">
+                <button type="button" id="strEdCancel" class="px-4 py-2 text-sm rounded-xl border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">取消</button>
+                <button type="button" id="strEdSave" class="px-5 py-2 text-sm rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 font-medium shadow-sm">保存</button>
+            </div>
+        </div>
+    </div>`;
+
+    let isArchived = Boolean(rec && rec.isArchived);
+    const updateStatusUI = () => {
+        $$('[data-str-status]', root).forEach(b => {
+            const st = b.dataset.strStatus;
+            const active = (st === 'archived') === isArchived;
+            b.className = 'px-3 py-1 rounded-md font-medium transition ' + (active ? (st === 'archived' ? 'bg-amber-500 text-white' : 'bg-emerald-500 text-white') : 'text-gray-600');
+        });
+        $('#strArchiveFields').classList.toggle('hidden', !isArchived);
+    };
+    $$('[data-str-status]', root).forEach(b => {
+        b.onclick = () => { isArchived = (b.dataset.strStatus === 'archived'); updateStatusUI(); };
+    });
+    $$('[data-str-reason]', root).forEach(b => {
+        b.onclick = () => { $('#strEdArchReason').value = b.dataset.strReason; };
+    });
+
+    const renderFbList = () => {
+        const box = $('#strFbList');
+        if (!feedbacks.length) {
+            box.innerHTML = '<div class="text-xs text-gray-400 text-center py-2">暂无使用感受记录</div>';
+            return;
+        }
+        box.innerHTML = feedbacks.map((fb, idx) => `
+        <div class="flex items-center gap-2">
+            <input type="date" data-fb-date="${idx}" value="${gearTsToDateInput(fb.date)}" class="px-2 py-1 text-xs border border-gray-200 rounded-lg bg-white shrink-0">
+            <input type="text" data-fb-text="${idx}" value="${escTopic(fb.content)}" placeholder="记录此时手感..." class="flex-1 px-2.5 py-1 text-xs border border-gray-200 rounded-lg bg-white">
+            <button type="button" data-fb-del="${idx}" class="text-xs text-rose-500 hover:text-rose-700 px-1.5">×</button>
+        </div>`).join('');
+        $$('[data-fb-date]', box).forEach(el => { el.onchange = () => { feedbacks[Number(el.dataset.fbDate)].date = gearDateInputToTs(el.value); }; });
+        $$('[data-fb-text]', box).forEach(el => { el.oninput = () => { feedbacks[Number(el.dataset.fbText)].content = el.value; }; });
+        $$('[data-fb-del]', box).forEach(el => { el.onclick = () => { feedbacks.splice(Number(el.dataset.fbDel), 1); renderFbList(); }; });
+    };
+    renderFbList();
+    $('#strAddFbBtn').onclick = () => { feedbacks.push({ date: Date.now(), content: '' }); renderFbList(); };
+
+    const close = () => { root.innerHTML = ''; };
+    $('#strEdClose').onclick = close;
+    $('#strEdCancel').onclick = close;
+    $('#strEdSave').onclick = async () => {
+        const brand = $('#strEdBrand').value.trim();
+        const stringName = $('#strEdName').value.trim();
+        const racket = $('#strEdRacket').value.trim();
+        if (!brand || !stringName || !racket) return alert('请填写球线品牌、球线名称和所用球拍');
+        const btn = $('#strEdSave');
+        btn.disabled = true;
+        btn.textContent = '保存中...';
+        try {
+            const payload = {
+                date: gearDateInputToTs($('#strEdDate').value),
+                brand,
+                stringName,
+                racket,
+                tensionMain: parseInt($('#strEdMain').value || '52', 10) || 52,
+                tensionCross: parseInt($('#strEdCross').value || '52', 10) || 52,
+                gauge: $('#strEdGauge').value.trim(),
+                color: $('#strEdColor').value.trim(),
+                stringPrice: parseFloat($('#strEdPrice').value || '0') || 0,
+                serviceFee: parseFloat($('#strEdFee').value || '0') || 0,
+                stringer: $('#strEdStringer').value.trim(),
+                isOwnString: $('#strEdOwn').value === '1',
+                notes: $('#strEdNotes').value.trim(),
+                isArchived,
+                archiveReason: isArchived ? ($('#strEdArchReason').value.trim() || '断线了') : null,
+                archiveDate: isArchived ? gearDateInputToTs($('#strEdArchDate').value) : null,
+                feedbacks: feedbacks.filter(f => f.content.trim()).sort((a, b) => a.date - b.date),
+            };
+            if (isEdit) {
+                await api('PUT', '/api/tennis/gear/stringing/' + rec.id, payload);
+            } else {
+                await api('POST', '/api/tennis/gear/stringing', payload);
+            }
+            close();
+            await renderTennisGear();
+        } catch (e) {
+            alert('保存失败：' + e.message);
+            btn.disabled = false;
+            btn.textContent = '保存';
+        }
+    };
+}
+
+// 网球耗材购买新增/编辑弹窗
+function openConsumableEditorModal(rec) {
+    const isEdit = Boolean(rec && rec.id);
+    const curCat = (rec && rec.category) || '网球';
+    const root = $('#modalRoot');
+    root.innerHTML = `
+    <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4 overflow-y-auto">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden">
+            <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                <h3 class="font-bold text-gray-800 text-lg">${isEdit ? '✏️ 编辑耗材购买' : '➕ 新增耗材购买'}</h3>
+                <button type="button" id="consEdClose" class="w-8 h-8 rounded-full hover:bg-gray-100 text-gray-500 text-lg flex items-center justify-center">×</button>
+            </div>
+            <div class="p-5 space-y-4 text-sm">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">耗材分类</label>
+                        <select id="consEdCat" class="w-full px-3 py-2 border border-gray-200 rounded-xl bg-white">
+                            ${['网球', '网球线', '手胶/吸汗带', '其他配件'].map(c => `<option value="${c}" ${curCat === c ? 'selected' : ''}>${c}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">购买日期</label>
+                        <input id="consEdDate" type="date" value="${gearTsToDateInput(rec && rec.date)}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">品牌</label>
+                        <input id="consEdBrand" value="${escTopic(rec ? rec.brand : '')}" placeholder="如 Head / Wilson / 欧帝尔" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">名称 / 型号</label>
+                        <input id="consEdName" value="${escTopic(rec ? rec.name : '')}" placeholder="如 Hawk Touch / 欧帝尔passion" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                </div>
+                <div class="grid grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">购买数量</label>
+                        <input id="consEdCans" type="number" min="1" value="${rec ? (rec.cans || 1) : 1}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">当前剩余库存</label>
+                        <input id="consEdRem" type="number" min="-1" value="${rec && rec.remainingCans != null ? rec.remainingCans : -1}" placeholder="-1=满库存, 0=用完" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">总花费（元）</label>
+                        <input id="consEdPrice" type="number" step="0.01" min="0" value="${rec ? Number(rec.price || 0) : ''}" placeholder="0" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">几粒装（网球）</label>
+                        <input id="consEdBpc" type="number" min="1" value="${rec ? (rec.ballsPerCan || 3) : 3}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">线径（网球线）</label>
+                        <input id="consEdGauge" value="${escTopic(rec ? rec.gauge : '')}" placeholder="如 1.25mm" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">球线类型</label>
+                        <select id="consEdStrType" class="w-full px-3 py-2 border border-gray-200 rounded-xl bg-white">
+                            <option value="">-</option>
+                            ${['聚酯硬线', '仿羊肠线', '羊肠线', '复合线', '其他'].map(t => `<option value="${t}" ${rec && rec.stringType === t ? 'selected' : ''}>${t}</option>`).join('')}
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">购买渠道</label>
+                    <input id="consEdChannel" value="${escTopic(rec ? rec.channel : '')}" placeholder="如 天猫 / 京东 / 拼多多" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">备注</label>
+                    <textarea id="consEdNotes" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-xl">${escTopic(rec ? rec.notes : '')}</textarea>
+                </div>
+            </div>
+            <div class="px-5 py-3.5 border-t border-gray-100 bg-gray-50 flex items-center justify-end gap-2">
+                <button type="button" id="consEdCancel" class="px-4 py-2 text-sm rounded-xl border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">取消</button>
+                <button type="button" id="consEdSave" class="px-5 py-2 text-sm rounded-xl bg-emerald-500 text-white hover:bg-emerald-600 font-medium shadow-sm">保存</button>
+            </div>
+        </div>
+    </div>`;
+
+    const close = () => { root.innerHTML = ''; };
+    $('#consEdClose').onclick = close;
+    $('#consEdCancel').onclick = close;
+    $('#consEdSave').onclick = async () => {
+        const name = $('#consEdName').value.trim();
+        if (!name) return alert('请填写耗材名称/型号');
+        const btn = $('#consEdSave');
+        btn.disabled = true;
+        btn.textContent = '保存中...';
+        try {
+            const payload = {
+                category: $('#consEdCat').value,
+                date: gearDateInputToTs($('#consEdDate').value),
+                brand: $('#consEdBrand').value.trim(),
+                name,
+                cans: parseInt($('#consEdCans').value || '1', 10) || 1,
+                remainingCans: parseInt($('#consEdRem').value || '-1', 10),
+                price: parseFloat($('#consEdPrice').value || '0') || 0,
+                ballsPerCan: parseInt($('#consEdBpc').value || '3', 10) || 3,
+                gauge: $('#consEdGauge').value.trim(),
+                stringType: $('#consEdStrType').value,
+                channel: $('#consEdChannel').value.trim(),
+                notes: $('#consEdNotes').value.trim(),
+            };
+            if (isNaN(payload.remainingCans)) payload.remainingCans = -1;
+            if (isEdit) {
+                await api('PUT', '/api/tennis/gear/consumables/' + rec.id, payload);
+            } else {
+                await api('POST', '/api/tennis/gear/consumables', payload);
+            }
+            close();
+            await renderTennisGear();
+        } catch (e) {
+            alert('保存失败：' + e.message);
+            btn.disabled = false;
+            btn.textContent = '保存';
+        }
+    };
+}
+
 // 比赛观看详情页（hash 路由）
 async function renderMatchWatchingDetail(id) {
     const view = $('#view');
@@ -4196,9 +5841,28 @@ async function renderMatchWatchingDetail(id) {
 }
 
 // ========== 网球照片 ==========
+// 网球照片大图/小图模式（记住用户选择）
+let tennisPhotoSmall = localStorage.getItem('tennisPhotoSmall') === '1';
+
+function toggleTennisPhotoSize() {
+    tennisPhotoSmall = !tennisPhotoSmall;
+    localStorage.setItem('tennisPhotoSmall', tennisPhotoSmall ? '1' : '0');
+    const g = document.getElementById('photoGrid');
+    if (g) {
+        g.className = tennisPhotoSmall
+            ? 'grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-1.5'
+            : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3';
+    }
+    $$('.tennis-photo-cap').forEach(c => c.classList.toggle('hidden', tennisPhotoSmall));
+    const btn = document.getElementById('tennisPhotoSizeBtn');
+    if (btn) btn.textContent = tennisPhotoSmall ? '🔳 大图模式' : '🔹 小图模式';
+}
+
 async function renderTennisPhotos() {
     const view = $('#view');
-    const photos = await api('GET','/api/tennis/photos').catch(() => []) || [];
+    const rawPhotos = await api('GET','/api/tennis/photos').catch(() => []) || [];
+    // 过滤掉混入的视频文件（如 .mp4），避免 <img> 空耗流量下载几十 MB 视频导致卡顿
+    const photos = rawPhotos.filter(p => !/\.(mp4|mov|m4v|avi|mkv|webm)$/i.test(p.path || ''));
 
     const sourceBadge = s => ({ records:'🎾 约球', courts:'🏟️ 场地', match_watching:'🏀 观赛' }[s] || s);
     const fmtDate = ts => ts ? new Date(ts).toLocaleDateString('zh-CN') : '';
@@ -4220,16 +5884,18 @@ async function renderTennisPhotos() {
             <h1 class="text-2xl font-bold text-gray-800">🖼️ 网球照片</h1>
             <p class="text-gray-400 text-sm mt-1">共 ${photos.length} 张 · 来自约球/场地/观赛记录</p>
         </div>
+        <button id="tennisPhotoSizeBtn" onclick="toggleTennisPhotoSize()" class="px-3 py-1.5 text-sm rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 shrink-0">${tennisPhotoSmall ? '🔳 大图模式' : '🔹 小图模式'}</button>
     </div>
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3" id="photoGrid">
+    <div class="${tennisPhotoSmall ? 'grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-1.5' : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'}" id="photoGrid">
         ${photos.map((p, i) => {
-            const url = mediaUrl(p.path);
+            const thumbUrl = mediaThumbUrl(p.path, 720);
+            const tip = [sourceBadge(p.source), p.caption, fmtDate(p.timestamp)].filter(Boolean).join(' · ');
             return `
-            <div class="bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${i}">
+            <div class="bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" style="content-visibility:auto; contain-intrinsic-size:200px;" data-pidx="${i}" title="${escTopic(tip)}">
                 <div class="aspect-square bg-gray-100 overflow-hidden">
-                    <img src="${url}" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.style.display='none'">
+                    <img src="${thumbUrl}" class="w-full h-full object-cover" loading="lazy" decoding="async" onerror="this.parentElement.style.display='none'">
                 </div>
-                <div class="p-2 bg-gray-50 text-xs">
+                <div class="tennis-photo-cap p-2 bg-gray-50 text-xs ${tennisPhotoSmall ? 'hidden' : ''}">
                     <span class="text-gray-500">${sourceBadge(p.source)}</span>
                     ${p.caption ? `<span class="text-gray-700 ml-1">· ${p.caption}</span>` : ''}
                     ${p.timestamp ? `<div class="text-gray-400 mt-1">${fmtDate(p.timestamp)}</div>` : ''}
@@ -4317,12 +5983,13 @@ async function renderDietPhotos() {
             </div>
             <div class="diet-photo-grid ${dietPhotoSmall ? 'grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-1.5' : 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3'}">
                 ${byMonth[m].map((p, i) => {
-                    const url = mediaUrl(p.path);
+                    const baseThumb = mediaThumbUrl(p.path, 720);
+                    const thumbUrl = p.mtime ? `${baseThumb}${baseThumb.includes('?') ? '&' : '?'}_r=${p.mtime}` : baseThumb;
                     const globalIdx = photos.indexOf(p);
                     return `
-                    <div class="bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" data-pidx="${globalIdx}">
+                    <div class="bg-white rounded-xl overflow-hidden border border-gray-100 hover:shadow-md transition cursor-pointer group" style="content-visibility:auto; contain-intrinsic-size:200px;" data-pidx="${globalIdx}">
                         <div class="aspect-square bg-gray-100 overflow-hidden">
-                            <img src="${url}" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.style.display='none'">
+                            <img src="${thumbUrl}" class="w-full h-full object-cover" loading="lazy" decoding="async" onerror="const card=this.closest('[data-pidx]'); if(card) card.style.display='none';">
                         </div>
                         <div class="diet-photo-cap p-2 bg-gray-50 text-xs ${dietPhotoSmall ? 'hidden' : ''}">
                             ${p.meal_type ? `<span class="mr-1">${mealIcon(p.meal_type)}</span>` : ''}
@@ -4334,22 +6001,92 @@ async function renderDietPhotos() {
             </div>
         </div>
     `).join('')}
-    <!-- 灯箱 -->
-    <div id="dietLightbox" class="fixed inset-0 bg-black/90 z-50 hidden items-center justify-center p-4" onclick="this.classList.add('hidden'); this.classList.remove('flex')">
-        <img id="dietLightboxImg" class="max-w-full max-h-full object-contain">
-        <button class="absolute top-4 right-4 text-white text-2xl bg-black/50 w-10 h-10 rounded-full" onclick="this.closest('#dietLightbox').classList.add('hidden'); this.closest('#dietLightbox').classList.remove('flex')">✕</button>
+    <!-- 灯箱（支持一键左转/右转 90° 保存并实时更新缩略图） -->
+    <div id="dietLightbox" class="fixed inset-0 bg-black/90 z-50 hidden flex-col items-center justify-center p-4">
+        <div class="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 z-10" onclick="event.stopPropagation()">
+            <div id="dietLbCaption" class="text-white/90 text-xs sm:text-sm truncate max-w-[45vw]"></div>
+            <div class="flex items-center gap-2 shrink-0">
+                <button type="button" id="dietLbRotL" class="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-medium transition">↺ 左转 90°</button>
+                <button type="button" id="dietLbRotR" class="px-3 py-1.5 rounded-full bg-emerald-500/90 hover:bg-emerald-500 text-white text-xs sm:text-sm font-medium transition">↻ 右转 90°</button>
+                <button type="button" id="dietLbClose" class="text-white text-xl bg-white/15 hover:bg-white/25 w-9 h-9 rounded-full flex items-center justify-center">✕</button>
+            </div>
+        </div>
+        <img id="dietLightboxImg" class="max-w-[92vw] max-h-[82vh] object-contain rounded-lg shadow-2xl" onclick="event.stopPropagation()">
+        <button type="button" id="dietLbPrev" class="fixed left-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white text-2xl flex items-center justify-center" onclick="event.stopPropagation()">‹</button>
+        <button type="button" id="dietLbNext" class="fixed right-4 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white text-2xl flex items-center justify-center" onclick="event.stopPropagation()">›</button>
+        <div id="dietLbToast" class="fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-full bg-black/75 text-white text-xs hidden"></div>
     </div>`;
 
-    // 点击图片灯箱
+    // 点击图片灯箱 + 一键旋转保存
     const lb = $('#dietLightbox');
     const lbImg = $('#dietLightboxImg');
+    const lbCap = $('#dietLbCaption');
+    const lbToast = $('#dietLbToast');
+    const rotCacheVer = {};
+    let curIdx = -1;
+
+    const showToast = msg => {
+        lbToast.textContent = msg;
+        lbToast.classList.remove('hidden');
+        clearTimeout(lbToast._t);
+        lbToast._t = setTimeout(() => lbToast.classList.add('hidden'), 1800);
+    };
+
+    const withVer = (u, v) => v ? (u + (u.includes('?') ? '&' : '?') + '_r=' + v) : u;
+
+    const openLb = idx => {
+        if (!photos.length) return;
+        curIdx = ((idx % photos.length) + photos.length) % photos.length;
+        const p = photos[curIdx];
+        const v = rotCacheVer[p.path] || p.mtime || 0;
+        lbImg.src = withVer(mediaUrl(p.path), v);
+        lbCap.textContent = `${curIdx + 1} / ${photos.length} · ${p.caption || ''} ${p.timestamp ? '(' + fmtDate(p.timestamp) + ')' : ''}`;
+        lb.classList.remove('hidden');
+        lb.classList.add('flex');
+    };
+    const closeLb = () => {
+        lb.classList.add('hidden');
+        lb.classList.remove('flex');
+    };
+
+    lb.onclick = closeLb;
+    $('#dietLbClose').onclick = e => { e.stopPropagation(); closeLb(); };
+    $('#dietLbPrev').onclick = e => { e.stopPropagation(); openLb(curIdx - 1); };
+    $('#dietLbNext').onclick = e => { e.stopPropagation(); openLb(curIdx + 1); };
+
+    const rotateCurrent = async degrees => {
+        if (curIdx < 0 || !photos[curIdx]) return;
+        const p = photos[curIdx];
+        const btnL = $('#dietLbRotL');
+        const btnR = $('#dietLbRotR');
+        btnL.disabled = btnR.disabled = true;
+        showToast('正在旋转并保存...');
+        try {
+            const res = await api('POST', '/api/diet/photos/rotate', { path: p.path, degrees });
+            const v = (res && res.v) || Date.now();
+            rotCacheVer[p.path] = v;
+            p.mtime = v;
+            lbImg.src = withVer(mediaUrl(p.path), v);
+            // 同步刷新页面网格中所有引用该路径的缩略图
+            photos.forEach((item, idx) => {
+                if (item.path === p.path) {
+                    item.mtime = v;
+                    const cardImg = document.querySelector(`[data-pidx="${idx}"] img`);
+                    if (cardImg) cardImg.src = withVer(mediaThumbUrl(p.path, 720), v);
+                }
+            });
+            showToast('✅ 已旋转并保存');
+        } catch (err) {
+            showToast('❌ 旋转失败：' + (err.message || err));
+        } finally {
+            btnL.disabled = btnR.disabled = false;
+        }
+    };
+    $('#dietLbRotL').onclick = e => { e.stopPropagation(); rotateCurrent(270); };
+    $('#dietLbRotR').onclick = e => { e.stopPropagation(); rotateCurrent(90); };
+
     $$('[data-pidx]').forEach(el => {
-        el.onclick = () => {
-            const p = photos[+el.dataset.pidx];
-            lbImg.src = mediaUrl(p.path);
-            lb.classList.remove('hidden');
-            lb.classList.add('flex');
-        };
+        el.onclick = () => openLb(+el.dataset.pidx);
     });
 }
 
@@ -4595,55 +6332,123 @@ function showTennisCourtEditor(c) {
     };
 }
 
-// 陪练分析：陪练球友单选（按约球次数降序）+ 月历展示当日收入
-async function renderCoachAnalysis() {
+// 网球统计：陪练统计（上）+ 约球统计分析（下）
+async function renderTennisStats(preserveScroll = false) {
     const view = $('#view');
-    const [records, partners] = await Promise.all([
-        api('GET', '/api/tennis/records').catch(() => []),
-        api('GET', '/api/tennis/partners').catch(() => []),
-    ]);
+    const mainEl = document.querySelector('main');
+    const prevScrollTop = preserveScroll && mainEl ? mainEl.scrollTop : 0;
+
+    const st = window.__coachAnalysis || (window.__coachAnalysis = {
+        partner: '',
+        month: null,
+        playPartner: '__all__',
+        playMonth: null,
+        playShowAllPartners: false,
+        playTrendMode: 'monthly', // 'monthly' | 'yearly'
+        _cache: null,
+    });
+    if (!st.playPartner) st.playPartner = '__all__';
+    if (!st.playTrendMode) st.playTrendMode = 'monthly';
+
+    let records, partners, courts;
+    if (preserveScroll && st._cache) {
+        ({ records, partners, courts } = st._cache);
+    } else {
+        [records, partners, courts] = await Promise.all([
+            api('GET', '/api/tennis/records').catch(() => []),
+            api('GET', '/api/tennis/partners').catch(() => []),
+            api('GET', '/api/tennis/courts').catch(() => []),
+        ]);
+        st._cache = { records, partners, courts };
+    }
+
+    const courtMap = Object.fromEntries((courts || []).map(c => [c.id, c.name]));
+    const getCourtName = (r) => (r.court_name_custom || courtMap[r.court_id] || '未知球场').trim();
+
     // partner 名称 → 性别符号映射（partners 表按 name 匹配）
     const partnerGender = {};
-    partners.forEach(p => {
+    (partners || []).forEach(p => {
         if (p.gender === '男') partnerGender[p.name] = { sym: '♂', color: 'text-blue-500' };
         else if (p.gender === '女') partnerGender[p.name] = { sym: '♀', color: 'text-pink-500' };
     });
-    const partnerLabel = (name) => {
+    const partnerLabel = (name, isSelected = false) => {
+        const safe = escTopic(name || '');
         const g = partnerGender[name];
-        if (!g) return name;
-        return `${name}<span class="${g.color}">${g.sym}</span>`;
+        if (!g) return safe;
+        const cls = isSelected ? 'text-white/90' : g.color;
+        return `${safe}<span class="${cls}">${g.sym}</span>`;
     };
-    // 轮播定时器更新用的纯文本（带颜色符号需要 innerHTML）
-    const partnerColor = (name) => partnerGender[name]?.color || '';
-    // 拆分 partner 字段里的多人（中文顿号、逗号、或空格分隔）
-    const splitPartners = (raw) => {
+    // 陪练多人拆分（沿用原逻辑：顿号、逗号、空格）
+    const splitCoachPartners = (raw) => {
         if (!raw) return [];
         return raw.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean);
     };
-    // 渲染多人 partner，每个独立带颜色符号
-    const partnerLabelMulti = (raw) => splitPartners(raw).map(partnerLabel).join(' ');
+    const coachPartnerLabelMulti = (raw) => splitCoachPartners(raw).map(partnerLabel).join(' ');
+
+    // 约球多人拆分（仅按顿号/逗号拆分，避免把 "Hui Liu"、"Perry Ho" 等含空格的球友名拆开）
+    const splitPlayPartners = (raw) => {
+        if (!raw) return [];
+        return raw.split(/[、,，]+/).map(s => s.trim()).filter(Boolean);
+    };
+    const playPartnerLabelMulti = (raw) => splitPlayPartners(raw).map(partnerLabel).join('、');
+
+    // 约球实际费用（按折扣后计算，与列表页一致）
+    const getActualFee = (r) => {
+        const raw = Number(r.fee) || 0;
+        const disc = Number(r.discount_percentage);
+        return disc > 0 && disc < 100 ? Math.round(raw * disc / 100) : raw;
+    };
+    const fmtDurHours = (mins) => {
+        const h = (Number(mins) || 0) / 60;
+        return h % 1 === 0 ? h.toFixed(0) : h.toFixed(1);
+    };
+    const fmtDurShort = (mins) => {
+        const m = Number(mins) || 0;
+        if (!m) return '';
+        if (m % 60 === 0) return `${m / 60}h`;
+        if (m > 60) return `${(m / 60).toFixed(1)}h`;
+        return `${m}m`;
+    };
+    const parseMatchOutcome = (score) => {
+        const parts = (score || '').split(',').map(s => s.trim()).filter(s => s.includes('-'));
+        if (!parts.length) return null;
+        let winSets = 0, loseSets = 0;
+        for (const s of parts) {
+            const [a, b] = s.split('-').map(n => parseInt(n.trim(), 10));
+            if (isNaN(a) || isNaN(b)) continue;
+            if (a > b) winSets++;
+            else if (a < b) loseSets++;
+        }
+        if (winSets === 0 && loseSets === 0) return null;
+        return winSets > loseSets ? 'win' : (winSets < loseSets ? 'lose' : 'draw');
+    };
+
+    const today = new Date();
+    const now = Date.now();
+    const weekAgo = now - 7 * 24 * 3600 * 1000;
+    const monthAgo = now - 30 * 24 * 3600 * 1000;
+    const threeMonthsAgo = now - 90 * 24 * 3600 * 1000;
+
+    // ==================== 1. 陪练统计 ====================
     // 只统计「陪练」类型且未取消的记录
     const coachRecs = records.filter(r => r.appoint_type === '陪练' && !r.is_cancelled && r.partner);
     // 顶部球友只展示有收费（费 > 0）记录的，免费的不展示；场次也按收费场次计
     const paidRecs = coachRecs.filter(r => (r.fee || 0) > 0);
     // 多人记录拆分后分别计数（一条一对二算两个人各一场）
     const countBy = {};
-    paidRecs.forEach(r => { splitPartners(r.partner).forEach(name => { countBy[name] = (countBy[name] || 0) + 1; }); });
+    paidRecs.forEach(r => { splitCoachPartners(r.partner).forEach(name => { countBy[name] = (countBy[name] || 0) + 1; }); });
     const names = Object.keys(countBy).sort((a, b) => countBy[b] - countBy[a]);
 
-    const st = window.__coachAnalysis || (window.__coachAnalysis = { partner: '', month: null });
     // 默认 "全部"；如果之前选中的是单个球友且还存在，保留；否则 fallback 到全部
     if (!st.partner || (st.partner !== '__all__' && !names.includes(st.partner))) st.partner = '__all__';
-    if (!st.month) { const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); }
+    if (!st.month) { st.month = new Date(today.getFullYear(), today.getMonth(), 1); }
 
     const y = st.month.getFullYear(), m = st.month.getMonth();
     const startWeekday = new Date(y, m, 1).getDay(); // 周日开头（0=周日）
     const daysInMonth = new Date(y, m + 1, 0).getDate();
 
-    // 选中范围：全部 or 单个球友（多人记录用 includes 匹配，选 Annie 也能命中 partner="我身边有风、Annie."）
-    const filteredRecs = st.partner === '__all__' ? paidRecs : paidRecs.filter(r => splitPartners(r.partner).includes(st.partner));
+    const filteredRecs = st.partner === '__all__' ? paidRecs : paidRecs.filter(r => splitCoachPartners(r.partner).includes(st.partner));
 
-    // 当月每天的每场记录（不聚合，保留每场 partner + fee）
     const dayMap = {};
     filteredRecs.forEach(r => {
         const d = new Date(r.timestamp);
@@ -4662,33 +6467,30 @@ async function renderCoachAnalysis() {
         return d.getFullYear() === y && d.getMonth() === m;
     }).length;
 
-    const today = new Date();
     const cells = [];
-    const carouselDays = []; // 需要轮播的日期列表
+    const carouselDays = [];
     for (let i = 0; i < startWeekday; i++) cells.push('<div class="h-[104px] rounded-lg bg-gray-50/60"></div>');
     for (let d = 1; d <= daysInMonth; d++) {
         const recs = dayMap[d];
         const isToday = today.getFullYear() === y && today.getMonth() === m && today.getDate() === d;
-        const dow = new Date(y, m, d).getDay(); // 0=周日 6=周六
+        const dow = new Date(y, m, d).getDay();
         const isWeekend = dow === 0 || dow === 6;
         let inner = '';
         if (recs && recs.length) {
-            // 多场：轮播（2场及以上）
             if (recs.length >= 2) {
                 carouselDays.push(d);
                 inner = `<div class="flex-1 flex flex-col items-center justify-center leading-tight">
                     <div id="carl_${d}" class="text-emerald-600 font-bold text-2xl">¥${formatMoney(recs[0].fee)}</div>
-                    <div id="carlp_${d}" class="select-none cursor-default text-sm text-gray-500 truncate w-full text-center">${partnerLabelMulti(recs[0].partner)}</div>
+                    <div id="carlp_${d}" class="select-none cursor-default text-sm text-gray-500 truncate w-full text-center">${coachPartnerLabelMulti(recs[0].partner)}</div>
                     <div class="flex gap-1 mt-1.5">
                         ${recs.map((_, idx) => `<span id="carl_dot_${d}_${idx}" class="w-2 h-2 rounded-full ${idx === 0 ? 'bg-emerald-500' : 'bg-emerald-200'}"></span>`).join('')}
                     </div>
                 </div>`;
             } else {
-                // 单场：居中
                 const r = recs[0];
                 inner = `<div class="flex-1 flex flex-col items-center justify-center leading-tight">
                     <div class="text-emerald-600 font-bold text-2xl">¥${formatMoney(r.fee)}</div>
-                    <div class="select-none cursor-default text-sm text-gray-500 truncate w-full text-center">${partnerLabelMulti(r.partner)}</div>
+                    <div class="select-none cursor-default text-sm text-gray-500 truncate w-full text-center">${coachPartnerLabelMulti(r.partner)}</div>
                 </div>`;
             }
         }
@@ -4699,74 +6501,542 @@ async function renderCoachAnalysis() {
         </div>`);
     }
 
-    // ---- 时间范围统计（基于 filteredRecs）----
-    const now = Date.now();
-    const weekAgo = now - 7 * 24 * 3600 * 1000;
-    const monthAgo = now - 30 * 24 * 3600 * 1000;
-    const threeMonthsAgo = now - 90 * 24 * 3600 * 1000;
     const rangeCount = (since) => filteredRecs.filter(r => r.timestamp >= since).length;
     const totalAllTimeFee = filteredRecs.reduce((s, r) => s + (r.fee || 0), 0);
 
-    view.innerHTML = `
-    <div class="mb-5">
-        <h1 class="text-2xl font-bold">💰 陪练分析</h1>
-        <p class="text-gray-400 text-sm mt-1">仅统计「陪练」类型且未取消的收费记录</p>
-    </div>
-    ${names.length === 0 ? `
-    <div class="bg-white rounded-2xl border border-gray-100 p-16 text-center text-gray-400">暂无陪练记录</div>` : `
-    <div class="bg-white rounded-xl border border-gray-100 p-4 mb-5">
-        <div class="flex flex-wrap gap-2">
-            <label class="cursor-pointer">
-                <input type="radio" name="coachPartner" value="__all__" class="hidden peer" ${st.partner === '__all__' ? 'checked' : ''}>
-                <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
-                    全部<span class="text-xs opacity-70">${filteredRecs.length} 场</span>
-                </span>
-            </label>
-            ${names.map(n => `
-            <label class="cursor-pointer">
-                <input type="radio" name="coachPartner" value="${escTopic(n)}" class="hidden peer" ${n === st.partner ? 'checked' : ''}>
-                <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
-                    ${partnerLabel(n)}<span class="text-xs opacity-70">${countBy[n]} 场</span>
-                </span>
-            </label>`).join('')}
-        </div>
-    </div>
-    <div class="bg-white rounded-2xl border border-gray-100 p-5">
-        <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
-            <div class="flex items-center gap-3">
-                <button id="coach-prev" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">‹</button>
-                <div class="text-lg font-semibold">${y} 年 ${m + 1} 月</div>
-                <button id="coach-next" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">›</button>
-                <button id="coach-today" class="text-xs text-blue-500 hover:underline">回到本月</button>
+    // ==================== 2. 约球统计 ====================
+    const playRecs = records.filter(r => r.appoint_type === '约球' && !r.is_cancelled);
+    const playCountBy = {};
+    playRecs.forEach(r => {
+        splitPlayPartners(r.partner).forEach(name => {
+            playCountBy[name] = (playCountBy[name] || 0) + 1;
+        });
+    });
+    const playNames = Object.keys(playCountBy).sort((a, b) => playCountBy[b] - playCountBy[a]);
+
+    if (!st.playPartner || (st.playPartner !== '__all__' && !playNames.includes(st.playPartner))) {
+        st.playPartner = '__all__';
+    }
+    if (!st.playMonth) {
+        st.playMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    }
+
+    const py = st.playMonth.getFullYear(), pm = st.playMonth.getMonth();
+    const playStartWeekday = new Date(py, pm, 1).getDay();
+    const playDaysInMonth = new Date(py, pm + 1, 0).getDate();
+
+    const playFilteredRecs = st.playPartner === '__all__'
+        ? playRecs
+        : playRecs.filter(r => splitPlayPartners(r.partner).includes(st.playPartner));
+
+    // 当月每天约球记录
+    const playDayMap = {};
+    let playMonthFee = 0;
+    let playMonthDuration = 0;
+    let playMonthCount = 0;
+    playFilteredRecs.forEach(r => {
+        const d = new Date(r.timestamp);
+        if (d.getFullYear() !== py || d.getMonth() !== pm) return;
+        const fee = getActualFee(r);
+        const dur = Number(r.duration_minutes) || 0;
+        const court = getCourtName(r);
+        playMonthFee += fee;
+        playMonthDuration += dur;
+        playMonthCount += 1;
+        const dd = d.getDate();
+        if (!playDayMap[dd]) playDayMap[dd] = [];
+        playDayMap[dd].push({
+            partner: r.partner || '',
+            court,
+            fee,
+            rawFee: Number(r.fee) || 0,
+            discount: Number(r.discount_percentage) || 100,
+            duration: dur,
+            score: r.score || '',
+            type: r.type || r.tags || '',
+        });
+    });
+
+    const playCells = [];
+    const playCarouselDays = [];
+    const formatPlayCellTitle = (item) => {
+        const parts = [];
+        if (item.partner) parts.push(`球友：${item.partner}`);
+        parts.push(`球场：${item.court}`);
+        if (item.duration) parts.push(`时长：${item.duration}分钟`);
+        if (item.fee > 0) {
+            parts.push(item.discount < 100 && item.rawFee > 0
+                ? `费用：¥${formatMoney(item.fee)}（原价¥${formatMoney(item.rawFee)}，${item.discount}%折）`
+                : `费用：¥${formatMoney(item.fee)}`);
+        } else {
+            parts.push('费用：免费');
+        }
+        if (item.type) parts.push(`类型：${item.type}`);
+        if (item.score) parts.push(`比分：${item.score}`);
+        return parts.join(' | ');
+    };
+    const renderPlayFeeHtml = (fee) => fee > 0
+        ? `<span class="text-rose-500 font-bold text-xl">¥${formatMoney(fee)}</span>`
+        : `<span class="text-sky-600 font-semibold text-base">免费</span>`;
+    const renderPlayMainLabel = (item) => item.partner
+        ? playPartnerLabelMulti(item.partner)
+        : `<span class="text-gray-500">${escTopic(item.court)}</span>`;
+    const renderPlaySubLabel = (item) => {
+        const parts = [];
+        if (item.partner && item.court && item.court !== '未知球场') parts.push(item.court);
+        const ds = fmtDurShort(item.duration);
+        if (ds) parts.push(ds);
+        return escTopic(parts.join(' · '));
+    };
+
+    for (let i = 0; i < playStartWeekday; i++) playCells.push('<div class="h-[104px] rounded-lg bg-gray-50/60"></div>');
+    for (let d = 1; d <= playDaysInMonth; d++) {
+        const recs = playDayMap[d];
+        const isToday = today.getFullYear() === py && today.getMonth() === pm && today.getDate() === d;
+        const dow = new Date(py, pm, d).getDay();
+        const isWeekend = dow === 0 || dow === 6;
+        let inner = '';
+        let cellTitle = '';
+        if (recs && recs.length) {
+            cellTitle = recs.map((it, idx) => recs.length > 1 ? `[${idx + 1}] ${formatPlayCellTitle(it)}` : formatPlayCellTitle(it)).join('\n');
+            if (recs.length >= 2) {
+                playCarouselDays.push(d);
+                const first = recs[0];
+                const subText = renderPlaySubLabel(first);
+                inner = `<div class="flex-1 flex flex-col items-center justify-center leading-tight min-w-0">
+                    <div id="play_carl_${d}">${renderPlayFeeHtml(first.fee)}</div>
+                    <div id="play_carlp_${d}" class="select-none cursor-default text-xs text-gray-600 truncate w-full text-center mt-0.5">${renderPlayMainLabel(first)}</div>
+                    <div id="play_carlsub_${d}" class="text-[11px] text-gray-400 truncate w-full text-center">${subText}</div>
+                    <div class="flex gap-1 mt-1">
+                        ${recs.map((_, idx) => `<span id="play_carl_dot_${d}_${idx}" class="w-2 h-2 rounded-full ${idx === 0 ? 'bg-sky-500' : 'bg-sky-200'}"></span>`).join('')}
+                    </div>
+                </div>`;
+            } else {
+                const r = recs[0];
+                const subText = renderPlaySubLabel(r);
+                inner = `<div class="flex-1 flex flex-col items-center justify-center leading-tight min-w-0">
+                    <div>${renderPlayFeeHtml(r.fee)}</div>
+                    <div class="select-none cursor-default text-xs text-gray-600 truncate w-full text-center mt-0.5">${renderPlayMainLabel(r)}</div>
+                    ${subText ? `<div class="text-[11px] text-gray-400 truncate w-full text-center">${subText}</div>` : ''}
+                </div>`;
+            }
+        }
+        playCells.push(`
+        <div ${cellTitle ? `title="${escTopic(cellTitle)}"` : ''} class="h-[104px] rounded-lg border p-2 flex flex-col ${isToday ? 'border-blue-400 bg-blue-50 ring-2 ring-blue-300 shadow-sm' : recs && recs.length ? 'border-sky-200 bg-sky-50/60' : 'border-gray-100 bg-white'}">
+            <div class="flex items-center justify-between">
+                <span class="text-base ${isToday ? 'text-blue-600' : isWeekend ? 'text-red-400' : 'text-gray-400'}">${d}</span>
+                ${recs && recs.length >= 2 ? `<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-600 font-medium">${recs.length}场</span>` : ''}
             </div>
-            <div class="text-sm text-gray-500">本月 <span class="font-semibold text-gray-700">${totalCount}</span> 场 · 收入 <span class="text-emerald-600 font-bold">¥${formatMoney(totalFee)}</span></div>
-        </div>
-        <div class="grid grid-cols-7 gap-1 mb-1 text-center text-xs text-gray-400">
-            ${['日', '一', '二', '三', '四', '五', '六'].map((w, i) => `<div class="py-1 ${i === 0 || i === 6 ? 'text-red-400 font-semibold' : ''}">周${w}</div>`).join('')}
-        </div>
-        <div class="grid grid-cols-7 gap-1 select-none cursor-default">${cells.join('')}</div>
-        <div class="mt-3 text-sm text-gray-500 space-y-1">
-            <div>总合计收入 <span class="text-emerald-600 font-bold text-base">¥${formatMoney(totalAllTimeFee)}</span></div>
-            <div>最近一周陪练 <span class="font-semibold text-gray-700">${rangeCount(weekAgo)}</span> 次，最近一月 <span class="font-semibold text-gray-700">${rangeCount(monthAgo)}</span> 次，最近三个月 <span class="font-semibold text-gray-700">${rangeCount(threeMonthsAgo)}</span> 次</div>
-        </div>
-    </div>`}`;
+            ${inner}
+        </div>`);
+    }
 
+    // 约球汇总指标（基于 playFilteredRecs）
+    const playRangeCount = (since) => playFilteredRecs.filter(r => r.timestamp >= since).length;
+    let playTotalFee = 0, playTotalTransFee = 0, playTotalDuration = 0;
+    let playWin = 0, playLose = 0, playDraw = 0;
+    let unknownCourtCount = 0;
+    const courtStatsMap = {};
+    const tagStatsMap = {};
+
+    playFilteredRecs.forEach(r => {
+        playTotalFee += getActualFee(r);
+        playTotalTransFee += Number(r.transportation_fee) || 0;
+        const dur = Number(r.duration_minutes) || 0;
+        playTotalDuration += dur;
+
+        const outcome = parseMatchOutcome(r.score);
+        if (outcome === 'win') playWin++;
+        else if (outcome === 'lose') playLose++;
+        else if (outcome === 'draw') playDraw++;
+
+        const cname = (r.court_name_custom || courtMap[r.court_id] || '').trim();
+        if (cname) {
+            if (!courtStatsMap[cname]) courtStatsMap[cname] = { name: cname, count: 0, duration: 0, fee: 0 };
+            courtStatsMap[cname].count += 1;
+            courtStatsMap[cname].duration += dur;
+            courtStatsMap[cname].fee += getActualFee(r);
+        } else {
+            unknownCourtCount += 1;
+        }
+
+        const tagSet = new Set();
+        [r.type, r.tags].forEach(src => {
+            if (!src) return;
+            src.split(/[,，、;；]+/).map(s => s.trim()).filter(Boolean).forEach(t => tagSet.add(t));
+        });
+        tagSet.forEach(t => { tagStatsMap[t] = (tagStatsMap[t] || 0) + 1; });
+    });
+
+    const playTotalCount = playFilteredRecs.length;
+    const playAvgFee = playTotalCount > 0 ? playTotalFee / playTotalCount : 0;
+    const playAvgDur = playTotalCount > 0 ? Math.round(playTotalDuration / playTotalCount) : 0;
+    const scoredTotal = playWin + playLose + playDraw;
+    const playWinRate = scoredTotal > 0 ? ((playWin / scoredTotal) * 100).toFixed(1) : null;
+
+    const topCourts = Object.values(courtStatsMap).sort((a, b) => b.count - a.count || b.duration - a.duration);
+    const topTags = Object.entries(tagStatsMap)
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count);
+
+    // 约球球友展示列表（超出 18 位时默认折叠，保持页面紧凑）
+    const PLAY_PARTNER_LIMIT = 18;
+    const hasMorePlayPartners = playNames.length > PLAY_PARTNER_LIMIT;
+    let visiblePlayNames = st.playShowAllPartners ? playNames : playNames.slice(0, PLAY_PARTNER_LIMIT);
+    if (!st.playShowAllPartners && st.playPartner !== '__all__' && !visiblePlayNames.includes(st.playPartner)) {
+        visiblePlayNames = [...visiblePlayNames, st.playPartner];
+    }
+
+    view.innerHTML = `
+    <div class="mb-6">
+        <h1 class="text-2xl font-bold">📊 网球统计</h1>
+        <p class="text-gray-400 text-sm mt-1">汇总统计「陪练」与「约球」两类有效场次（已排除已取消记录）</p>
+    </div>
+
+    <!-- ==================== 陪练视图区域 ==================== -->
+    <section class="mb-8">
+        <div class="flex items-baseline justify-between flex-wrap gap-2 mb-3">
+            <h2 class="text-lg font-bold text-gray-800 flex items-center gap-1.5">💰 陪练统计</h2>
+            <span class="text-xs text-gray-400">仅统计「陪练」类型且未取消的收费记录</span>
+        </div>
+        ${names.length === 0 ? `
+        <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400">暂无陪练记录</div>` : `
+        <div class="bg-white rounded-xl border border-gray-100 p-4 mb-4">
+            <div class="flex flex-wrap gap-2">
+                <label class="cursor-pointer">
+                    <input type="radio" name="coachPartner" value="__all__" class="hidden peer" ${st.partner === '__all__' ? 'checked' : ''}>
+                    <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
+                        全部<span class="text-xs opacity-70">${paidRecs.length} 场</span>
+                    </span>
+                </label>
+                ${names.map(n => `
+                <label class="cursor-pointer">
+                    <input type="radio" name="coachPartner" value="${escTopic(n)}" class="hidden peer" ${n === st.partner ? 'checked' : ''}>
+                    <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-emerald-300 peer-checked:bg-emerald-500 peer-checked:text-white peer-checked:border-emerald-500">
+                        ${partnerLabel(n, n === st.partner)}<span class="text-xs opacity-70">${countBy[n]} 场</span>
+                    </span>
+                </label>`).join('')}
+            </div>
+        </div>
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
+                <div class="flex items-center gap-3">
+                    <button id="coach-prev" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">‹</button>
+                    <div class="text-lg font-semibold">${y} 年 ${m + 1} 月</div>
+                    <button id="coach-next" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">›</button>
+                    <button id="coach-today" class="text-xs text-blue-500 hover:underline">回到本月</button>
+                </div>
+                <div class="text-sm text-gray-500">本月 <span class="font-semibold text-gray-700">${totalCount}</span> 场 · 收入 <span class="text-emerald-600 font-bold">¥${formatMoney(totalFee)}</span></div>
+            </div>
+            <div class="grid grid-cols-7 gap-1 mb-1 text-center text-xs text-gray-400">
+                ${['日', '一', '二', '三', '四', '五', '六'].map((w, i) => `<div class="py-1 ${i === 0 || i === 6 ? 'text-red-400 font-semibold' : ''}">周${w}</div>`).join('')}
+            </div>
+            <div class="grid grid-cols-7 gap-1 select-none cursor-default">${cells.join('')}</div>
+            <div class="mt-3 text-sm text-gray-500 space-y-1">
+                <div>总合计收入 <span class="text-emerald-600 font-bold text-base">¥${formatMoney(totalAllTimeFee)}</span></div>
+                <div>最近一周陪练 <span class="font-semibold text-gray-700">${rangeCount(weekAgo)}</span> 次，最近一月 <span class="font-semibold text-gray-700">${rangeCount(monthAgo)}</span> 次，最近三个月 <span class="font-semibold text-gray-700">${rangeCount(threeMonthsAgo)}</span> 次</div>
+            </div>
+        </div>`}
+    </section>
+
+    <!-- ==================== 约球视图区域 ==================== -->
+    <section class="pt-6 border-t border-gray-200/80">
+        <div class="flex items-baseline justify-between flex-wrap gap-2 mb-3">
+            <h2 class="text-lg font-bold text-gray-800 flex items-center gap-1.5">🎾 约球统计</h2>
+            <span class="text-xs text-gray-400">统计「约球」类型且未取消的记录（费用按折扣后实际花费计算）</span>
+        </div>
+        ${playRecs.length === 0 ? `
+        <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400">暂无约球记录</div>` : `
+        <div class="bg-white rounded-xl border border-gray-100 p-4 mb-4">
+            <div class="flex flex-wrap gap-2 items-center">
+                <label class="cursor-pointer">
+                    <input type="radio" name="playPartner" value="__all__" class="hidden peer" ${st.playPartner === '__all__' ? 'checked' : ''}>
+                    <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-sky-300 peer-checked:bg-sky-500 peer-checked:text-white peer-checked:border-sky-500">
+                        全部<span class="text-xs opacity-70">${playRecs.length} 场</span>
+                    </span>
+                </label>
+                ${visiblePlayNames.map(n => `
+                <label class="cursor-pointer">
+                    <input type="radio" name="playPartner" value="${escTopic(n)}" class="hidden peer" ${n === st.playPartner ? 'checked' : ''}>
+                    <span class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border text-sm transition border-gray-200 text-gray-600 hover:border-sky-300 peer-checked:bg-sky-500 peer-checked:text-white peer-checked:border-sky-500">
+                        ${partnerLabel(n, n === st.playPartner)}<span class="text-xs opacity-70">${playCountBy[n]} 场</span>
+                    </span>
+                </label>`).join('')}
+                ${hasMorePlayPartners ? `
+                <button id="play-toggle-partners" type="button" class="inline-flex items-center gap-1 px-3 py-2 rounded-full border border-dashed border-gray-300 text-xs text-gray-500 hover:border-sky-400 hover:text-sky-600 transition">
+                    ${st.playShowAllPartners ? '收起球友 ▴' : `展开全部（共 ${playNames.length} 位）▾`}
+                </button>` : ''}
+            </div>
+        </div>
+
+        <!-- 约球核心统计卡片 -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+            <div class="bg-white rounded-xl border border-gray-100 p-4">
+                <div class="text-xs text-gray-400">累计约球</div>
+                <div class="text-2xl font-bold text-gray-800 mt-1">${playTotalCount} <span class="text-sm font-normal text-gray-400">场</span></div>
+                <div class="text-xs text-gray-400 mt-1">累计 ${fmtDurHours(playTotalDuration)} 小时 · 场均 ${playAvgDur} 分钟</div>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-100 p-4">
+                <div class="text-xs text-gray-400">累计花费（折后）</div>
+                <div class="text-2xl font-bold text-rose-500 mt-1">¥${formatMoney(playTotalFee)}</div>
+                <div class="text-xs text-gray-400 mt-1">场均 ¥${formatMoney(playAvgFee)}${playTotalTransFee > 0 ? ` · 另交通 ¥${formatMoney(playTotalTransFee)}` : ''}</div>
+            </div>
+            <div class="bg-white rounded-xl border border-gray-100 p-4">
+                <div class="text-xs text-gray-400">对局战绩</div>
+                ${scoredTotal > 0 ? `
+                <div class="text-2xl font-bold text-emerald-600 mt-1">${playWinRate}% <span class="text-xs font-normal text-gray-400">胜率</span></div>
+                <div class="text-xs text-gray-500 mt-1">${playWin}胜 · ${playLose}负${playDraw > 0 ? ` · ${playDraw}平` : ''}（共 ${scoredTotal} 场有比分）</div>` : `
+                <div class="text-2xl font-bold text-gray-300 mt-1">—</div>
+                <div class="text-xs text-gray-400 mt-1">暂无比分记录</div>`}
+            </div>
+            <div class="bg-white rounded-xl border border-gray-100 p-4">
+                <div class="text-xs text-gray-400">最常去球场</div>
+                ${topCourts.length > 0 ? `
+                <div class="text-lg font-bold text-sky-600 mt-1 truncate" title="${escTopic(topCourts[0].name)}">${escTopic(topCourts[0].name)}</div>
+                <div class="text-xs text-gray-400 mt-1">${topCourts[0].count} 场 · 共打卡 ${topCourts.length} 座球场</div>` : `
+                <div class="text-2xl font-bold text-gray-300 mt-1">—</div>
+                <div class="text-xs text-gray-400 mt-1">暂无场地数据</div>`}
+            </div>
+        </div>
+
+        <!-- 约球月历 -->
+        <div class="bg-white rounded-2xl border border-gray-100 p-5 mb-4">
+            <div class="flex items-center justify-between mb-4 flex-wrap gap-2">
+                <div class="flex items-center gap-3">
+                    <button id="play-prev" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">‹</button>
+                    <div class="text-lg font-semibold">${py} 年 ${pm + 1} 月</div>
+                    <button id="play-next" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">›</button>
+                    <button id="play-today" class="text-xs text-blue-500 hover:underline">回到本月</button>
+                </div>
+                <div class="text-sm text-gray-500">本月 <span class="font-semibold text-gray-700">${playMonthCount}</span> 场 · 时长 <span class="font-semibold text-gray-700">${fmtDurHours(playMonthDuration)}</span> 小时 · 花费 <span class="text-rose-500 font-bold">¥${formatMoney(playMonthFee)}</span></div>
+            </div>
+            <div class="grid grid-cols-7 gap-1 mb-1 text-center text-xs text-gray-400">
+                ${['日', '一', '二', '三', '四', '五', '六'].map((w, i) => `<div class="py-1 ${i === 0 || i === 6 ? 'text-red-400 font-semibold' : ''}">周${w}</div>`).join('')}
+            </div>
+            <div class="grid grid-cols-7 gap-1 select-none cursor-default">${playCells.join('')}</div>
+            <div class="mt-3 text-sm text-gray-500 space-y-1">
+                <div>总计 <span class="font-semibold text-gray-700">${playTotalCount}</span> 场 · 累计时长 <span class="font-semibold text-gray-700">${fmtDurHours(playTotalDuration)}</span> 小时 · 总合计花费 <span class="text-rose-500 font-bold text-base">¥${formatMoney(playTotalFee)}</span></div>
+                <div>最近一周约球 <span class="font-semibold text-gray-700">${playRangeCount(weekAgo)}</span> 次，最近一月 <span class="font-semibold text-gray-700">${playRangeCount(monthAgo)}</span> 次，最近三个月 <span class="font-semibold text-gray-700">${playRangeCount(threeMonthsAgo)}</span> 次</div>
+            </div>
+        </div>
+
+        <!-- 约球趋势图 -->
+        <div class="bg-white rounded-2xl border border-gray-100 p-5 mb-4">
+            <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
+                <div>
+                    <h3 class="text-sm font-bold text-gray-700">📈 约球频次与花费趋势</h3>
+                    <p class="text-xs text-gray-400 mt-0.5">${st.playPartner === '__all__' ? '全部约球记录' : `仅统计球友「${escTopic(st.playPartner)}」`}</p>
+                </div>
+                <div class="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs">
+                    <button id="play-trend-monthly" type="button" class="px-3 py-1 rounded-md transition ${st.playTrendMode === 'monthly' ? 'bg-white text-sky-600 font-semibold shadow-sm' : 'text-gray-500 hover:text-gray-700'}">近 12 个月</button>
+                    <button id="play-trend-yearly" type="button" class="px-3 py-1 rounded-md transition ${st.playTrendMode === 'yearly' ? 'bg-white text-sky-600 font-semibold shadow-sm' : 'text-gray-500 hover:text-gray-700'}">按年份</button>
+                </div>
+            </div>
+            <div id="play-trend-chart" class="w-full" style="height:280px;"></div>
+        </div>
+
+        <!-- 约球场地 & 类型分布 -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div class="bg-white rounded-2xl border border-gray-100 p-5">
+                <div class="flex items-center justify-between mb-3 gap-2">
+                    <h3 class="text-sm font-bold text-gray-700">🏟️ 常去球场排行</h3>
+                    <span class="text-xs text-gray-400">共 ${topCourts.length} 座球场${unknownCourtCount > 0 ? `（另 ${unknownCourtCount} 场未填）` : ''}</span>
+                </div>
+                ${topCourts.length === 0 ? '<div class="text-xs text-gray-400 py-8 text-center">暂无场地数据</div>' : `
+                <div class="space-y-2.5">
+                    ${topCourts.slice(0, 8).map((c, idx) => {
+                        const pct = topCourts[0].count > 0 ? Math.max(4, Math.round((c.count / topCourts[0].count) * 100)) : 0;
+                        return `
+                        <div>
+                            <div class="flex items-center justify-between text-xs mb-1 gap-2">
+                                <span class="text-gray-700 truncate"><span class="text-gray-400 mr-1.5 font-mono">${idx + 1}.</span>${escTopic(c.name)}</span>
+                                <span class="text-gray-500 shrink-0 font-mono">${c.count}场 · ${fmtDurHours(c.duration)}h · ¥${formatMoney(c.fee)}</span>
+                            </div>
+                            <div class="h-2 bg-gray-100 rounded-full overflow-hidden">
+                                <div class="h-full bg-sky-400 rounded-full" style="width:${pct}%"></div>
+                            </div>
+                        </div>`;
+                    }).join('')}
+                </div>`}
+            </div>
+            <div class="bg-white rounded-2xl border border-gray-100 p-5">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-sm font-bold text-gray-700">🏷️ 约球类型 / 标签分布</h3>
+                    <span class="text-xs text-gray-400">共 ${topTags.length} 类标签</span>
+                </div>
+                ${topTags.length === 0 ? '<div class="text-xs text-gray-400 py-8 text-center">暂无类型/标签数据</div>' : `
+                <div class="space-y-2.5">
+                    ${topTags.slice(0, 8).map(t => {
+                        const pct = topTags[0].count > 0 ? Math.max(4, Math.round((t.count / topTags[0].count) * 100)) : 0;
+                        const share = playTotalCount > 0 ? ((t.count / playTotalCount) * 100).toFixed(1) : '0';
+                        return `
+                        <div>
+                            <div class="flex items-center justify-between text-xs mb-1 gap-2">
+                                <span class="inline-flex items-center px-2 py-0.5 rounded border text-[11px] ${tennisTagColor(t.name)}">#${escTopic(t.name)}</span>
+                                <span class="text-gray-500 shrink-0 font-mono">${t.count} 场（${share}%）</span>
+                            </div>
+                            <div class="h-2 bg-gray-100 rounded-full overflow-hidden">
+                                <div class="h-full bg-emerald-400 rounded-full" style="width:${pct}%"></div>
+                            </div>
+                        </div>`;
+                    }).join('')}
+                </div>`}
+            </div>
+        </div>`}
+    </section>`;
+
+    // 恢复滚动位置（避免在下方约球区点击筛选/翻月时跳回页面顶部）
+    if (preserveScroll && mainEl) {
+        mainEl.scrollTop = prevScrollTop;
+    }
+
+    // ---- 陪练区事件绑定 ----
     $$('input[name="coachPartner"]').forEach(radio => {
-        radio.onchange = () => { st.partner = radio.value; renderCoachAnalysis(); };
+        radio.onchange = () => { st.partner = radio.value; renderTennisStats(true); };
     });
-    const nav = (offset) => { st.month = new Date(y, m + offset, 1); renderCoachAnalysis(); };
-    $('#coach-prev') && ($('#coach-prev').onclick = () => nav(-1));
-    $('#coach-next') && ($('#coach-next').onclick = () => nav(1));
+    const navCoach = (offset) => { st.month = new Date(y, m + offset, 1); renderTennisStats(true); };
+    $('#coach-prev') && ($('#coach-prev').onclick = () => navCoach(-1));
+    $('#coach-next') && ($('#coach-next').onclick = () => navCoach(1));
     $('#coach-today') && ($('#coach-today').onclick = () => {
-        const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); renderCoachAnalysis();
+        const n = new Date(); st.month = new Date(n.getFullYear(), n.getMonth(), 1); renderTennisStats(true);
     });
 
-    // 清理之前的轮播定时器
+    // ---- 约球区事件绑定 ----
+    $$('input[name="playPartner"]').forEach(radio => {
+        radio.onchange = () => { st.playPartner = radio.value; renderTennisStats(true); };
+    });
+    $('#play-toggle-partners') && ($('#play-toggle-partners').onclick = () => {
+        st.playShowAllPartners = !st.playShowAllPartners;
+        renderTennisStats(true);
+    });
+    const navPlay = (offset) => { st.playMonth = new Date(py, pm + offset, 1); renderTennisStats(true); };
+    $('#play-prev') && ($('#play-prev').onclick = () => navPlay(-1));
+    $('#play-next') && ($('#play-next').onclick = () => navPlay(1));
+    $('#play-today') && ($('#play-today').onclick = () => {
+        const n = new Date(); st.playMonth = new Date(n.getFullYear(), n.getMonth(), 1); renderTennisStats(true);
+    });
+    $('#play-trend-monthly') && ($('#play-trend-monthly').onclick = () => {
+        if (st.playTrendMode !== 'monthly') { st.playTrendMode = 'monthly'; renderTennisStats(true); }
+    });
+    $('#play-trend-yearly') && ($('#play-trend-yearly').onclick = () => {
+        if (st.playTrendMode !== 'yearly') { st.playTrendMode = 'yearly'; renderTennisStats(true); }
+    });
+
+    // ---- 渲染约球趋势图（ECharts）----
+    if (window.__tennisStatsChart) {
+        try { window.__tennisStatsChart.dispose(); } catch (_) {}
+        window.__tennisStatsChart = null;
+    }
+    if (window.__tennisStatsResizeHandler) {
+        window.removeEventListener('resize', window.__tennisStatsResizeHandler);
+        window.__tennisStatsResizeHandler = null;
+    }
+    const chartEl = document.getElementById('play-trend-chart');
+    if (chartEl && typeof echarts !== 'undefined' && playRecs.length > 0) {
+        const labels = [];
+        const counts = [];
+        const fees = [];
+        if (st.playTrendMode === 'yearly') {
+            const byYear = {};
+            playFilteredRecs.forEach(r => {
+                const yr = String(new Date(r.timestamp).getFullYear());
+                if (!byYear[yr]) byYear[yr] = { count: 0, fee: 0 };
+                byYear[yr].count += 1;
+                byYear[yr].fee += getActualFee(r);
+            });
+            Object.keys(byYear).sort().forEach(yr => {
+                labels.push(yr + '年');
+                counts.push(byYear[yr].count);
+                fees.push(Math.round(byYear[yr].fee * 100) / 100);
+            });
+        } else {
+            // 近 12 个月（以当前自然月为终点）
+            const byMonth = {};
+            playFilteredRecs.forEach(r => {
+                const dt = new Date(r.timestamp);
+                const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+                if (!byMonth[key]) byMonth[key] = { count: 0, fee: 0 };
+                byMonth[key].count += 1;
+                byMonth[key].fee += getActualFee(r);
+            });
+            for (let i = 11; i >= 0; i--) {
+                const dt = new Date(today.getFullYear(), today.getMonth() - i, 1);
+                const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+                labels.push(key);
+                counts.push(byMonth[key]?.count || 0);
+                fees.push(Math.round((byMonth[key]?.fee || 0) * 100) / 100);
+            }
+        }
+        const chart = echarts.init(chartEl);
+        window.__tennisStatsChart = chart;
+        chart.setOption({
+            tooltip: {
+                trigger: 'axis',
+                axisPointer: { type: 'shadow' },
+            },
+            legend: {
+                data: ['约球场次', '约球花费'],
+                bottom: 4,
+                textStyle: { color: '#6b7280', fontSize: 12 },
+            },
+            grid: { left: 48, right: 64, top: 40, bottom: 54 },
+            xAxis: {
+                type: 'category',
+                data: labels,
+                axisLabel: { color: '#6b7280', fontSize: 11 },
+                axisLine: { lineStyle: { color: '#e5e7eb' } },
+            },
+            yAxis: [
+                {
+                    type: 'value',
+                    name: '场次',
+                    minInterval: 1,
+                    nameTextStyle: { color: '#9ca3af', fontSize: 11 },
+                    axisLabel: { color: '#6b7280', fontSize: 11 },
+                    splitLine: { lineStyle: { color: '#f3f4f6' } },
+                },
+                {
+                    type: 'value',
+                    name: '花费(元)',
+                    nameTextStyle: { color: '#9ca3af', fontSize: 11 },
+                    axisLabel: { color: '#6b7280', fontSize: 11, formatter: '¥{value}' },
+                    splitLine: { show: false },
+                },
+            ],
+            series: [
+                {
+                    name: '约球场次',
+                    type: 'bar',
+                    barMaxWidth: 28,
+                    itemStyle: { color: '#38bdf8', borderRadius: [6, 6, 0, 0] },
+                    data: counts,
+                },
+                {
+                    name: '约球花费',
+                    type: 'line',
+                    yAxisIndex: 1,
+                    smooth: true,
+                    symbol: 'circle',
+                    symbolSize: 6,
+                    itemStyle: { color: '#f43f5e' },
+                    lineStyle: { color: '#f43f5e', width: 2 },
+                    areaStyle: { color: 'rgba(244,63,94,0.08)' },
+                    data: fees,
+                },
+            ],
+        });
+        window.__tennisStatsResizeHandler = () => {
+            if (window.__tennisStatsChart) window.__tennisStatsChart.resize();
+        };
+        window.addEventListener('resize', window.__tennisStatsResizeHandler);
+    }
+
+    // ---- 清理并启动多场日轮播定时器（陪练 + 约球）----
     if (window.__coachCarouselTimers) {
         window.__coachCarouselTimers.forEach(t => clearInterval(t));
     }
     window.__coachCarouselTimers = [];
-    // 多场日自动轮播（每 2.5 秒切换一次）
+    // 陪练多场日自动轮播
     carouselDays.forEach(d => {
         const recs = dayMap[d];
         let idx = 0;
@@ -4774,18 +7044,39 @@ async function renderCoachAnalysis() {
             idx = (idx + 1) % recs.length;
             const feeEl = document.getElementById(`carl_${d}`);
             const partnerEl = document.getElementById(`carlp_${d}`);
-            if (!feeEl) { clearInterval(timer); return; } // DOM 已销毁
+            if (!feeEl) { clearInterval(timer); return; }
             feeEl.textContent = `¥${formatMoney(recs[idx].fee)}`;
-            partnerEl.innerHTML = partnerLabelMulti(recs[idx].partner || '');
-            // 更新小圆点
+            partnerEl.innerHTML = coachPartnerLabelMulti(recs[idx].partner || '');
             for (let i = 0; i < recs.length; i++) {
                 const dot = document.getElementById(`carl_dot_${d}_${i}`);
-                if (dot) dot.className = `w-1 h-1 rounded-full ${i === idx ? 'bg-emerald-500' : 'bg-emerald-200'}`;
+                if (dot) dot.className = `w-2 h-2 rounded-full ${i === idx ? 'bg-emerald-500' : 'bg-emerald-200'}`;
+            }
+        }, 2500);
+        window.__coachCarouselTimers.push(timer);
+    });
+    // 约球多场日自动轮播
+    playCarouselDays.forEach(d => {
+        const recs = playDayMap[d];
+        let idx = 0;
+        const timer = setInterval(() => {
+            idx = (idx + 1) % recs.length;
+            const feeEl = document.getElementById(`play_carl_${d}`);
+            const partnerEl = document.getElementById(`play_carlp_${d}`);
+            const subEl = document.getElementById(`play_carlsub_${d}`);
+            if (!feeEl) { clearInterval(timer); return; }
+            const cur = recs[idx];
+            feeEl.innerHTML = renderPlayFeeHtml(cur.fee);
+            partnerEl.innerHTML = renderPlayMainLabel(cur);
+            if (subEl) subEl.innerHTML = renderPlaySubLabel(cur);
+            for (let i = 0; i < recs.length; i++) {
+                const dot = document.getElementById(`play_carl_dot_${d}_${i}`);
+                if (dot) dot.className = `w-2 h-2 rounded-full ${i === idx ? 'bg-sky-500' : 'bg-sky-200'}`;
             }
         }, 2500);
         window.__coachCarouselTimers.push(timer);
     });
 }
+const renderCoachAnalysis = renderTennisStats;
 
 // 球友管理（约球/陪练 上下布局，各自独立筛选排序）
 async function renderTennisPartners() {
@@ -4925,7 +7216,7 @@ async function renderTennisPartners() {
                 </div>
             </div>
             <!-- 卡片网格 -->
-            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">${cards}</div>
+            <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">${cards}</div>
         </div>`;
     };
 
@@ -9020,13 +11311,20 @@ function showTopicItemEditor(item) {
 }
 
 // ========== 启动 ==========
-try { route(); } catch(e) { console.error('route init error:', e); }
-// 健康检查
+// 先拉一次 /api/health 应用本机 hidden_modules（防止被隐藏模块闪烁），再进入路由
 api('GET','/api/health').then(d => {
     const root = $('#statusBar');
-    if (d && d.status === 'ok') root.innerHTML = `✅ 已连接 v${d.version}`;
-    else root.innerHTML = '⚠️ 服务异常';
-}).catch(() => { $('#statusBar').innerHTML = '❌ 服务器未连接'; });
+    if (d && d.status === 'ok') {
+        root.innerHTML = `✅ 已连接 v${d.version}`;
+        if (Array.isArray(d.hidden_modules)) applyHiddenModules(d.hidden_modules);
+    } else {
+        root.innerHTML = '⚠️ 服务异常';
+    }
+    try { route(); } catch(e) { console.error('route init error:', e); }
+}).catch(() => {
+    $('#statusBar').innerHTML = '❌ 服务器未连接';
+    try { route(); } catch(e) { console.error('route init error:', e); }
+});
 // ============ 网球视频专题 ============
 // 注：fmtSize 复用 app.js 已有的 const fmtSize
 function fmtDuration(ms) {

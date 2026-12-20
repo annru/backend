@@ -92,6 +92,15 @@ func InitSchema(db *sql.DB) {
 			name TEXT NOT NULL UNIQUE,
 			color TEXT NOT NULL DEFAULT '#FF9800'
 		);`,
+
+		// 保留手机端独有表（穿线记录 stringingRecords、体能 physicalRecords、资产 assetItems/assetCategories、
+		// 网球日记 diaries、耗材 ballPurchaseRecords、settings、hiddenPhotoPaths 等），
+		// 确保 /api/tennis/export 实时导出时无损回传，不再丢失手机端数据。
+		`CREATE TABLE IF NOT EXISTS mobile_passthrough (
+			key TEXT PRIMARY KEY,
+			payload TEXT NOT NULL,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -400,6 +409,31 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 				strd(o["name"]),
 				strd(o["colorHex"], "#FF9800"),
 			)
+		}
+	}
+
+	// 7. mobile_passthrough — 无损保存手机端独有模块（穿线记录、体能、资产、日记、耗材、设置等）
+	// 空数组不覆盖历史非空数据，避免手机端清空后误同步把服务器留存的穿线记录也抹掉。
+	handledKeys := map[string]bool{
+		"records":              true,
+		"courts":               true,
+		"partners":             true,
+		"matchWatchingRecords": true,
+		"aiReports":            true,
+		"tags":                 true,
+	}
+	if ptStmt, perr := tx.Prepare(`INSERT OR REPLACE INTO mobile_passthrough (key, payload, updated_at) VALUES (?, ?, strftime('%s','now'))`); perr == nil {
+		defer ptStmt.Close()
+		for k, v := range doc {
+			if handledKeys[k] || v == nil {
+				continue
+			}
+			if arr, isArr := v.([]any); isArr && len(arr) == 0 {
+				continue
+			}
+			if raw, merr := json.Marshal(v); merr == nil {
+				ptStmt.Exec(k, string(raw))
+			}
 		}
 	}
 
@@ -843,12 +877,46 @@ func ExportZipFromDB(db *sql.DB, mediaRoot string, zipPath string) error {
 
 	// 序列化：snake_case → camelCase
 	root := map[string]any{
-		"records":            convertRecordsToJSON(records),
-		"courts":             convertCourtsToJSON(courts),
-		"partners":           convertPartnersToJSON(partners),
-		"tags":               convertTagsToJSON(tags),
+		"records":              convertRecordsToJSON(records),
+		"courts":               convertCourtsToJSON(courts),
+		"partners":             convertPartnersToJSON(partners),
+		"tags":                 convertTagsToJSON(tags),
 		"matchWatchingRecords": convertMatchWatchingToJSON(matchWatching),
-		"aiReports":          convertAIReportsToJSON(aiReports),
+		"aiReports":            convertAIReportsToJSON(aiReports),
+	}
+
+	// 7. 合并手机端独有模块（穿线记录、体能、资产、日记、耗材、设置等），并一并打包其关联图片
+	if rows, qerr := db.Query(`SELECT key, payload FROM mobile_passthrough`); qerr == nil {
+		for rows.Next() {
+			var k, payload string
+			if rows.Scan(&k, &payload) != nil || k == "" {
+				continue
+			}
+			if _, exists := root[k]; exists {
+				continue
+			}
+			var val any
+			if json.Unmarshal([]byte(payload), &val) != nil {
+				continue
+			}
+			root[k] = val
+			// 顺带把 stringingRecords / physicalRecords / ballPurchaseRecords 里的图片打包进 zip
+			if arr, ok := val.([]any); ok {
+				for _, item := range arr {
+					if m, ok := item.(map[string]any); ok {
+						if imgStr, ok := m["imagePaths"].(string); ok && imgStr != "" {
+							for _, part := range strings.FieldsFunc(imgStr, func(r rune) bool { return r == '\n' || r == ',' }) {
+								part = strings.TrimSpace(part)
+								if part != "" {
+									addMedia(part, "")
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		rows.Close()
 	}
 
 	dataBytes, err := json.MarshalIndent(root, "", "  ")

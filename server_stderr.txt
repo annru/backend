@@ -1,9 +1,16 @@
-2026/12/12 11:47:31   ⚙️  配置文件 → E:\myLifeWorkspace\backend\config.json
-2026/12/12 11:47:31   📋 EMR 健康档案模块已注册
-2026/12/12 11:47:31   📁 专题管理模块已注册（源文件副本模式）
-2026/12/12 11:47:31   ⚙️  开发模式：从磁盘加载前端 → E:\myLifeWorkspace\backend\web
-2026/12/12 11:47:32 HomeServer v0.2.0 listening on :8080
-2026/12/12 11:47:32   网页端  → http://localhost:8080
-2026/12/12 11:47:32   STORAGE_ROOT      = E:\myLifeWorkspace\backend\storage
-2026/12/12 11:47:32   TENNIS_VIDEO_ROOT = 
-2026/12/12 11:47:32   AUTH_TOKEN        = disabled
+2026/12/20 08:47:05   ⚙️  配置文件 → E:\myLifeWorkspace\backend\config.json
+2026/12/20 08:47:05   📋 EMR 健康档案模块已注册
+2026/12/20 08:47:05   📁 专题管理模块已注册（源文件副本模式）
+2026/12/20 08:47:05   📔 我的日记模块已注册
+2026/12/20 08:47:05   🤝 人际关系模块已注册
+2026/12/20 08:47:05   📚 阅读与影音模块已注册
+2026/12/20 08:47:05   ✅ 计划与待办模块已注册
+2026/12/20 08:47:05   💰 收支统计模块已注册
+2026/12/20 08:47:06   🔐 啊啊啊（加密账单）模块已注册 → E:\myLifeWorkspace\backend\storage\aaa
+2026/12/20 08:47:06   ✨ 年度复盘模块已注册
+2026/12/20 08:47:06   ⚙️  开发模式：从磁盘加载前端 → E:\myLifeWorkspace\backend\web
+2026/12/20 08:47:06 HomeServer v0.4.0 listening on :8080
+2026/12/20 08:47:06   网页端  → http://localhost:8080
+2026/12/20 08:47:06   STORAGE_ROOT      = E:\myLifeWorkspace\backend\storage
+2026/12/20 08:47:06   TENNIS_VIDEO_ROOT = 
+2026/12/20 08:47:06   AUTH_TOKEN        = disabled

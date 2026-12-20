@@ -12,11 +12,24 @@ import (
 
 // Handler 返回一个 http.Handler，从 root 目录下提供文件。
 // URL 格式：/api/media/stored/{相对路径}
+// 可选参数 ?w=240|400|640 返回磁盘缓存的压缩缩略图（用于照片墙极速渲染），不带参数则流式返回原文件。
 // 自动支持 HTTP Range，浏览器/ExoPlayer 可边下边播。
 func Handler(root string) http.Handler {
-	root = filepath.Clean(root) + string(os.PathSeparator)
-	fs := http.Dir(root)
-	return http.StripPrefix("/api/media/stored/", http.FileServer(fs))
+	cleanRoot := filepath.Clean(root)
+	fsHandler := http.StripPrefix("/api/media/stored/", http.FileServer(http.Dir(cleanRoot+string(os.PathSeparator))))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rel := strings.TrimPrefix(r.URL.Path, "/api/media/stored/")
+		cleanRel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+rel)), "/")
+		if cleanRel == "aaa" || strings.HasPrefix(cleanRel, "aaa/") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if tw := parseThumbWidth(r.URL.Query().Get("w")); tw > 0 {
+			serveThumbnail(w, r, cleanRoot, rel, tw)
+			return
+		}
+		fsHandler.ServeHTTP(w, r)
+	})
 }
 
 // ExternalHandler 返回 TennisLog 外部视频的流式服务。

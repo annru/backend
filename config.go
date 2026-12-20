@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"log"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 type Config struct {
@@ -19,8 +24,10 @@ type Config struct {
 	OpenAIAPIKey         string `json:"openai_api_key"`
 	OpenAIModel          string `json:"openai_model"`
 	OpenAITimeoutSeconds int    `json:"openai_timeout_seconds"`
-	FfmpegPath           string `json:"ffmpeg_path"`        // ffmpeg 全路径，默认 C:\ffmpeg\bin\ffmpeg.exe
-	FfprobePath          string `json:"ffprobe_path"`       // ffprobe 全路径，默认 C:\ffmpeg\bin\ffprobe.exe
+	FfmpegPath           string   `json:"ffmpeg_path"`        // ffmpeg 全路径，默认 C:\ffmpeg\bin\ffmpeg.exe
+	FfprobePath          string   `json:"ffprobe_path"`       // ffprobe 全路径，默认 C:\ffmpeg\bin\ffprobe.exe
+	HiddenModules        []string `json:"hidden_modules"`     // 本机隐藏的模块名称（支持中文菜单大模块名、子模块名、「大模块/子模块」或路由 key）
+	ConfigPath           string   `json:"-"`                  // 实际加载的 config.json 路径（用于热读取 hidden_modules）
 }
 
 func loadConfig() Config {
@@ -44,9 +51,11 @@ func loadConfig() Config {
 		OpenAITimeoutSeconds: envIntOr("OPENAI_TIMEOUT_SECONDS", 120),
 		FfmpegPath:           envOr("FFMPEG_PATH", `C:\ffmpeg\bin\ffmpeg.exe`),
 		FfprobePath:          envOr("FFPROBE_PATH", `C:\ffmpeg\bin\ffprobe.exe`),
+		HiddenModules:        parseCSVEnv("HIDDEN_MODULES"),
 	}
 
 	if hasFile {
+		cfg.ConfigPath = filepath.Join(baseDir, "config.json")
 		if fileCfg.Port != "" {
 			cfg.Port = fileCfg.Port
 		}
@@ -83,9 +92,33 @@ func loadConfig() Config {
 		if fileCfg.FfprobePath != "" {
 			cfg.FfprobePath = fileCfg.FfprobePath
 		}
+		if len(fileCfg.HiddenModules) > 0 {
+			cfg.HiddenModules = cleanStringList(fileCfg.HiddenModules)
+		}
 	}
 
 	return cfg
+}
+
+func parseCSVEnv(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	return cleanStringList(strings.Split(raw, ","))
+}
+
+func cleanStringList(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // findConfigFile 依次在当前工作目录、exe 所在目录查找 config.json。
@@ -102,6 +135,7 @@ func findConfigFile() (string, Config, bool) {
 		if err != nil {
 			continue
 		}
+		data = decodeConfigBytes(data)
 		var fc Config
 		if err := json.Unmarshal(data, &fc); err != nil {
 			continue
@@ -109,6 +143,18 @@ func findConfigFile() (string, Config, bool) {
 		return dir, fc, true
 	}
 	return exeDir, Config{}, false
+}
+
+// decodeConfigBytes 自动兼容 UTF-8、UTF-8 BOM 以及 Windows 记事本常见的 GBK/GB18030 编码。
+func decodeConfigBytes(data []byte) []byte {
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	if utf8.Valid(data) {
+		return data
+	}
+	if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(data); err == nil {
+		return decoded
+	}
+	return data
 }
 
 // executableDir 当前可执行文件所在目录；取不到时退回当前工作目录。

@@ -1,9 +1,14 @@
 package diet
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log"
 	"net/http"
@@ -50,6 +55,7 @@ func Register(mux *http.ServeMux, db *sql.DB, storageDir string) {
 	mux.HandleFunc("/api/diet/recipes", recipesList(db))
 	mux.HandleFunc("/api/diet/recipes/", recipeOne(db))
 	mux.HandleFunc("/api/diet/photos", photosList(db, storageDir))
+	mux.HandleFunc("/api/diet/photos/rotate", photoRotateHandler(storageDir))
 
 	// ---- Ingredients ----
 	mux.HandleFunc("/api/diet/ingredients", ingredientsList(db))
@@ -672,6 +678,27 @@ func numVal(v any, def int64) int64 {
 	return idVal(v, def)
 }
 
+func floatVal(v any, def float64) float64 {
+	if v == nil {
+		return def
+	}
+	switch x := v.(type) {
+	case float64:
+		return x
+	case int64:
+		return float64(x)
+	case int:
+		return float64(x)
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return f
+		}
+		return def
+	default:
+		return def
+	}
+}
+
 func strVal(v any, defs ...string) string {
 	def := ""
 	if len(defs) > 0 {
@@ -695,6 +722,7 @@ type dietPhotoItem struct {
 	Timestamp int64  `json:"timestamp"`
 	Caption   string `json:"caption"`
 	MealType  string `json:"meal_type"`
+	MTime     int64  `json:"mtime"`
 }
 
 func photosList(db *sql.DB, storageDir string) http.HandlerFunc {
@@ -725,6 +753,13 @@ func photosList(db *sql.DB, storageDir string) http.HandlerFunc {
 				if p == "" {
 					continue
 				}
+				// 校验磁盘文件真实存在，避免旧 content:// URI 或缺失文件导致美食照片墙出现白板/裂图
+				rel := strings.TrimPrefix(filepath.ToSlash(p), "healthydietlog/")
+				diskPath := filepath.Join(storageDir, filepath.FromSlash(rel))
+				fi, err := os.Stat(diskPath)
+				if err != nil || fi.IsDir() || fi.Size() == 0 {
+					continue
+				}
 				all = append(all, dietPhotoItem{
 					Path:      p,
 					URL:       "/api/diet/media/" + p,
@@ -732,6 +767,7 @@ func photosList(db *sql.DB, storageDir string) http.HandlerFunc {
 					Timestamp: ts,
 					Caption:   caption,
 					MealType:  mealType,
+					MTime:     fi.ModTime().UnixMilli(),
 				})
 			}
 		}
@@ -762,11 +798,202 @@ func splitPhotoPaths(raw string) []string {
 	return parts
 }
 
+// photoRotateHandler POST /api/diet/photos/rotate — 原地旋转磁盘上的美食原图（90/180/270/-90°）并原子写回。
+// 写回后文件 ModTime/Size 变化，/api/media/stored/?w= 缩略图缓存会自动重新生成。
+func photoRotateHandler(storageDir string) http.HandlerFunc {
+	cleanRoot := filepath.Clean(storageDir)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		var req struct {
+			Path    string `json:"path"`
+			Degrees int    `json:"degrees"`
+		}
+		if err := util.DecodeJSON(r, &req); err != nil {
+			util.WriteJSON(w, 400, map[string]any{"error": "invalid json: " + err.Error()})
+			return
+		}
+		p := strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(req.Path)), "/")
+		if !strings.HasPrefix(p, "healthydietlog/") || strings.Contains(p, "..") {
+			util.WriteJSON(w, 400, map[string]any{"error": "invalid photo path"})
+			return
+		}
+		rel := strings.TrimPrefix(p, "healthydietlog/")
+		abs := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
+		if !strings.HasPrefix(abs, cleanRoot+string(os.PathSeparator)) {
+			util.WriteJSON(w, 403, map[string]any{"error": "forbidden path"})
+			return
+		}
+
+		deg := ((req.Degrees % 360) + 360) % 360
+		if deg == 0 {
+			deg = 90
+		}
+		if deg != 90 && deg != 180 && deg != 270 {
+			util.WriteJSON(w, 400, map[string]any{"error": "degrees must be 90, 180, 270 or -90"})
+			return
+		}
+
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				util.WriteJSON(w, 404, map[string]any{"error": "文件不存在"})
+				return
+			}
+			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+
+		srcImg, format, err := image.Decode(bytes.NewReader(raw))
+		if err != nil {
+			util.WriteJSON(w, 400, map[string]any{"error": "无法解码图片: " + err.Error()})
+			return
+		}
+
+		rotImg := rotateImagePixels(srcImg, deg)
+		tmpPath := abs + ".rot.tmp"
+		f, err := os.Create(tmpPath)
+		if err != nil {
+			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		var encErr error
+		if strings.EqualFold(filepath.Ext(abs), ".png") || format == "png" {
+			encErr = png.Encode(f, rotImg)
+		} else {
+			encErr = jpeg.Encode(f, rotImg, &jpeg.Options{Quality: 92})
+		}
+		closeErr := f.Close()
+		if encErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			if encErr != nil {
+				util.WriteJSON(w, 500, map[string]any{"error": encErr.Error()})
+			} else {
+				util.WriteJSON(w, 500, map[string]any{"error": closeErr.Error()})
+			}
+			return
+		}
+		if err := os.Rename(tmpPath, abs); err != nil {
+			_ = os.Remove(tmpPath)
+			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		now := time.Now()
+		_ = os.Chtimes(abs, now, now)
+
+		b := rotImg.Bounds()
+		util.WriteJSON(w, 200, map[string]any{
+			"ok":     true,
+			"v":      now.UnixMilli(),
+			"width":  b.Dx(),
+			"height": b.Dy(),
+		})
+	}
+}
+
+func rotateImagePixels(src image.Image, deg int) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	switch deg {
+	case 90: // 顺时针 90°
+		dst := image.NewRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(h-1-y, x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 180:
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(w-1-x, h-1-y, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	case 270: // 逆时针 90°
+		dst := image.NewRGBA(image.Rect(0, 0, h, w))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(y, w-1-x, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	default:
+		dst := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				dst.Set(x, y, src.At(b.Min.X+x, b.Min.Y+y))
+			}
+		}
+		return dst
+	}
+}
+
 // ===================== Ingredients =====================
 
 func ingredientsList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query("SELECT id,name,category,default_unit,note,image_uris FROM ingredients ORDER BY category, name")
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "invalid json: "+err.Error(), 400)
+				return
+			}
+			name := strings.TrimSpace(strVal(body["name"]))
+			if name == "" {
+				http.Error(w, "name required", 400)
+				return
+			}
+			stockQty := floatVal(body["stockQty"], -1)
+			reminderDays := numVal(body["reminderDays"], 0)
+			if reminderDays < 0 {
+				reminderDays = 0
+			}
+			lastUpdated := numVal(body["lastUpdatedAt"], 0)
+			if lastUpdated <= 0 {
+				lastUpdated = time.Now().UnixMilli()
+			}
+			storageType := normalizeStorageType(strVal(body["storageType"]))
+			expiresAt := numVal(body["expiresAt"], 0)
+			if expiresAt < 0 {
+				expiresAt = 0
+			}
+
+			id := idVal(body["id"], 0)
+			var res sql.Result
+			var err error
+			if id > 0 {
+				res, err = db.Exec(
+					`INSERT OR REPLACE INTO ingredients (id,name,category,default_unit,note,image_uris,stock_qty,reminder_days,last_updated_at,storage_type,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+					id, name, strVal(body["category"], "其他"), strVal(body["defaultUnit"], "g"), strVal(body["note"]), strVal(body["imageUris"]),
+					stockQty, reminderDays, lastUpdated, storageType, expiresAt,
+				)
+			} else {
+				res, err = db.Exec(
+					`INSERT INTO ingredients (name,category,default_unit,note,image_uris,stock_qty,reminder_days,last_updated_at,storage_type,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+					name, strVal(body["category"], "其他"), strVal(body["defaultUnit"], "g"), strVal(body["note"]), strVal(body["imageUris"]),
+					stockQty, reminderDays, lastUpdated, storageType, expiresAt,
+				)
+			}
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			newID := id
+			if newID <= 0 && res != nil {
+				newID, _ = res.LastInsertId()
+			}
+			util.WriteJSON(w, 201, map[string]any{"status": "ok", "id": newID})
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		rows, err := db.Query("SELECT id,name,category,default_unit,note,image_uris,stock_qty,reminder_days,last_updated_at,storage_type,expires_at FROM ingredients ORDER BY category, name")
 		if err != nil {
 			http.Error(w, "db error", 500)
 			return
@@ -774,16 +1001,22 @@ func ingredientsList(db *sql.DB) http.HandlerFunc {
 		defer rows.Close()
 		list := []map[string]any{}
 		for rows.Next() {
-			var id int64
-			var name, category, unit, note, imageUris string
-			if rows.Scan(&id, &name, &category, &unit, &note, &imageUris) == nil {
+			var id, reminderDays, lastUpdated, expiresAt int64
+			var stockQty float64
+			var name, category, unit, note, imageUris, storageType string
+			if rows.Scan(&id, &name, &category, &unit, &note, &imageUris, &stockQty, &reminderDays, &lastUpdated, &storageType, &expiresAt) == nil {
 				list = append(list, map[string]any{
-					"id":          id,
-					"name":        name,
-					"category":    category,
-					"defaultUnit": unit,
-					"note":        note,
-					"imageUris":   imageUris,
+					"id":            id,
+					"name":          name,
+					"category":      category,
+					"defaultUnit":   unit,
+					"note":          note,
+					"imageUris":     imageUris,
+					"stockQty":      stockQty,
+					"reminderDays":  reminderDays,
+					"lastUpdatedAt": lastUpdated,
+					"storageType":   storageType,
+					"expiresAt":     expiresAt,
 				})
 			}
 		}
@@ -791,29 +1024,230 @@ func ingredientsList(db *sql.DB) http.HandlerFunc {
 	}
 }
 
+func normalizeStorageType(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "refrigerated", "fridge", "cold", "冷藏", "冰箱冷藏":
+		return "refrigerated"
+	case "frozen", "freeze", "冷冻", "冰箱冷冻":
+		return "frozen"
+	default:
+		return ""
+	}
+}
+
 func ingredientOne(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		idStr := strings.TrimPrefix(r.URL.Path, "/api/diet/ingredients/")
-		idStr = strings.TrimSuffix(idStr, "/")
-		id, _ := strconv.ParseInt(idStr, 10, 64)
+		rest := strings.TrimPrefix(r.URL.Path, "/api/diet/ingredients/")
+		rest = strings.TrimSuffix(rest, "/")
+		isQuickUpdate := false
+		if strings.HasSuffix(rest, "/update") {
+			isQuickUpdate = true
+			rest = strings.TrimSuffix(rest, "/update")
+		}
+		id, _ := strconv.ParseInt(rest, 10, 64)
+		if id <= 0 {
+			http.Error(w, "invalid id", 400)
+			return
+		}
+
+		// POST /api/diet/ingredients/{id}/update — 快捷更新库存（支持 delta=-1/+1、直接设数量、仅打卡更新日期、或切换冷藏/冷冻与提醒周期）
+		if isQuickUpdate {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", 405)
+				return
+			}
+			var curQty float64
+			var curRem, curUpdated, curExpires int64
+			var curName, curCat, curUnit, curNote, curImgs, curStorage string
+			err := db.QueryRow(
+				`SELECT name,category,default_unit,note,image_uris,stock_qty,reminder_days,last_updated_at,storage_type,expires_at FROM ingredients WHERE id=?`,
+				id,
+			).Scan(&curName, &curCat, &curUnit, &curNote, &curImgs, &curQty, &curRem, &curUpdated, &curStorage, &curExpires)
+			if err == sql.ErrNoRows {
+				http.Error(w, "not found", 404)
+				return
+			}
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			now := time.Now().UnixMilli()
+			touchTime := true
+
+			if v, ok := body["touchTime"]; ok {
+				if b, ok2 := v.(bool); ok2 {
+					touchTime = b
+				}
+			}
+			if v, ok := body["delta"]; ok && v != nil {
+				delta := floatVal(v, 0)
+				if curQty < 0 {
+					curQty = 0
+				}
+				curQty = curQty + delta
+				if curQty < 0 {
+					curQty = 0
+				}
+				touchTime = true
+			}
+			if v, ok := body["stockQty"]; ok {
+				if v == nil {
+					curQty = -1
+				} else {
+					curQty = floatVal(v, -1)
+				}
+			}
+			if v, ok := body["reminderDays"]; ok && v != nil {
+				curRem = numVal(v, 0)
+				if curRem < 0 {
+					curRem = 0
+				}
+			}
+			if v, ok := body["storageType"]; ok {
+				curStorage = normalizeStorageType(strVal(v))
+			}
+			if v, ok := body["expiresAt"]; ok {
+				if v == nil {
+					curExpires = 0
+				} else {
+					curExpires = numVal(v, 0)
+					if curExpires < 0 {
+						curExpires = 0
+					}
+				}
+			}
+			if v, ok := body["note"]; ok {
+				curNote = strVal(v)
+			}
+			if touchTime {
+				curUpdated = now
+			}
+
+			if _, err := db.Exec(
+				`UPDATE ingredients SET stock_qty=?, reminder_days=?, last_updated_at=?, storage_type=?, expires_at=?, note=? WHERE id=?`,
+				curQty, curRem, curUpdated, curStorage, curExpires, curNote, id,
+			); err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]any{
+				"id":            id,
+				"name":          curName,
+				"category":      curCat,
+				"defaultUnit":   curUnit,
+				"note":          curNote,
+				"imageUris":     curImgs,
+				"stockQty":      curQty,
+				"reminderDays":  curRem,
+				"lastUpdatedAt": curUpdated,
+				"storageType":   curStorage,
+				"expiresAt":     curExpires,
+			})
+			return
+		}
+
 		switch r.Method {
+		case http.MethodGet:
+			var curQty float64
+			var curRem, curUpdated, curExpires int64
+			var curName, curCat, curUnit, curNote, curImgs, curStorage string
+			err := db.QueryRow(
+				`SELECT name,category,default_unit,note,image_uris,stock_qty,reminder_days,last_updated_at,storage_type,expires_at FROM ingredients WHERE id=?`,
+				id,
+			).Scan(&curName, &curCat, &curUnit, &curNote, &curImgs, &curQty, &curRem, &curUpdated, &curStorage, &curExpires)
+			if err == sql.ErrNoRows {
+				http.Error(w, "not found", 404)
+				return
+			}
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			util.WriteJSON(w, 200, map[string]any{
+				"id":            id,
+				"name":          curName,
+				"category":      curCat,
+				"defaultUnit":   curUnit,
+				"note":          curNote,
+				"imageUris":     curImgs,
+				"stockQty":      curQty,
+				"reminderDays":  curRem,
+				"lastUpdatedAt": curUpdated,
+				"storageType":   curStorage,
+				"expiresAt":     curExpires,
+			})
 		case http.MethodPut, http.MethodPost:
 			var body map[string]any
 			json.NewDecoder(r.Body).Decode(&body)
-			q := `INSERT OR REPLACE INTO ingredients (id,name,category,default_unit,note,image_uris) VALUES(?,?,?,?,?,?)`
+			targetID := idVal(body["id"], id)
+
+			// 读取已有库存元数据，避免局部编辑覆盖掉 lastUpdatedAt 等字段
+			var oldQty float64 = -1
+			var oldRem, oldUpdated, oldExpires int64
+			var oldStorage string
+			_ = db.QueryRow(`SELECT stock_qty,reminder_days,last_updated_at,storage_type,expires_at FROM ingredients WHERE id=?`, targetID).
+				Scan(&oldQty, &oldRem, &oldUpdated, &oldStorage, &oldExpires)
+
+			stockQty := oldQty
+			if v, ok := body["stockQty"]; ok {
+				if v == nil {
+					stockQty = -1
+				} else {
+					stockQty = floatVal(v, -1)
+				}
+			}
+			reminderDays := oldRem
+			if v, ok := body["reminderDays"]; ok && v != nil {
+				reminderDays = numVal(v, 0)
+				if reminderDays < 0 {
+					reminderDays = 0
+				}
+			}
+			storageType := oldStorage
+			if v, ok := body["storageType"]; ok {
+				storageType = normalizeStorageType(strVal(v))
+			}
+			expiresAt := oldExpires
+			if v, ok := body["expiresAt"]; ok {
+				if v == nil {
+					expiresAt = 0
+				} else {
+					expiresAt = numVal(v, 0)
+					if expiresAt < 0 {
+						expiresAt = 0
+					}
+				}
+			}
+			lastUpdated := oldUpdated
+			if v, ok := body["lastUpdatedAt"]; ok && v != nil {
+				lastUpdated = numVal(v, oldUpdated)
+			}
+			if lastUpdated <= 0 || stockQty != oldQty {
+				lastUpdated = time.Now().UnixMilli()
+			}
+
+			q := `INSERT OR REPLACE INTO ingredients (id,name,category,default_unit,note,image_uris,stock_qty,reminder_days,last_updated_at,storage_type,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`
 			_, err := db.Exec(q,
-				idVal(body["id"], id),
+				targetID,
 				strVal(body["name"]),
 				strVal(body["category"], "其他"),
 				strVal(body["defaultUnit"], "g"),
 				strVal(body["note"]),
 				strVal(body["imageUris"]),
+				stockQty,
+				reminderDays,
+				lastUpdated,
+				storageType,
+				expiresAt,
 			)
 			if err != nil {
 				http.Error(w, "db: "+err.Error(), 500)
 				return
 			}
-			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
+			util.WriteJSON(w, 200, map[string]any{"status": "ok", "id": targetID})
 		case http.MethodDelete:
 			db.Exec("DELETE FROM ingredients WHERE id=?", id)
 			db.Exec("UPDATE purchase_records SET ingredient_id=0 WHERE ingredient_id=?", id)
@@ -828,6 +1262,65 @@ func ingredientOne(db *sql.DB) http.HandlerFunc {
 
 func purchasesList(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "invalid json: "+err.Error(), 400)
+				return
+			}
+			ingName := strings.TrimSpace(strVal(body["ingredientName"]))
+			if ingName == "" {
+				http.Error(w, "ingredientName required", 400)
+				return
+			}
+			ingID := numVal(body["ingredientId"], 0)
+			if ingID == 0 {
+				_ = db.QueryRow("SELECT id FROM ingredients WHERE name=? LIMIT 1", ingName).Scan(&ingID)
+			}
+			var expires any = nil
+			if v, ok := body["expiresDate"]; ok && v != nil {
+				ev := numVal(v, 0)
+				if ev != 0 {
+					expires = ev
+				}
+			}
+			id := idVal(body["id"], 0)
+			var res sql.Result
+			var err error
+			if id > 0 {
+				res, err = db.Exec(`INSERT OR REPLACE INTO purchase_records
+					(id,ingredient_id,ingredient_name,quantity,unit,price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris)
+					VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+					id, ingID, ingName, floatVal(body["quantity"], 0), strVal(body["unit"], "份"),
+					floatVal(body["pricePerUnit"], 0), floatVal(body["totalPrice"], 0),
+					numVal(body["purchaseDate"], time.Now().UnixMilli()), expires,
+					strVal(body["place"]), strVal(body["note"]), strVal(body["imageUris"]),
+				)
+			} else {
+				res, err = db.Exec(`INSERT INTO purchase_records
+					(ingredient_id,ingredient_name,quantity,unit,price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris)
+					VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+					ingID, ingName, floatVal(body["quantity"], 0), strVal(body["unit"], "份"),
+					floatVal(body["pricePerUnit"], 0), floatVal(body["totalPrice"], 0),
+					numVal(body["purchaseDate"], time.Now().UnixMilli()), expires,
+					strVal(body["place"]), strVal(body["note"]), strVal(body["imageUris"]),
+				)
+			}
+			if err != nil {
+				http.Error(w, "db: "+err.Error(), 500)
+				return
+			}
+			newID := id
+			if newID <= 0 && res != nil {
+				newID, _ = res.LastInsertId()
+			}
+			util.WriteJSON(w, 201, map[string]any{"status": "ok", "id": newID})
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
 		rows, err := db.Query(`SELECT id,ingredient_id,ingredient_name,quantity,unit,
 			price_per_unit,total_price,purchase_date,expires_date,place,note,image_uris
 			FROM purchase_records ORDER BY purchase_date DESC, id DESC`)
@@ -890,10 +1383,10 @@ func purchaseOne(db *sql.DB) http.HandlerFunc {
 				idVal(body["id"], id),
 				numVal(body["ingredientId"], 0),
 				strVal(body["ingredientName"]),
-				numVal(body["quantity"], 0),
+				floatVal(body["quantity"], 0),
 				strVal(body["unit"], "份"),
-				numVal(body["pricePerUnit"], 0),
-				numVal(body["totalPrice"], 0),
+				floatVal(body["pricePerUnit"], 0),
+				floatVal(body["totalPrice"], 0),
 				numVal(body["purchaseDate"], 0),
 				expires,
 				strVal(body["place"]),

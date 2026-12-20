@@ -184,32 +184,137 @@ function finRenderSalaryMonthsCell(r) {
     ).join('')}</div>`;
 }
 
+let __finLoanTips = {};
+let __finLoanTipSeq = 0;
+
+function finResetLoanTips() {
+    __finLoanTips = {};
+    __finLoanTipSeq = 0;
+    finHideLoanPopover();
+}
+
+function finGetLoanPopoverEl() {
+    let el = document.getElementById('finLoanPopover');
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'finLoanPopover';
+        el.className = 'fixed z-[80] pointer-events-none hidden transition-opacity duration-150 opacity-0';
+        el.style.width = 'max-content';
+        el.style.maxWidth = '360px';
+        document.body.appendChild(el);
+    }
+    return el;
+}
+
+function finHideLoanPopover() {
+    const el = document.getElementById('finLoanPopover');
+    if (!el) return;
+    el.classList.add('opacity-0', 'hidden');
+}
+
+function finShowLoanPopover(anchor, tipId) {
+    const html = __finLoanTips[tipId];
+    if (!html || !anchor) return;
+    const el = finGetLoanPopoverEl();
+    el.innerHTML = html;
+    el.classList.remove('hidden');
+    el.style.left = '0px';
+    el.style.top = '0px';
+
+    const rect = anchor.getBoundingClientRect();
+    const popRect = el.getBoundingClientRect();
+    const margin = 10;
+    const vw = window.innerWidth;
+
+    let left = rect.left + rect.width / 2 - popRect.width / 2;
+    left = Math.max(margin, Math.min(vw - popRect.width - margin, left));
+
+    let placeBelow = false;
+    let top = rect.top - popRect.height - 10;
+    if (top < margin) {
+        top = rect.bottom + 10;
+        placeBelow = true;
+    }
+
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+
+    const arrow = el.querySelector('[data-fin-loan-arrow]');
+    if (arrow) {
+        const anchorCenterX = rect.left + rect.width / 2;
+        const arrowLeft = Math.max(14, Math.min(popRect.width - 14, anchorCenterX - left));
+        arrow.style.left = `${Math.round(arrowLeft)}px`;
+        if (placeBelow) {
+            arrow.classList.remove('-bottom-1.5', 'border-r', 'border-b');
+            arrow.classList.add('-top-1.5', 'border-l', 'border-t');
+        } else {
+            arrow.classList.remove('-top-1.5', 'border-l', 'border-t');
+            arrow.classList.add('-bottom-1.5', 'border-r', 'border-b');
+        }
+    }
+
+    el.classList.remove('opacity-0');
+}
+
+function finBindLoanPopovers() {
+    $$('[data-fin-loan-tip]').forEach(el => {
+        el.onmouseenter = () => finShowLoanPopover(el, el.dataset.finLoanTip);
+        el.onmouseleave = () => finHideLoanPopover();
+    });
+    const mainEl = document.querySelector('main');
+    if (mainEl && !mainEl.__finLoanScrollBound) {
+        mainEl.addEventListener('scroll', finHideLoanPopover, { passive: true });
+        mainEl.__finLoanScrollBound = true;
+    }
+    if (!window.__finLoanHashBound) {
+        window.addEventListener('hashchange', finHideLoanPopover);
+        window.__finLoanHashBound = true;
+    }
+    const tableWrap = document.querySelector('#view .overflow-x-auto');
+    if (tableWrap) {
+        tableWrap.addEventListener('scroll', finHideLoanPopover, { passive: true });
+    }
+}
+
 function finRenderBankLoanCell(totalInterest, loanItems, bankName) {
     const items = (loanItems || []).filter(it => it && it.bank === bankName && ((Number(it.balance) || 0) > 0 || (Number(it.principal) || 0) > 0 || (Number(it.interest) || 0) > 0 || (Number(it.repay_day) || 0) > 0 || it.is_prepay));
-    const tooltip = items.length
-        ? items.map((it, idx) => {
-            const parts = [`第${idx + 1}笔：余额 ${finFmtYuan(it.balance)} · 还本金 ${finFmtYuan(it.principal)} · 利息 ${finFmtYuan(it.interest)}`];
-            if (it.repay_day > 0) parts.push(`还款日 ${it.repay_day}日`);
-            if (it.is_prepay) parts.push('提前还款');
-            return parts.join(' · ');
-        }).join('\n')
-        : '';
-    const subHtml = items.length
-        ? `<div class="text-[10px] text-gray-400 leading-tight mt-0.5 space-y-0.5">${items.map(it => {
-            const bal = Number(it.balance) || 0;
-            const p = Number(it.principal) || 0;
-            const i = Number(it.interest) || 0;
-            const day = Number(it.repay_day) || 0;
-            const segs = [];
-            if (day > 0) segs.push(`${day}日`);
-            if (bal > 0) segs.push(`余${escFin(finFmtWan(bal))}`);
-            if (p > 0) segs.push(`本${finFmtYuan(p)}`);
-            segs.push(`利${finFmtYuan(i)}`);
-            const prepayTag = it.is_prepay ? ' <span class="px-1 rounded bg-violet-50 text-violet-600 font-medium">提前</span>' : '';
-            return `<div>${segs.join(' ')}${prepayTag}</div>`;
-        }).join('')}</div>`
-        : '';
-    return `<div title="${escFin(tooltip)}"><div class="font-mono text-amber-700">${finFmtYuan(totalInterest)}</div>${subHtml}</div>`;
+    if (!items.length) {
+        return `<span class="font-mono text-amber-700">${finFmtYuan(totalInterest)}</span>`;
+    }
+    const tipId = `lt_${++__finLoanTipSeq}`;
+    const rowsHtml = items.map((it, idx) => {
+        const bal = Number(it.balance) || 0;
+        const p = Number(it.principal) || 0;
+        const i = Number(it.interest) || 0;
+        const day = Number(it.repay_day) || 0;
+        const badges = [];
+        if (day > 0) badges.push(`<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-medium">${day}日</span>`);
+        else if (items.length > 1) badges.push(`<span class="px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">第${idx + 1}笔</span>`);
+        if (it.is_prepay) badges.push(`<span class="px-1.5 py-0.5 rounded bg-violet-50 text-violet-600 font-medium">提前还款</span>`);
+
+        const metrics = [];
+        if (bal > 0) metrics.push(`<span class="text-gray-500">余 <b class="font-mono text-gray-800">${escFin(finFmtWan(bal))}</b></span>`);
+        if (p > 0) metrics.push(`<span class="text-gray-500">还本 <b class="font-mono text-gray-800">${finFmtYuan(p)}</b></span>`);
+        metrics.push(`<span class="text-gray-500">利息 <b class="font-mono text-amber-700">${finFmtYuan(i)}</b></span>`);
+
+        return `
+        <div class="flex items-center justify-between gap-3 py-1 ${idx > 0 ? 'border-t border-gray-100' : ''}">
+            ${badges.length ? `<div class="flex items-center gap-1 shrink-0">${badges.join('')}</div>` : ''}
+            <div class="flex items-center gap-2.5 flex-wrap justify-end">${metrics.join('')}</div>
+        </div>`;
+    }).join('');
+
+    __finLoanTips[tipId] = `
+    <div class="relative bg-white border border-amber-200 rounded-xl shadow-lg px-3.5 py-2.5 text-xs text-gray-700 min-w-[220px]">
+        <div class="flex items-center justify-between gap-4 pb-1.5 mb-1 border-b border-amber-100">
+            <span class="font-semibold text-gray-800">🏦 ${escFin(bankName)}${items.length > 1 ? `<span class="ml-1 text-[11px] font-normal text-gray-400">(${items.length}笔)</span>` : ''}</span>
+            <span class="font-mono font-bold text-amber-700">${finFmtYuan(totalInterest)}</span>
+        </div>
+        <div>${rowsHtml}</div>
+        <span data-fin-loan-arrow class="absolute -bottom-1.5 -translate-x-1/2 w-3 h-3 rotate-45 bg-white border-r border-b border-amber-200"></span>
+    </div>`;
+
+    return `<span data-fin-loan-tip="${tipId}" class="inline-flex items-center font-mono text-amber-700 cursor-help border-b border-dashed border-amber-300 hover:text-amber-800 hover:border-amber-500 transition">${finFmtYuan(totalInterest)}</span>`;
 }
 
 function finCurrentMonthStr() {
@@ -218,6 +323,7 @@ function finCurrentMonthStr() {
 }
 
 function finDisposeCharts() {
+    finHideLoanPopover();
     __financeState.charts.forEach(c => {
         try { c.dispose(); } catch (_) {}
     });
@@ -241,6 +347,7 @@ function finToast(msg, type = 'success') {
 // ========== 主页面渲染 ==========
 async function renderFinancePage() {
     finDisposeCharts();
+    finResetLoanTips();
     const view = $('#view');
     const summary = await api('GET', `/api/finance/summary?year=${encodeURIComponent(__financeState.year)}`);
     if (summary.auto_synced_tennis) {
@@ -510,6 +617,7 @@ async function renderFinancePage() {
                 }
             };
         });
+        finBindLoanPopovers();
         initFinanceMonthlyCharts(slots, yt);
     } else {
         $$('[data-fin-open-year]').forEach(btn => {

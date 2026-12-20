@@ -153,6 +153,13 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 	// === AI 问答报告 ===
 	mux.HandleFunc("/api/tennis/ai-reports", tennisAIReportsList(db))
 
+	// === 穿线记录 & 网球耗材购买（来自手机端同步的 mobile_passthrough，支持网页端增删改并回传手机） ===
+	mux.HandleFunc("/api/tennis/gear", tennisGearHandler(db, mediaRoot))
+	mux.HandleFunc("/api/tennis/gear/stringing", tennisGearCollectionHandler(db, "stringingRecords"))
+	mux.HandleFunc("/api/tennis/gear/stringing/", tennisGearItemHandler(db, "stringingRecords", "/api/tennis/gear/stringing/"))
+	mux.HandleFunc("/api/tennis/gear/consumables", tennisGearCollectionHandler(db, "ballPurchaseRecords"))
+	mux.HandleFunc("/api/tennis/gear/consumables/", tennisGearItemHandler(db, "ballPurchaseRecords", "/api/tennis/gear/consumables/"))
+
 	// === 照片聚合（从各表的 image_paths 收集） ===
 	mux.HandleFunc("/api/tennis/photos", tennisPhotosList(db))
 	// 网页端约球记录图片上传
@@ -317,6 +324,14 @@ func uploadSnapshotAndImport(w http.ResponseWriter, r *http.Request, db *sql.DB,
 	if !strings.HasSuffix(strings.ToLower(fileName), ".zip") {
 		http.Error(w, "only .zip", 400)
 		return
+	}
+	// 手机端固定上传文件名 tennis_backup_temp.zip（或已存在同名文件）时，加上时间戳防止覆盖及被 cleanupOldSnapshots 误删
+	if strings.EqualFold(fileName, "tennis_backup_temp.zip") {
+		fileName = fmt.Sprintf("tennis_snapshot_%s.zip", time.Now().Format("20060102_150405"))
+	} else if _, err := os.Stat(filepath.Join(storageDir, fileName)); err == nil {
+		ext := filepath.Ext(fileName)
+		base := strings.TrimSuffix(fileName, ext)
+		fileName = fmt.Sprintf("%s_%s%s", base, time.Now().Format("20060102_150405"), ext)
 	}
 	tmpPath := filepath.Join(storageDir, fileName+".part")
 	dst, err := os.Create(tmpPath)
@@ -499,9 +514,16 @@ func cleanupOldSnapshots(db *sql.DB, storageDir, project string, keep int) {
 	if len(all) <= keep {
 		return
 	}
+	keptFiles := map[string]bool{}
+	for _, r := range all[:keep] {
+		keptFiles[r.fileName] = true
+	}
 	for _, r := range all[keep:] {
 		db.Exec("DELETE FROM snapshots WHERE id=?", r.id)
-		os.Remove(filepath.Join(storageDir, r.fileName))
+		// 仅当该文件名不再被保留的快照引用时才删磁盘文件，避免历史同名记录误删最新快照
+		if !keptFiles[r.fileName] {
+			os.Remove(filepath.Join(storageDir, r.fileName))
+		}
 	}
 }
 
@@ -1471,4 +1493,334 @@ func splitTags(s string) []string {
 		return r == ',' || r == ';' || r == '|'
 	})
 	return raw
+}
+
+// tennisGearHandler GET /api/tennis/gear — 返回手机端同步上来的穿线记录与网球耗材购买记录，
+// 同时关联计算每条穿线记录在约球记录中的累计使用时长（总/高/中/低强度）并解析图片 URL。
+func tennisGearHandler(db *sql.DB, mediaRoot string) http.HandlerFunc {
+	type usageStat struct {
+		TotalMinutes  int `json:"total_minutes"`
+		HighMinutes   int `json:"high_minutes"`
+		MediumMinutes int `json:"medium_minutes"`
+		LowMinutes    int `json:"low_minutes"`
+		Sessions      int `json:"sessions"`
+	}
+
+	resolveImages := func(raw string) []string {
+		if strings.TrimSpace(raw) == "" {
+			return []string{}
+		}
+		parts := strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == ',' })
+		out := make([]string, 0, len(parts))
+		seen := map[string]bool{}
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			base := filepath.Base(strings.ReplaceAll(p, "\\", "/"))
+			if base == "" || base == "." || base == "/" {
+				continue
+			}
+			rel := "tennislog/media/" + base
+			if _, err := os.Stat(filepath.Join(mediaRoot, "media", base)); err != nil {
+				// 兜底检查 tennis/photos
+				if _, err2 := os.Stat(filepath.Join(mediaRoot, "tennis", "photos", base)); err2 == nil {
+					rel = "tennislog/tennis/photos/" + base
+				}
+			}
+			u := "/api/media/stored/" + rel
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+		return out
+	}
+
+	readPassthroughArray := func(key string) []map[string]any {
+		var payload string
+		if err := db.QueryRow(`SELECT payload FROM mobile_passthrough WHERE key = ?`, key).Scan(&payload); err != nil {
+			return []map[string]any{}
+		}
+		var arr []map[string]any
+		if err := json.Unmarshal([]byte(payload), &arr); err != nil || arr == nil {
+			return []map[string]any{}
+		}
+		return arr
+	}
+
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+
+		// 1. 统计每条穿线记录在约球记录中的使用时长
+		usageMap := map[int64]*usageStat{}
+		if rows, err := db.Query(`SELECT used_stringing_record_id, duration_minutes, training_intensity FROM tennis_records WHERE used_stringing_record_id > 0 AND is_cancelled = 0`); err == nil {
+			for rows.Next() {
+				var sid int64
+				var mins int
+				var intensity string
+				if rows.Scan(&sid, &mins, &intensity) != nil {
+					continue
+				}
+				st := usageMap[sid]
+				if st == nil {
+					st = &usageStat{}
+					usageMap[sid] = st
+				}
+				st.Sessions++
+				st.TotalMinutes += mins
+				switch strings.TrimSpace(intensity) {
+				case "高":
+					st.HighMinutes += mins
+				case "中":
+					st.MediumMinutes += mins
+				case "低":
+					st.LowMinutes += mins
+				}
+			}
+			rows.Close()
+		}
+
+		// 2. 穿线记录：附带 image_urls、解析后的 feedbacks 和 usage
+		stringing := readPassthroughArray("stringingRecords")
+		for _, item := range stringing {
+			item["image_urls"] = resolveImages(strd(item["imagePaths"]))
+			id := int64d(item["id"])
+			if st, ok := usageMap[id]; ok {
+				item["usage"] = st
+			} else {
+				item["usage"] = &usageStat{}
+			}
+			// 解析 usageFeedbacks JSON 数组字符串
+			var feedbacks []map[string]any
+			if fbStr := strings.TrimSpace(strd(item["usageFeedbacks"])); fbStr != "" {
+				_ = json.Unmarshal([]byte(fbStr), &feedbacks)
+			}
+			if feedbacks == nil {
+				feedbacks = []map[string]any{}
+			}
+			item["feedbacks"] = feedbacks
+		}
+		// 排序与手机端一致：在役优先，其次按穿线日期倒序
+		sort.Slice(stringing, func(i, j int) bool {
+			ai, _ := stringing[i]["isArchived"].(bool)
+			aj, _ := stringing[j]["isArchived"].(bool)
+			if ai != aj {
+				return !ai
+			}
+			di, dj := int64d(stringing[i]["date"]), int64d(stringing[j]["date"])
+			if di != dj {
+				return di > dj
+			}
+			return int64d(stringing[i]["id"]) > int64d(stringing[j]["id"])
+		})
+
+		// 3. 网球耗材购买记录
+		consumables := readPassthroughArray("ballPurchaseRecords")
+		for _, item := range consumables {
+			item["image_urls"] = resolveImages(strd(item["imagePaths"]))
+			if strings.TrimSpace(strd(item["category"])) == "" {
+				item["category"] = "网球"
+			}
+		}
+		sort.Slice(consumables, func(i, j int) bool {
+			di, dj := int64d(consumables[i]["date"]), int64d(consumables[j]["date"])
+			if di != dj {
+				return di > dj
+			}
+			return int64d(consumables[i]["id"]) > int64d(consumables[j]["id"])
+		})
+
+		util.WriteJSON(w, 200, map[string]any{
+			"stringing_records":     stringing,
+			"ball_purchase_records": consumables,
+		})
+	}
+}
+
+func loadPassthroughSlice(db *sql.DB, key string) ([]map[string]any, error) {
+	var payload string
+	err := db.QueryRow(`SELECT payload FROM mobile_passthrough WHERE key = ?`, key).Scan(&payload)
+	if err == sql.ErrNoRows {
+		return []map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var arr []map[string]any
+	if err := json.Unmarshal([]byte(payload), &arr); err != nil {
+		return nil, err
+	}
+	if arr == nil {
+		arr = []map[string]any{}
+	}
+	return arr, nil
+}
+
+func savePassthroughSlice(db *sql.DB, key string, arr []map[string]any) error {
+	if arr == nil {
+		arr = []map[string]any{}
+	}
+	raw, err := json.Marshal(arr)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(
+		`INSERT OR REPLACE INTO mobile_passthrough (key, payload, updated_at) VALUES (?, ?, strftime('%s','now'))`,
+		key, string(raw),
+	)
+	return err
+}
+
+func sanitizeGearItem(key string, incoming map[string]any, existing map[string]any, id int64) map[string]any {
+	out := map[string]any{}
+	for k, v := range existing {
+		out[k] = v
+	}
+	for k, v := range incoming {
+		// 忽略派生只读字段
+		if k == "image_urls" || k == "usage" || k == "feedbacks" {
+			continue
+		}
+		out[k] = v
+	}
+	out["id"] = id
+
+	if key == "stringingRecords" {
+		archived, _ := out["isArchived"].(bool)
+		out["isArchived"] = archived
+		if !archived {
+			delete(out, "archiveReason")
+			delete(out, "archiveDate")
+		} else {
+			if strings.TrimSpace(strd(out["archiveReason"])) == "" {
+				out["archiveReason"] = "断线了"
+			}
+			if int64d(out["archiveDate"]) <= 0 {
+				out["archiveDate"] = time.Now().UnixMilli()
+			}
+		}
+		// 若前端直接传了 feedbacks 数组，序列化回 Android 的 usageFeedbacks JSON 字符串
+		if fbRaw, ok := incoming["feedbacks"]; ok {
+			if fbArr, ok := fbRaw.([]any); ok {
+				if len(fbArr) == 0 {
+					out["usageFeedbacks"] = ""
+				} else if b, err := json.Marshal(fbArr); err == nil {
+					out["usageFeedbacks"] = string(b)
+				}
+			}
+		}
+		if _, ok := out["imagePaths"]; !ok {
+			out["imagePaths"] = ""
+		}
+		if _, ok := out["notes"]; !ok {
+			out["notes"] = ""
+		}
+		if _, ok := out["usageFeedbacks"]; !ok {
+			out["usageFeedbacks"] = ""
+		}
+	} else if key == "ballPurchaseRecords" {
+		if strings.TrimSpace(strd(out["category"])) == "" {
+			out["category"] = "网球"
+		}
+		if _, ok := out["imagePaths"]; !ok {
+			out["imagePaths"] = ""
+		}
+		if _, ok := out["notes"]; !ok {
+			out["notes"] = ""
+		}
+	}
+	return out
+}
+
+func tennisGearCollectionHandler(db *sql.DB, key string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", 405)
+			return
+		}
+		var req map[string]any
+		if err := util.DecodeJSON(r, &req); err != nil {
+			util.WriteJSON(w, 400, map[string]any{"error": "invalid json: " + err.Error()})
+			return
+		}
+		arr, err := loadPassthroughSlice(db, key)
+		if err != nil {
+			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		var maxID int64
+		for _, item := range arr {
+			if id := int64d(item["id"]); id > maxID {
+				maxID = id
+			}
+		}
+		newID := maxID + 1
+		created := sanitizeGearItem(key, req, nil, newID)
+		arr = append(arr, created)
+		if err := savePassthroughSlice(db, key, arr); err != nil {
+			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		util.WriteJSON(w, 201, created)
+	}
+}
+
+func tennisGearItemHandler(db *sql.DB, key string, prefix string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		idStr := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err != nil || id <= 0 {
+			util.WriteJSON(w, 400, map[string]any{"error": "invalid id"})
+			return
+		}
+
+		arr, err := loadPassthroughSlice(db, key)
+		if err != nil {
+			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+			return
+		}
+		idx := -1
+		for i, item := range arr {
+			if int64d(item["id"]) == id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			util.WriteJSON(w, 404, map[string]any{"error": "记录不存在"})
+			return
+		}
+
+		switch r.Method {
+		case http.MethodPut:
+			var req map[string]any
+			if err := util.DecodeJSON(r, &req); err != nil {
+				util.WriteJSON(w, 400, map[string]any{"error": "invalid json: " + err.Error()})
+				return
+			}
+			updated := sanitizeGearItem(key, req, arr[idx], id)
+			arr[idx] = updated
+			if err := savePassthroughSlice(db, key, arr); err != nil {
+				util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
+			util.WriteJSON(w, 200, updated)
+
+		case http.MethodDelete:
+			arr = append(arr[:idx], arr[idx+1:]...)
+			if err := savePassthroughSlice(db, key, arr); err != nil {
+				util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
+			util.WriteJSON(w, 200, map[string]any{"ok": true, "id": id})
+
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+	}
 }

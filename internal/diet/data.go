@@ -114,6 +114,12 @@ func InitSchema(db *sql.DB) {
 	db.Exec("ALTER TABLE shops ADD COLUMN branch TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE shops ADD COLUMN address TEXT NOT NULL DEFAULT ''")
 	db.Exec("ALTER TABLE shops ADD COLUMN image_uris TEXT NOT NULL DEFAULT ''")
+	// 增量迁移：ingredients 加库存数量/提醒周期/上次更新时间/冰箱冷藏冷冻标记/保质期（2026-12-20）
+	db.Exec("ALTER TABLE ingredients ADD COLUMN stock_qty REAL NOT NULL DEFAULT -1")
+	db.Exec("ALTER TABLE ingredients ADD COLUMN reminder_days INTEGER NOT NULL DEFAULT 0")
+	db.Exec("ALTER TABLE ingredients ADD COLUMN last_updated_at INTEGER NOT NULL DEFAULT 0")
+	db.Exec("ALTER TABLE ingredients ADD COLUMN storage_type TEXT NOT NULL DEFAULT ''")
+	db.Exec("ALTER TABLE ingredients ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0")
 	// 历史迁移：旧 shops.note 非空的内容其实是分店名 → 移到 branch，note 清空
 	db.Exec("UPDATE shops SET branch = note, note = '' WHERE note != '' AND branch = ''")
 	// 级联修正：shops.name 作为 diet_records.shop_name 的权威源
@@ -304,7 +310,13 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 
 	// ---- Ingredients ----
 	if arr, ok := doc["ingredients"].([]any); ok {
-		stmt, _ := tx.Prepare(`INSERT OR REPLACE INTO ingredients (id,name,category,default_unit,note,image_uris) VALUES(?,?,?,?,?,?)`)
+		stmt, _ := tx.Prepare(`INSERT INTO ingredients (id,name,category,default_unit,note,image_uris) VALUES(?,?,?,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET
+				name=excluded.name,
+				category=excluded.category,
+				default_unit=excluded.default_unit,
+				note=excluded.note,
+				image_uris=excluded.image_uris`)
 		defer stmt.Close()
 		for _, item := range arr {
 			o, ok := item.(map[string]any)
@@ -492,14 +504,27 @@ func rewritePaths(raw string) string {
 	if raw == "" || raw == "[]" || raw == "{}" || raw == "null" {
 		return ""
 	}
-	lines := strings.Split(raw, "\n")
+	var lines []string
+	if strings.HasPrefix(raw, "[") {
+		var arr []string
+		if err := json.Unmarshal([]byte(raw), &arr); err == nil {
+			lines = arr
+		}
+	}
+	if lines == nil {
+		lines = strings.Split(raw, "\n")
+	}
 	var out []string
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" || line == "[]" || line == "{}" || line == "null" {
 			continue
 		}
-		// 已经是服务器相对路径（以项目名开头），直接跳过
+		// Android 相册临时 content:// URI 不会打包进快照，跳过避免生成无效路径
+		if strings.HasPrefix(strings.ToLower(line), "content://") {
+			continue
+		}
+		// 已经是服务器相对路径（以项目名开头），直接保留
 		if strings.HasPrefix(line, "healthydietlog/") {
 			out = append(out, line)
 			continue
