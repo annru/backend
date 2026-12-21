@@ -165,9 +165,10 @@ func Register(mux *http.ServeMux, db *sql.DB, snapshotsDir string, mediaRoot str
 	// 网页端约球记录图片上传
 	mux.HandleFunc("/api/tennis/photos/upload", tennisPhotoUploadHandler(mediaRoot))
 
-	// === 网球视频专题（列表 + CRUD） ===
+	// === 网球视频专题（列表 + CRUD + 智能剪辑 + 高光与动作分析） ===
 	mux.HandleFunc("/api/tennis/video-library", videoLibraryList(db))
 	mux.HandleFunc("/api/tennis/video-library/", videoLibraryItem(db, mediaRoot))
+	mux.HandleFunc("/api/tennis/pose-assets/", poseAssetHandler(filepath.Dir(mediaRoot)))
 }
 
 // tennisPhotoUploadHandler POST /api/tennis/photos/upload — 网页端约球记录图片上传。
@@ -284,6 +285,35 @@ func initTables(db *sql.DB) {
 		FOREIGN KEY (video_id) REFERENCES tennis_videos(id) ON DELETE CASCADE
 	);
 	CREATE INDEX IF NOT EXISTS idx_video_jobs_video ON video_jobs(video_id, created_at DESC);
+
+	-- 网球视频高光片段与动作分析
+	CREATE TABLE IF NOT EXISTS tennis_video_highlights (
+		id                INTEGER PRIMARY KEY AUTOINCREMENT,
+		video_id          INTEGER NOT NULL,
+		rank              INTEGER NOT NULL DEFAULT 1,
+		title             TEXT    NOT NULL DEFAULT '',
+		start_sec         REAL    NOT NULL DEFAULT 0,
+		end_sec           REAL    NOT NULL DEFAULT 0,
+		duration_sec      REAL    NOT NULL DEFAULT 0,
+		score             REAL    NOT NULL DEFAULT 0,
+		hit_count         INTEGER NOT NULL DEFAULT 0,
+		avg_tempo         REAL    NOT NULL DEFAULT 0,
+		peak_hit_sec      REAL    NOT NULL DEFAULT 0,
+		hit_times_json    TEXT    NOT NULL DEFAULT '[]',
+		clip_path         TEXT    NOT NULL DEFAULT '',
+		thumb_path        TEXT    NOT NULL DEFAULT '',
+		shot_type         TEXT    NOT NULL DEFAULT 'auto',
+		handedness        TEXT    NOT NULL DEFAULT 'right',
+		source            TEXT    NOT NULL DEFAULT 'auto',
+		pose_data_json    TEXT    NOT NULL DEFAULT '',
+		metrics_json      TEXT    NOT NULL DEFAULT '',
+		ai_analysis_json  TEXT    NOT NULL DEFAULT '',
+		ai_model          TEXT    NOT NULL DEFAULT '',
+		created_at        INTEGER NOT NULL DEFAULT 0,
+		updated_at        INTEGER NOT NULL DEFAULT 0,
+		FOREIGN KEY (video_id) REFERENCES tennis_videos(id) ON DELETE CASCADE
+	);
+	CREATE INDEX IF NOT EXISTS idx_tvh_video ON tennis_video_highlights(video_id, rank ASC, id ASC);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		log.Printf("[tennis] initTables: %v", err)
@@ -294,6 +324,8 @@ func initTables(db *sql.DB) {
 		{"highlights_duration", "INTEGER DEFAULT 0"},
 		{"highlights_count", "INTEGER DEFAULT 0"},
 		{"highlights_ranges", "TEXT NOT NULL DEFAULT '[]'"},
+		{"analysis_json", "TEXT NOT NULL DEFAULT ''"},
+		{"cut_ranges", "TEXT NOT NULL DEFAULT '[]'"},
 	} {
 		if !columnExists(db, "tennis_videos", m.col) {
 			if _, err := db.Exec(fmt.Sprintf("ALTER TABLE tennis_videos ADD COLUMN %s %s", m.col, m.def)); err != nil {

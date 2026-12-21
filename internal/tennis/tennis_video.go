@@ -212,64 +212,81 @@ func videoLibraryItem(db *sql.DB, mediaRoot string) http.HandlerFunc {
 			http.Error(w, "bad id", 400)
 			return
 		}
-		_ = parts // 后续子路径通过 HasSuffix 判断
+		subPath := ""
+		if len(parts) > 1 {
+			subPath = parts[1]
+		}
 
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/highlights"):
+		case subPath == "highlights/custom":
+			handleCustomHighlight(w, r, db, id, mediaRoot)
+
+		case strings.HasPrefix(subPath, "highlights/"):
+			handleHighlightSubRoute(w, r, db, id, mediaRoot, strings.TrimPrefix(subPath, "highlights/"))
+
+		case subPath == "highlights":
 			handleHighlights(w, r, db, id, mediaRoot)
 
-		case strings.HasSuffix(r.URL.Path, "/smart-cut"):
+		case subPath == "smart-cut":
 			handleSmartCut(w, r, db, id, mediaRoot)
 
-		case strings.HasSuffix(r.URL.Path, "/proxy-status"):
+		case subPath == "proxy-status":
 			handleProxyStatus(w, r, id, mediaRoot)
 
-		case strings.HasSuffix(r.URL.Path, "/proxy"):
+		case subPath == "proxy":
 			handleProxy(w, r, db, id, mediaRoot)
 
-		case strings.HasSuffix(r.URL.Path, "/open-local"):
+		case subPath == "open-local":
 			handleOpenLocal(w, r, db, mediaRoot, id)
 
-		case strings.HasSuffix(r.URL.Path, "/play"):
+		case subPath == "play":
 			streamVideo(w, r, db, id)
 
-		case r.Method == http.MethodGet:
+		case subPath == "" && r.Method == http.MethodGet:
 			// 详情
 			row := db.QueryRow(`SELECT id, title, match_date, partner, court, notes,
 					original_path, original_size, original_duration,
 					cut_path, cut_size, cut_duration, created_at,
-					highlights_path, highlights_size, highlights_duration, highlights_count, highlights_ranges
+					highlights_path, highlights_size, highlights_duration, highlights_count, highlights_ranges,
+					analysis_json, cut_ranges
 					FROM tennis_videos WHERE id = ?`, id)
 			type V struct {
-				ID                 int64  `json:"id"`
-				Title              string `json:"title"`
-				MatchDate          int64  `json:"match_date"`
-				Partner            string `json:"partner"`
-				Court              string `json:"court"`
-				Notes              string `json:"notes"`
-				OriginalPath       string `json:"original_path"`
-				OriginalSize       int64  `json:"original_size"`
-				OriginalDuration   int64  `json:"original_duration"`
-				CutPath            string `json:"cut_path"`
-				CutSize            int64  `json:"cut_size"`
-				CutDuration        int64  `json:"cut_duration"`
-				CreatedAt          int64  `json:"created_at"`
-				HighlightsPath     string `json:"highlights_path"`
-				HighlightsSize     int64  `json:"highlights_size"`
-				HighlightsDuration int64  `json:"highlights_duration"`
-				HighlightsCount    int    `json:"highlights_count"`
-				HighlightsRanges   string `json:"highlights_ranges"`
-				Codec              string `json:"codec,omitempty"`
-				CutCodec           string `json:"cut_codec,omitempty"`
-				CutAbsPath         string `json:"cut_abs_path,omitempty"`
-				HighlightsCodec    string `json:"highlights_codec,omitempty"`
-				HighlightsAbsPath  string `json:"highlights_abs_path,omitempty"`
+				ID                 int64   `json:"id"`
+				Title              string  `json:"title"`
+				MatchDate          int64   `json:"match_date"`
+				Partner            string  `json:"partner"`
+				Court              string  `json:"court"`
+				Notes              string  `json:"notes"`
+				OriginalPath       string  `json:"original_path"`
+				OriginalSize       int64   `json:"original_size"`
+				OriginalDuration   int64   `json:"original_duration"`
+				CutPath            string  `json:"cut_path"`
+				CutSize            int64   `json:"cut_size"`
+				CutDuration        int64   `json:"cut_duration"`
+				CreatedAt          int64   `json:"created_at"`
+				HighlightsPath     string  `json:"highlights_path"`
+				HighlightsSize     int64   `json:"highlights_size"`
+				HighlightsDuration int64   `json:"highlights_duration"`
+				HighlightsCount    int     `json:"highlights_count"`
+				HighlightsRanges   string  `json:"highlights_ranges"`
+				AnalysisJSON       string  `json:"analysis_json"`
+				CutRanges          string  `json:"cut_ranges"`
+				Codec              string  `json:"codec,omitempty"`
+				FPS                float64 `json:"fps,omitempty"`
+				CutCodec           string  `json:"cut_codec,omitempty"`
+				CutAbsPath         string  `json:"cut_abs_path,omitempty"`
+				HighlightsCodec    string  `json:"highlights_codec,omitempty"`
+				HighlightsAbsPath  string  `json:"highlights_abs_path,omitempty"`
+				AIConfigured       bool    `json:"ai_configured"`
+				AIModel            string  `json:"ai_model,omitempty"`
+				AIGeminiNative     bool    `json:"ai_gemini_native"`
 			}
 			var v V
 			err := row.Scan(&v.ID, &v.Title, &v.MatchDate, &v.Partner, &v.Court, &v.Notes,
 				&v.OriginalPath, &v.OriginalSize, &v.OriginalDuration,
 				&v.CutPath, &v.CutSize, &v.CutDuration, &v.CreatedAt,
-				&v.HighlightsPath, &v.HighlightsSize, &v.HighlightsDuration, &v.HighlightsCount, &v.HighlightsRanges)
+				&v.HighlightsPath, &v.HighlightsSize, &v.HighlightsDuration, &v.HighlightsCount, &v.HighlightsRanges,
+				&v.AnalysisJSON, &v.CutRanges)
 			if err == sql.ErrNoRows {
 				http.Error(w, "not found", 404)
 				return
@@ -279,6 +296,13 @@ func videoLibraryItem(db *sql.DB, mediaRoot string) http.HandlerFunc {
 				return
 			}
 			v.Codec = probeVideoCodec(v.OriginalPath)
+			v.FPS = probeVideoFPS(v.OriginalPath)
+			aiCfg := getAIConfig()
+			v.AIConfigured = aiCfg.Enabled()
+			v.AIGeminiNative = isGeminiNativeEndpoint(aiCfg)
+			if v.AIConfigured {
+				v.AIModel = aiCfg.Model
+			}
 			if v.CutPath != "" {
 				absCut := resolveCutPath(mediaRoot, v.CutPath)
 				v.CutCodec = probeVideoCodec(absCut)
@@ -292,7 +316,7 @@ func videoLibraryItem(db *sql.DB, mediaRoot string) http.HandlerFunc {
 			// 查所有 jobs
 			rows, _ := db.Query(`SELECT id, state, progress, step, error, params,
 				created_at, started_at, finished_at FROM video_jobs
-				WHERE video_id = ? ORDER BY created_at DESC`, id)
+				WHERE video_id = ? ORDER BY created_at DESC LIMIT 12`, id)
 			type J struct {
 				ID         string `json:"id"`
 				State      string `json:"state"`
@@ -313,7 +337,12 @@ func videoLibraryItem(db *sql.DB, mediaRoot string) http.HandlerFunc {
 			}
 			rows.Close()
 
-			util.WriteJSON(w, 200, map[string]any{"video": v, "jobs": jobs})
+			highlights, _ := listHighlightsByVideo(db, id, false)
+			util.WriteJSON(w, 200, map[string]any{
+				"video":      v,
+				"jobs":       jobs,
+				"highlights": highlights,
+			})
 
 		case r.Method == http.MethodPut:
 			body := map[string]any{}
@@ -362,8 +391,9 @@ func videoLibraryItem(db *sql.DB, mediaRoot string) http.HandlerFunc {
 			}
 			util.WriteJSON(w, 200, map[string]string{"status": "ok"})
 
-		case r.Method == http.MethodDelete:
-			// 只删 DB 记录，不删视频文件（原视频和剪辑后都保留）
+		case subPath == "" && r.Method == http.MethodDelete:
+			// 只删 DB 记录，不删原始视频文件
+			_, _ = db.Exec("DELETE FROM tennis_video_highlights WHERE video_id = ?", id)
 			_, err := db.Exec("DELETE FROM video_jobs WHERE video_id = ?", id)
 			if err != nil {
 				log.Printf("[video-library] delete jobs: %v", err)
@@ -796,7 +826,7 @@ func handleSmartCut(w http.ResponseWriter, r *http.Request, db *sql.DB, videoID 
 
 	minKeepSec := toInt64(body["min_keep_sec"])
 	if minKeepSec <= 0 {
-		minKeepSec = 5
+		minKeepSec = 4
 	}
 	silenceDB := toInt64(body["silence_threshold_db"])
 	if silenceDB == 0 {
@@ -804,18 +834,44 @@ func handleSmartCut(w http.ResponseWriter, r *http.Request, db *sql.DB, videoID 
 	}
 	silenceMinSec := toInt64(body["silence_min_sec"])
 	if silenceMinSec <= 0 {
-		silenceMinSec = 15
+		silenceMinSec = 10
 	}
 	useMotion := true
 	if body["use_motion"] != nil {
-		useMotion = body["use_motion"].(bool)
+		if b, ok := body["use_motion"].(bool); ok {
+			useMotion = b
+		}
+	}
+	mergeGapSec := 3.5
+	if f, ok := body["merge_gap_sec"].(float64); ok && f > 0 {
+		mergeGapSec = f
+	}
+	minHits := int(toInt64(body["min_hits"]))
+	reencodeH264 := false
+	if b, ok := body["reencode_h264"].(bool); ok {
+		reencodeH264 = b
+	}
+	forceReanalyze := false
+	if b, ok := body["force_reanalyze"].(bool); ok {
+		forceReanalyze = b
+	}
+	var customRanges []TimeRange
+	if rawRanges, ok := body["custom_ranges"]; ok && rawRanges != nil {
+		rb, _ := json.Marshal(rawRanges)
+		_ = json.Unmarshal(rb, &customRanges)
 	}
 
 	paramsJSON, _ := json.Marshal(map[string]any{
+		"job_type":             "smart-cut",
 		"min_keep_sec":         minKeepSec,
 		"silence_threshold_db": silenceDB,
 		"silence_min_sec":      silenceMinSec,
 		"use_motion":           useMotion,
+		"merge_gap_sec":        mergeGapSec,
+		"min_hits":             minHits,
+		"reencode_h264":        reencodeH264,
+		"force_reanalyze":      forceReanalyze,
+		"custom_ranges":        customRanges,
 	})
 
 	b := make([]byte, 8)
@@ -824,14 +880,24 @@ func handleSmartCut(w http.ResponseWriter, r *http.Request, db *sql.DB, videoID 
 
 	_, err = db.Exec(`INSERT INTO video_jobs (id, video_id, state, step, params, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		jobID, videoID, "pending", "等待处理", string(paramsJSON), time.Now().UnixMilli())
+		jobID, videoID, "pending", "等待智能分析与剪辑", string(paramsJSON), time.Now().UnixMilli())
 	if err != nil {
 		http.Error(w, "insert job: "+err.Error(), 500)
 		return
 	}
 
 	go runSmartCutJob(db, mediaRoot, jobID, videoID, title, originalPath,
-		int(minKeepSec), int(silenceDB), int(silenceMinSec), useMotion)
+		smartCutOpts{
+			MinKeepSec:     int(minKeepSec),
+			SilenceDB:      int(silenceDB),
+			SilenceMinSec:  int(silenceMinSec),
+			UseMotion:      useMotion,
+			MergeGapSec:    mergeGapSec,
+			MinHits:        minHits,
+			ReencodeH264:   reencodeH264,
+			ForceReanalyze: forceReanalyze,
+			CustomRanges:   customRanges,
+		})
 
 	util.WriteJSON(w, 200, map[string]string{"job_id": jobID, "status": "pending"})
 }
@@ -839,6 +905,15 @@ func handleSmartCut(w http.ResponseWriter, r *http.Request, db *sql.DB, videoID 
 const maxHighlightClips = 5
 
 func handleHighlights(w http.ResponseWriter, r *http.Request, db *sql.DB, videoID int64, mediaRoot string) {
+	if r.Method == http.MethodGet {
+		list, err := listHighlightsByVideo(db, videoID, false)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		util.WriteJSON(w, 200, list)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", 405)
 		return
@@ -866,21 +941,36 @@ func handleHighlights(w http.ResponseWriter, r *http.Request, db *sql.DB, videoI
 		return
 	}
 
+	body := map[string]any{}
+	raw, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(raw, &body)
+	maxClips := int(toInt64(body["max_clips"]))
+	if maxClips <= 0 || maxClips > 10 {
+		maxClips = maxHighlightClips
+	}
+	minHits := int(toInt64(body["min_hits"]))
+	forceReanalyze := false
+	if b, ok := body["force_reanalyze"].(bool); ok {
+		forceReanalyze = b
+	}
+
 	paramsJSON, _ := json.Marshal(map[string]any{
-		"job_type":  "highlights",
-		"max_clips": maxHighlightClips,
+		"job_type":        "highlights",
+		"max_clips":       maxClips,
+		"min_hits":        minHits,
+		"force_reanalyze": forceReanalyze,
 	})
 	b := make([]byte, 8)
 	rand.Read(b)
 	jobID := hex.EncodeToString(b)
 	_, err = db.Exec(`INSERT INTO video_jobs (id, video_id, state, step, params, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		jobID, videoID, "pending", "等待生成精彩集锦", string(paramsJSON), time.Now().UnixMilli())
+		jobID, videoID, "pending", "等待提炼精华高光片段", string(paramsJSON), time.Now().UnixMilli())
 	if err != nil {
 		http.Error(w, "insert job: "+err.Error(), 500)
 		return
 	}
-	go runHighlightsJob(db, mediaRoot, jobID, videoID, originalPath)
+	go runHighlightsJob(db, mediaRoot, jobID, videoID, originalPath, maxClips, minHits, forceReanalyze)
 	util.WriteJSON(w, 200, map[string]string{"job_id": jobID, "status": "pending"})
 }
 
@@ -968,6 +1058,44 @@ func migrateLegacyTemp(videoID int64, workDir string) {
 	}
 }
 
+type smartCutOpts struct {
+	MinKeepSec     int         `json:"min_keep_sec"`
+	SilenceDB      int         `json:"silence_threshold_db"`
+	SilenceMinSec  int         `json:"silence_min_sec"`
+	UseMotion      bool        `json:"use_motion"`
+	MergeGapSec    float64     `json:"merge_gap_sec"`
+	MinHits        int         `json:"min_hits"`
+	ReencodeH264   bool        `json:"reencode_h264"`
+	ForceReanalyze bool        `json:"force_reanalyze"`
+	CustomRanges   []TimeRange `json:"custom_ranges"`
+}
+
+func parseSmartCutOpts(paramsJSON string) smartCutOpts {
+	minKeep, silenceDB, silenceMin, useMotion := parseSmartCutParams(paramsJSON)
+	opts := smartCutOpts{
+		MinKeepSec:    minKeep,
+		SilenceDB:     silenceDB,
+		SilenceMinSec: silenceMin,
+		UseMotion:     useMotion,
+		MergeGapSec:   3.5,
+	}
+	var raw smartCutOpts
+	if json.Unmarshal([]byte(paramsJSON), &raw) == nil {
+		if raw.MergeGapSec > 0 {
+			opts.MergeGapSec = raw.MergeGapSec
+		}
+		if raw.MinHits > 0 {
+			opts.MinHits = raw.MinHits
+		}
+		opts.ReencodeH264 = raw.ReencodeH264
+		opts.ForceReanalyze = raw.ForceReanalyze
+		if len(raw.CustomRanges) > 0 {
+			opts.CustomRanges = raw.CustomRanges
+		}
+	}
+	return opts
+}
+
 // ResumePendingJobs 服务启动时恢复所有未完成（processing/pending）的剪辑任务，从断点续跑
 func ResumePendingJobs(db *sql.DB, mediaRoot string) {
 	rows, err := db.Query(`SELECT id, video_id, params FROM video_jobs
@@ -1012,31 +1140,34 @@ func ResumePendingJobs(db *sql.DB, mediaRoot string) {
 		migrateLegacyTemp(j.videoID, workDir)
 
 		var jobMeta struct {
-			JobType string `json:"job_type"`
+			JobType        string `json:"job_type"`
+			MaxClips       int    `json:"max_clips"`
+			MinHits        int    `json:"min_hits"`
+			ForceReanalyze bool   `json:"force_reanalyze"`
 		}
 		_ = json.Unmarshal([]byte(j.params), &jobMeta)
 		if jobMeta.JobType == "highlights" {
+			if jobMeta.MaxClips <= 0 {
+				jobMeta.MaxClips = maxHighlightClips
+			}
 			log.Printf("[highlights] resuming job %s for video %d", j.id, j.videoID)
-			go runHighlightsJob(db, mediaRoot, j.id, j.videoID, originalPath)
+			go runHighlightsJob(db, mediaRoot, j.id, j.videoID, originalPath, jobMeta.MaxClips, jobMeta.MinHits, jobMeta.ForceReanalyze)
 			continue
 		}
 
-		minKeep, silenceDB, silenceMin, useMotion := parseSmartCutParams(j.params)
-		log.Printf("[smartcut] resuming job %s for video %d (minKeep=%d silenceDB=%d silenceMin=%d useMotion=%v)",
-			j.id, j.videoID, minKeep, silenceDB, silenceMin, useMotion)
-		go runSmartCutJob(db, mediaRoot, j.id, j.videoID, title, originalPath, minKeep, silenceDB, silenceMin, useMotion)
+		opts := parseSmartCutOpts(j.params)
+		log.Printf("[smartcut] resuming job %s for video %d", j.id, j.videoID)
+		go runSmartCutJob(db, mediaRoot, j.id, j.videoID, title, originalPath, opts)
 	}
 }
 
-func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, originalPath string,
-	minKeepSec, silenceDB, silenceMinSec int, useMotion bool) {
+func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, originalPath string, opts smartCutOpts) {
 	started := time.Now().UnixMilli()
-	db.Exec("UPDATE video_jobs SET state='processing', step='初始化...', started_at=? WHERE id=?", started, jobID)
+	db.Exec("UPDATE video_jobs SET state='processing', step='初始化分析引擎...', started_at=? WHERE id=?", started, jobID)
 
 	outPath := filepath.Join(mediaRoot, "videos", strconv.FormatInt(videoID, 10)+"_cut.mp4")
 	os.MkdirAll(filepath.Dir(outPath), 0755)
 
-	// 取视频总时长
 	durMs, err := ffprobeDuration(originalPath)
 	if err != nil {
 		db.Exec("UPDATE video_jobs SET state='error', step='ffprobe 获取时长失败', error=? WHERE id=?", err.Error(), jobID)
@@ -1044,7 +1175,6 @@ func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, o
 	}
 	totalDur := float64(durMs) / 1000.0
 
-	// 稳定工作目录：关机不丢，可跨重启断点续传；失败/中断时保留，仅成功完成时清理
 	workDir := smartcutWorkDir(mediaRoot, videoID)
 	os.MkdirAll(workDir, 0755)
 
@@ -1059,95 +1189,73 @@ func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, o
 		return
 	}
 
-	// ========= Step 1: 提取音频（断点：audio.pcm 已存在则跳过）=========
-	pcmFile := filepath.Join(workDir, "audio.pcm")
-	if !fileNonEmpty(pcmFile) {
-		db.Exec("UPDATE video_jobs SET step='提取音频...', progress=10 WHERE id=?", jobID)
-		if err := extractPCM(originalPath, pcmFile, totalDur, func(p float64) {
-			db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?",
-				fmt.Sprintf("提取音频 %d%%", int(p*100)), 10+int(p*15), jobID)
-		}); err != nil {
-			db.Exec("UPDATE video_jobs SET state='error', step='音频提取失败', error=? WHERE id=?", err.Error(), jobID)
-			return
-		}
-	} else {
-		log.Printf("[smartcut] video=%d 跳过音频提取（已缓存）", videoID)
-	}
+	// ========= Step 1~3: 共享声学击球 + 空间分块运动回合分析 =========
+	var analysis *VideoAnalysis
+	var keepRanges []TimeRange
 
-	// ========= Step 2: 分析静音（断点：silence.json 已存在则跳过）=========
-	silenceFile := filepath.Join(workDir, "silence.json")
-	var silenceRanges []TimeRange
-	if loadJSON(silenceFile, &silenceRanges) != nil {
-		db.Exec("UPDATE video_jobs SET step='分析音频静音...', progress=25 WHERE id=?", jobID)
-		silenceRanges, err = analyzeSilence(pcmFile, totalDur, silenceDB, silenceMinSec)
+	if len(opts.CustomRanges) > 0 {
+		keepRanges = mergeRanges(opts.CustomRanges)
+		db.Exec("UPDATE video_jobs SET step='使用自定义保留区间剪辑...', progress=68 WHERE id=?", jobID)
+	} else {
+		analysis, err = ensureVideoAnalysis(mediaRoot, videoID, originalPath, totalDur, opts.UseMotion, opts.ForceReanalyze, func(step string, progress int) {
+			db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?", step, progress, jobID)
+		})
 		if err != nil {
-			db.Exec("UPDATE video_jobs SET state='error', step='音频分析失败', error=? WHERE id=?", err.Error(), jobID)
+			db.Exec("UPDATE video_jobs SET state='error', step='视频声学与运动分析失败', error=? WHERE id=?", err.Error(), jobID)
 			return
 		}
-		_ = saveJSON(silenceFile, silenceRanges)
-	} else {
-		log.Printf("[smartcut] video=%d 跳过静音分析（已缓存）", videoID)
-		db.Exec("UPDATE video_jobs SET step='分析音频静音（已缓存）...', progress=25 WHERE id=?", jobID)
-	}
+		keepRanges = buildKeepRangesFromRallies(analysis.Rallies, totalDur, opts.MergeGapSec, float64(opts.MinKeepSec), opts.MinHits)
 
-	// ========= Step 3: 分析运动（断点：still.json 已存在则跳过）=========
-	var stillRanges []TimeRange
-	if useMotion {
-		stillFile := filepath.Join(workDir, "still.json")
-		if loadJSON(stillFile, &stillRanges) != nil {
-			db.Exec("UPDATE video_jobs SET step='抽帧分析运动...', progress=45 WHERE id=?", jobID)
-			stillRanges, err = analyzeMotion(originalPath, workDir, totalDur, func(p float64) {
-				db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?",
-					fmt.Sprintf("抽帧分析运动 %d%%", int(p*100)), 45+int(p*15), jobID)
-			})
-			if err != nil {
-				log.Printf("[smartcut] motion analysis failed, will use audio-only: %v", err)
-				stillRanges = nil
-			} else {
-				_ = saveJSON(stillFile, stillRanges)
+		// 若声学+运动回合聚类未识别到有效片段，降级到传统静音区间兜底
+		if len(keepRanges) == 0 {
+			pcmFile := filepath.Join(analysisWorkDir(mediaRoot, videoID), "audio.pcm")
+			if fileNonEmpty(pcmFile) {
+				if silenceRanges, sErr := analyzeSilence(pcmFile, totalDur, opts.SilenceDB, opts.SilenceMinSec); sErr == nil && len(silenceRanges) > 0 {
+					keepRanges = bufferAndFilterKeepRanges(invertRanges(silenceRanges, 0, totalDur), 1.0, float64(opts.MinKeepSec))
+				}
 			}
-		} else {
-			log.Printf("[smartcut] video=%d 跳过运动分析（已缓存）", videoID)
-			db.Exec("UPDATE video_jobs SET step='抽帧分析运动（已缓存）...', progress=45 WHERE id=?", jobID)
 		}
 	}
-
-	// ========= Step 4: 计算保留时间段 =========
-	db.Exec("UPDATE video_jobs SET step='计算保留片段...', progress=65 WHERE id=?", jobID)
-
-	// 剪掉区间 = 静音 AND (不做运动 OR 静止)
-	var cutRanges []TimeRange
-	if useMotion && len(stillRanges) > 0 {
-		// 静音区间 ∩ 静止区间 → 剪掉
-		cutRanges = intersectRanges(silenceRanges, stillRanges)
-	} else {
-		cutRanges = silenceRanges
-	}
-
-	// 保留区间 = 剪掉区间的补集
-	keepRanges := invertRanges(cutRanges, 0, totalDur)
-	// 前后各加 1s 缓冲，再过滤太短的
-	keepRanges = bufferAndFilterKeepRanges(keepRanges, 1.0, float64(minKeepSec))
-
-	log.Printf("[smartcut] video=%d total=%.1fs silence=%v still=%v cut=%v keep=%v",
-		videoID, totalDur, len(silenceRanges), len(stillRanges), len(cutRanges), len(keepRanges))
 
 	if len(keepRanges) == 0 {
-		// 没有可保留的片段，输出全片（安全兜底）
-		log.Printf("[smartcut] no keep ranges, fallback to full copy")
+		log.Printf("[smartcut] video=%d no keep ranges, fallback to full copy", videoID)
 		keepRanges = []TimeRange{{0, totalDur}}
 	}
 
-	// ========= Step 5: 切片 + concat =========
-	db.Exec("UPDATE video_jobs SET step='切片合并视频...', progress=80 WHERE id=?", jobID)
-	if err := cutAndConcat(originalPath, outPath, keepRanges, workDir); err != nil {
-		db.Exec("UPDATE video_jobs SET state='error', step='切片合并失败', error=? WHERE id=?", err.Error(), jobID)
-		return
+	// 持久化分析结果（即使后面剪辑失败，前端也能立即看到回合热力图）
+	if analysis != nil {
+		// 存 DB 时不存全量 raw hits 数组（仅存 rallies 与 timeline_bins），保持 DB 轻量
+		dbSummary := *analysis
+		dbSummary.Hits = nil
+		if ab, err := json.Marshal(dbSummary); err == nil {
+			_, _ = db.Exec("UPDATE tennis_videos SET analysis_json=? WHERE id=?", string(ab), videoID)
+		}
 	}
 
-	// ========= Step 6: 回写 DB =========
-	db.Exec("UPDATE video_jobs SET step='完成', progress=100 WHERE id=?", jobID)
+	// ========= Step 4: 切片 + 合并 =========
+	srcCodec := probeVideoCodec(originalPath)
+	needReencode := opts.ReencodeH264 || !browserPlayableCodec(srcCodec)
+	if needReencode {
+		db.Exec("UPDATE video_jobs SET step=?, progress=72 WHERE id=?",
+			fmt.Sprintf("精确帧剪辑并输出 H.264（共 %d 段有效回合）...", len(keepRanges)), jobID)
+		if err := cutAndConcatH264(originalPath, outPath, keepRanges, workDir, func(done, total int) {
+			p := 72 + int(float64(done)/float64(total)*24)
+			db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?",
+				fmt.Sprintf("精确剪辑有效回合 %d/%d...", done, total), p, jobID)
+		}); err != nil {
+			db.Exec("UPDATE video_jobs SET state='error', step='切片合并失败', error=? WHERE id=?", err.Error(), jobID)
+			return
+		}
+	} else {
+		db.Exec("UPDATE video_jobs SET step=?, progress=76 WHERE id=?",
+			fmt.Sprintf("无损高速切片合并（共 %d 段有效回合）...", len(keepRanges)), jobID)
+		if err := cutAndConcat(originalPath, outPath, keepRanges, workDir); err != nil {
+			db.Exec("UPDATE video_jobs SET state='error', step='切片合并失败', error=? WHERE id=?", err.Error(), jobID)
+			return
+		}
+	}
 
+	// ========= Step 5: 回写 DB =========
 	var outSize, outDur int64
 	if info, err := os.Stat(outPath); err == nil {
 		outSize = info.Size()
@@ -1155,29 +1263,47 @@ func runSmartCutJob(db *sql.DB, mediaRoot, jobID string, videoID int64, title, o
 	if dur, err := ffprobeDuration(outPath); err == nil {
 		outDur = dur
 	} else {
-		outDur = durMs // 兜底
+		outDur = durMs
 	}
 	relPath, _ := filepath.Rel(filepath.Dir(mediaRoot), outPath)
-	_, err = db.Exec(`UPDATE tennis_videos SET cut_path=?, cut_size=?, cut_duration=? WHERE id=?`,
-		filepath.ToSlash(relPath), outSize, outDur, videoID)
+	cutRangesJSON, _ := json.Marshal(keepRanges)
+	_, err = db.Exec(`UPDATE tennis_videos SET cut_path=?, cut_size=?, cut_duration=?, cut_ranges=? WHERE id=?`,
+		filepath.ToSlash(relPath), outSize, outDur, string(cutRangesJSON), videoID)
 	if err != nil {
 		db.Exec("UPDATE video_jobs SET state='error', step='update video', error=? WHERE id=?", err.Error(), jobID)
 		return
 	}
 	now := time.Now().UnixMilli()
-	db.Exec("UPDATE video_jobs SET state='done', step='完成', finished_at=? WHERE id=?", now, jobID)
-
-	// 成功完成，清理工作目录
+	db.Exec("UPDATE video_jobs SET state='done', step=?, progress=100, finished_at=? WHERE id=?",
+		fmt.Sprintf("完成，保留 %d 段有效回合", len(keepRanges)), now, jobID)
 	_ = os.RemoveAll(workDir)
+}
+
+func cutAndConcatH264(videoPath, outPath string, ranges []TimeRange, tmpDir string, onPiece func(done, total int)) error {
+	if len(ranges) == 0 {
+		return fmt.Errorf("no ranges to keep")
+	}
+	piecePaths := make([]string, 0, len(ranges))
+	for i, r := range ranges {
+		piecePath := filepath.Join(tmpDir, fmt.Sprintf("piece_h264_%03d.mp4", i))
+		if err := renderHighlightClip(videoPath, piecePath, r.Start, r.End); err != nil {
+			return fmt.Errorf("piece %d failed: %w", i, err)
+		}
+		piecePaths = append(piecePaths, piecePath)
+		if onPiece != nil {
+			onPiece(i+1, len(ranges))
+		}
+	}
+	return concatClipsFast(piecePaths, outPath, tmpDir)
 }
 
 func highlightsWorkDir(mediaRoot string, videoID int64) string {
 	return filepath.Join(filepath.Dir(mediaRoot), "highlights_work", strconv.FormatInt(videoID, 10))
 }
 
-func runHighlightsJob(db *sql.DB, mediaRoot, jobID string, videoID int64, originalPath string) {
+func runHighlightsJob(db *sql.DB, mediaRoot, jobID string, videoID int64, originalPath string, maxClips, minHits int, forceReanalyze bool) {
 	started := time.Now().UnixMilli()
-	db.Exec("UPDATE video_jobs SET state='processing', step='初始化精彩集锦...', started_at=? WHERE id=?", started, jobID)
+	db.Exec("UPDATE video_jobs SET state='processing', step='初始化高光提炼引擎...', started_at=? WHERE id=?", started, jobID)
 
 	durMs, err := ffprobeDuration(originalPath)
 	if err != nil {
@@ -1191,66 +1317,104 @@ func runHighlightsJob(db *sql.DB, mediaRoot, jobID string, videoID int64, origin
 		return
 	}
 
-	pcmFile := filepath.Join(workDir, "audio.pcm")
-	if !fileNonEmpty(pcmFile) {
-		db.Exec("UPDATE video_jobs SET step='提取音频...', progress=10 WHERE id=?", jobID)
-		if err := extractPCM(originalPath, pcmFile, totalDur, func(p float64) {
-			db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?",
-				fmt.Sprintf("提取音频 %d%%", int(p*100)), 10+int(p*20), jobID)
-		}); err != nil {
-			db.Exec("UPDATE video_jobs SET state='error', step='音频提取失败', error=? WHERE id=?", err.Error(), jobID)
-			return
-		}
+	// 复用共享的声学击球+运动回合分析（如果之前跑过智能剪辑，这里直接秒过！）
+	analysis, err := ensureVideoAnalysis(mediaRoot, videoID, originalPath, totalDur, true, forceReanalyze, func(step string, progress int) {
+		db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?", step, progress, jobID)
+	})
+	if err != nil {
+		db.Exec("UPDATE video_jobs SET state='error', step='视频分析失败', error=? WHERE id=?", err.Error(), jobID)
+		return
+	}
+	dbSummary := *analysis
+	dbSummary.Hits = nil
+	if ab, err := json.Marshal(dbSummary); err == nil {
+		_, _ = db.Exec("UPDATE tennis_videos SET analysis_json=? WHERE id=?", string(ab), videoID)
 	}
 
-	silenceFile := filepath.Join(workDir, "silence.json")
-	var silenceRanges []TimeRange
-	if loadJSON(silenceFile, &silenceRanges) != nil {
-		db.Exec("UPDATE video_jobs SET step='分析回合间隔...', progress=35 WHERE id=?", jobID)
-		silenceRanges, err = analyzeSilence(pcmFile, totalDur, -30, 8)
-		if err != nil {
-			db.Exec("UPDATE video_jobs SET state='error', step='音频分析失败', error=? WHERE id=?", err.Error(), jobID)
-			return
-		}
-		_ = saveJSON(silenceFile, silenceRanges)
-	}
-
-	stillFile := filepath.Join(workDir, "still.json")
-	var stillRanges []TimeRange
-	if loadJSON(stillFile, &stillRanges) != nil {
-		db.Exec("UPDATE video_jobs SET step='分析画面运动...', progress=45 WHERE id=?", jobID)
-		stillRanges, err = analyzeMotion(originalPath, workDir, totalDur, func(p float64) {
-			db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?",
-				fmt.Sprintf("分析画面运动 %d%%", int(p*100)), 45+int(p*20), jobID)
-		})
-		if err != nil {
-			log.Printf("[highlights] motion analysis failed, use audio-only: %v", err)
-			stillRanges = nil
-		} else {
-			_ = saveJSON(stillFile, stillRanges)
-		}
-	}
-
-	db.Exec("UPDATE video_jobs SET step='挑选完整精彩回合...', progress=70 WHERE id=?", jobID)
-	restRanges := silenceRanges
-	if len(stillRanges) > 0 {
-		restRanges = intersectRanges(silenceRanges, stillRanges)
-	}
-	pointRanges := invertRanges(restRanges, 0, totalDur)
-	selected := selectHighlightRanges(pointRanges, silenceRanges, stillRanges, totalDur)
-	if len(selected) == 0 {
-		db.Exec("UPDATE video_jobs SET state='error', step='未识别到合适的完整得分回合', error='no complete scoring points found' WHERE id=?", jobID)
+	db.Exec("UPDATE video_jobs SET step='按拍数、节奏与爆发度精选高光回合...', progress=66 WHERE id=?", jobID)
+	picked := selectTopHighlights(analysis.Rallies, maxClips, minHits)
+	if len(picked) == 0 {
+		db.Exec("UPDATE video_jobs SET state='error', step='未识别到合适的精彩回合', error='no highlights found' WHERE id=?", jobID)
 		return
 	}
 
+	// 清理旧的自动高光（保留用户手动添加的 source='manual' 高光）
+	oldRows, _ := db.Query("SELECT id, clip_path, thumb_path FROM tennis_video_highlights WHERE video_id=? AND source='auto'", videoID)
+	if oldRows != nil {
+		for oldRows.Next() {
+			var oid int64
+			var cp, tp string
+			if oldRows.Scan(&oid, &cp, &tp) == nil {
+				if cp != "" {
+					_ = os.Remove(resolveCutPath(mediaRoot, cp))
+				}
+				if tp != "" {
+					_ = os.Remove(resolveCutPath(mediaRoot, tp))
+				}
+				_ = os.RemoveAll(filepath.Join(mediaRoot, "videos", fmt.Sprintf("%d_hl_%d_frames", videoID, oid)))
+			}
+		}
+		oldRows.Close()
+	}
+	_, _ = db.Exec("DELETE FROM tennis_video_highlights WHERE video_id=? AND source='auto'", videoID)
+
+	// 逐段渲染独立的 H.264 帧精准高光片段 + 封面缩略图
+	clipAbsPaths := make([]string, 0, len(picked))
+	selectedRanges := make([]TimeRange, 0, len(picked))
+	now := time.Now().UnixMilli()
+
+	for i, rl := range picked {
+		p := 68 + int(float64(i)/float64(len(picked))*24)
+		db.Exec("UPDATE video_jobs SET step=?, progress=? WHERE id=?",
+			fmt.Sprintf("精准渲染高光片段 %d/%d（%s）...", i+1, len(picked), rl.Tag), p, jobID)
+
+		hitTimesBytes, _ := json.Marshal(rl.HitTimes)
+		hlTitle := fmt.Sprintf("高光 #%d · %s", i+1, rl.Tag)
+		res, err := db.Exec(`
+			INSERT INTO tennis_video_highlights
+			(video_id, rank, title, start_sec, end_sec, duration_sec, score, hit_count, avg_tempo, peak_hit_sec,
+			 hit_times_json, shot_type, handedness, source, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto', 'right', 'auto', ?, ?)
+		`, videoID, i+1, hlTitle, rl.Start, rl.End, rl.Duration, rl.Score, rl.HitCount, rl.AvgTempo, rl.PeakHitSec,
+			string(hitTimesBytes), now, now)
+		if err != nil {
+			log.Printf("[highlights] insert hl %d: %v", i+1, err)
+			continue
+		}
+		hlID, _ := res.LastInsertId()
+
+		clipAbs := filepath.Join(mediaRoot, "videos", fmt.Sprintf("%d_hl_%d.mp4", videoID, hlID))
+		thumbAbs := filepath.Join(mediaRoot, "videos", fmt.Sprintf("%d_hl_%d_thumb.jpg", videoID, hlID))
+		if err := renderHighlightClip(originalPath, clipAbs, rl.Start, rl.End); err != nil {
+			db.Exec("DELETE FROM tennis_video_highlights WHERE id=?", hlID)
+			db.Exec("UPDATE video_jobs SET state='error', step='渲染高光片段失败', error=? WHERE id=?", err.Error(), jobID)
+			return
+		}
+		peakLocal := rl.PeakHitSec - rl.Start
+		if peakLocal < 0.2 || peakLocal > rl.Duration-0.2 {
+			peakLocal = rl.Duration * 0.5
+		}
+		_ = extractClipThumb(clipAbs, thumbAbs, peakLocal)
+
+		clipRel, _ := filepath.Rel(filepath.Dir(mediaRoot), clipAbs)
+		thumbRel, _ := filepath.Rel(filepath.Dir(mediaRoot), thumbAbs)
+		_, _ = db.Exec(`UPDATE tennis_video_highlights SET clip_path=?, thumb_path=? WHERE id=?`,
+			filepath.ToSlash(clipRel), filepath.ToSlash(thumbRel), hlID)
+
+		clipAbsPaths = append(clipAbsPaths, clipAbs)
+		selectedRanges = append(selectedRanges, TimeRange{Start: rl.Start, End: rl.End})
+	}
+
+	if len(clipAbsPaths) == 0 {
+		db.Exec("UPDATE video_jobs SET state='error', step='未能生成高光片段', error='no clips rendered' WHERE id=?", jobID)
+		return
+	}
+
+	// 合并全部自动高光为完整集锦合集
 	outPath := filepath.Join(mediaRoot, "videos", strconv.FormatInt(videoID, 10)+"_highlights.mp4")
-	if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
-		db.Exec("UPDATE video_jobs SET state='error', step='创建输出目录失败', error=? WHERE id=?", err.Error(), jobID)
-		return
-	}
-	db.Exec("UPDATE video_jobs SET step='生成精彩集锦...', progress=85 WHERE id=?", jobID)
-	if err := cutAndConcat(originalPath, outPath, selected, workDir); err != nil {
-		db.Exec("UPDATE video_jobs SET state='error', step='精彩集锦生成失败', error=? WHERE id=?", err.Error(), jobID)
+	db.Exec("UPDATE video_jobs SET step='合成完整精华集锦合集...', progress=94 WHERE id=?", jobID)
+	if err := concatClipsFast(clipAbsPaths, outPath, workDir); err != nil {
+		db.Exec("UPDATE video_jobs SET state='error', step='合成集锦合集失败', error=? WHERE id=?", err.Error(), jobID)
 		return
 	}
 
@@ -1261,18 +1425,21 @@ func runHighlightsJob(db *sql.DB, mediaRoot, jobID string, videoID int64, origin
 	if dur, err := ffprobeDuration(outPath); err == nil {
 		outDur = dur
 	}
+	var totalHlCount int
+	_ = db.QueryRow("SELECT COUNT(*) FROM tennis_video_highlights WHERE video_id=?", videoID).Scan(&totalHlCount)
+
 	relPath, _ := filepath.Rel(filepath.Dir(mediaRoot), outPath)
-	rangesJSON, _ := json.Marshal(selected)
+	rangesJSON, _ := json.Marshal(selectedRanges)
 	_, err = db.Exec(`UPDATE tennis_videos SET highlights_path=?, highlights_size=?,
 		highlights_duration=?, highlights_count=?, highlights_ranges=? WHERE id=?`,
-		filepath.ToSlash(relPath), outSize, outDur, len(selected), string(rangesJSON), videoID)
+		filepath.ToSlash(relPath), outSize, outDur, totalHlCount, string(rangesJSON), videoID)
 	if err != nil {
 		db.Exec("UPDATE video_jobs SET state='error', step='保存集锦信息失败', error=? WHERE id=?", err.Error(), jobID)
 		return
 	}
-	now := time.Now().UnixMilli()
+	finishNow := time.Now().UnixMilli()
 	db.Exec("UPDATE video_jobs SET state='done', step=?, progress=100, finished_at=? WHERE id=?",
-		fmt.Sprintf("完成，共 %d 个精彩片段", len(selected)), now, jobID)
+		fmt.Sprintf("完成，提炼出 %d 个独立高光片段（支持逐帧动作分析）", len(clipAbsPaths)), finishNow, jobID)
 	_ = os.RemoveAll(workDir)
 }
 

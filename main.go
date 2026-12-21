@@ -207,6 +207,12 @@ func main() {
 
 	// 各项目 API
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
+	tennis.SetAIConfig(tennis.AIConfig{
+		BaseURL:        cfg.OpenAIBaseURL,
+		APIKey:         cfg.OpenAIAPIKey,
+		Model:          cfg.OpenAIModel,
+		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
+	})
 	tennis.Register(mux, tennisDB, filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), filepath.Join(cfg.StorageRoot, "tennislog"), cfg.FfmpegPath, cfg.FfprobePath)
 	trip.Register(mux, tennisDB, cfg.StorageRoot)
 	emr.Register(mux, dietDB, cfg.StorageRoot, emr.AIConfig{
@@ -316,6 +322,11 @@ func spaHandler(sub fs.FS, devDir string) http.HandlerFunc {
 			w.Header().Set("Pragma", "no-cache")
 		}
 		path := r.URL.Path
+		// 未注册的 /api/* 请求直接返回 404 JSON，避免回退到 index.html 导致 301 重定向循环
+		if strings.HasPrefix(path, "/api/") {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "API 接口不存在: " + path})
+			return
+		}
 		name := strings.TrimPrefix(path, "/")
 		if name == "" {
 			name = "index.html"

@@ -78,9 +78,24 @@ async function renderAaaPage() {
     if (!__aaaState.data) {
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">🔐 正在解密加载「啊啊啊」账单...</div>';
     }
-    const resp = await api('GET', '/api/aaa/records' + aaaBuildQuery());
-    __aaaState.data = resp;
-    aaaRenderView();
+    try {
+        const resp = await api('GET', '/api/aaa/records' + aaaBuildQuery());
+        __aaaState.data = resp;
+        aaaRenderView();
+    } catch (e) {
+        console.error('[aaa] load error:', e);
+        view.innerHTML = `
+        <div class="bg-red-50 text-red-700 py-10 px-6 text-center rounded-2xl m-6 border border-red-200 space-y-3">
+            <div class="text-lg font-bold">❌ 「啊啊啊」账单加载失败</div>
+            <div class="font-mono text-sm break-all">${escAaa(e && e.message ? e.message : String(e))}</div>
+            <div class="text-xs text-red-500">如果是刚拉取代码后首次运行，请确认已重新编译并重启最新版 homeserver.exe</div>
+            <div>
+                <button type="button" id="aaaRetryLoadBtn" class="px-4 py-2 text-sm rounded-xl bg-red-600 text-white hover:bg-red-700 transition">🔄 重试加载</button>
+            </div>
+        </div>`;
+        const retryBtn = $('#aaaRetryLoadBtn');
+        if (retryBtn) retryBtn.onclick = () => renderAaaPage();
+    }
 }
 
 function aaaRenderView() {

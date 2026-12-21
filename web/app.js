@@ -199,99 +199,101 @@ async function route() {
     const id = parts[2];
 
     try {
-        if (page === 'home' || page === '') { _tennisMonthOffset = 0; return renderDashboard(); }
+        if (page === 'home' || page === '') { _tennisMonthOffset = 0; return await renderDashboard(); }
         if (page === 'diet') {
-            if (sub === 'photos') return renderDietPhotos();
-            if (sub === 'tags') return renderTags();
-            if (sub === 'shops') return renderShops();
-            if (sub === 'shop') return renderRecords(id);
-            if (sub === 'recipes') return renderRecipes();
-            if (sub === 'ingredients') return renderIngredients();
-            if (sub === 'snapshots') return renderDietSnapshots();
-            if (sub === 'new') return renderRecordForm(null);
-            if (sub === 'edit') return renderRecordForm(id);
-            if (sub === 'detail') return renderRecordDetail(id);
-            return renderRecords();
+            if (sub === 'photos') return await renderDietPhotos();
+            if (sub === 'tags') return await renderTags();
+            if (sub === 'shops') return await renderShops();
+            if (sub === 'shop') return await renderRecords(id);
+            if (sub === 'recipes') return await renderRecipes();
+            if (sub === 'ingredients') return await renderIngredients();
+            if (sub === 'snapshots') return await renderDietSnapshots();
+            if (sub === 'new') return await renderRecordForm(null);
+            if (sub === 'edit') return await renderRecordForm(id);
+            if (sub === 'detail') return await renderRecordDetail(id);
+            return await renderRecords();
         }
         if (page === 'tennis') {
-            if (sub === 'courts') return renderTennisCourts();
-            if (sub === 'partners') return renderTennisPartners();
-            if (sub === 'stats' || sub === 'coach-analysis') return renderTennisStats();
-            if (sub === 'tags') return renderTennisTags();
-            if (sub === 'match-watching') return renderMatchWatching();
-            if (sub === 'match-watching-detail') return renderMatchWatchingDetail(id);
-            if (sub === 'gear') return renderTennisGear();
-            if (sub === 'photos') return renderTennisPhotos();
-            if (sub === 'ai-reports') return renderAIReports();
-            if (sub === 'storage') return renderTennisStorage();
-            if (sub === 'detail') return renderTennisDetail(id);
-            return renderTennisRecords();
+            if (sub === 'courts') return await renderTennisCourts();
+            if (sub === 'partners') return await renderTennisPartners();
+            if (sub === 'stats' || sub === 'coach-analysis') return await renderTennisStats();
+            if (sub === 'tags') return await renderTennisTags();
+            if (sub === 'match-watching') return await renderMatchWatching();
+            if (sub === 'match-watching-detail') return await renderMatchWatchingDetail(id);
+            if (sub === 'gear') return await renderTennisGear();
+            if (sub === 'photos') return await renderTennisPhotos();
+            if (sub === 'ai-reports') return await renderAIReports();
+            if (sub === 'storage') return await renderTennisStorage();
+            if (sub === 'detail') return await renderTennisDetail(id);
+            return await renderTennisRecords();
         }
         if (page === 'trip') {
             if (sub === 'stats') {
-                if (id === 'trend') return renderTripStatsTrend();
-                if (id === 'fees') return renderTripStatsFees();
-                return renderTripStats();
+                if (id === 'trend') return await renderTripStatsTrend();
+                if (id === 'fees') return await renderTripStatsFees();
+                return await renderTripStats();
             }
-            if (sub === 'type') return renderTripTypeList(id);
-            if (sub === 'calendar') return renderTripCalendar();
-            if (sub === 'footprint') return renderTripFootprint();
-            if (sub === 'snapshots') return renderTripSnapshots();
-            if (sub === 'detail') return renderTripDetail(id);
-            return renderTripList();
+            if (sub === 'type') return await renderTripTypeList(id);
+            if (sub === 'calendar') return await renderTripCalendar();
+            if (sub === 'footprint') return await renderTripFootprint();
+            if (sub === 'snapshots') return await renderTripSnapshots();
+            if (sub === 'detail') return await renderTripDetail(id);
+            return await renderTripList();
         }
         if (page === 'emr') {
-            if (sub === 'stats') return renderEmrStats();
-            if (sub === 'tags') return renderEmrTags();
-            if (sub === 'patient') return renderEmrPatientRecords(id);
-            if (sub === 'detail') return renderEmrRecordDetail(id);
-            return renderEmrPatients();
+            if (sub === 'stats') return await renderEmrStats();
+            if (sub === 'tags') return await renderEmrTags();
+            if (sub === 'patient') return await renderEmrPatientRecords(id);
+            if (sub === 'detail') return await renderEmrRecordDetail(id);
+            return await renderEmrPatients();
         }
         if (page === 'diary') {
-            if (sub === 'calendar') return renderDiaryCalendar();
-            if (sub === 'tags') return renderDiaryTags();
-            if (sub === 'stats') return renderDiaryStats();
-            if (sub === 'new') return renderDiaryEditor(null);
-            if (sub === 'edit') return renderDiaryEditor(id);
-            if (sub === 'detail') return renderDiaryDetail(id);
-            return renderDiaryList();
+            if (sub === 'calendar') return await renderDiaryCalendar();
+            if (sub === 'tags') return await renderDiaryTags();
+            if (sub === 'stats') return await renderDiaryStats();
+            if (sub === 'new') return await renderDiaryEditor(null);
+            if (sub === 'edit') return await renderDiaryEditor(id);
+            if (sub === 'detail') return await renderDiaryDetail(id);
+            return await renderDiaryList();
         }
         if (page === 'library') {
-            if (sub === 'reading') return renderLibraryPage('reading');
-            return renderLibraryPage('watching');
+            if (sub === 'reading') return await renderLibraryPage('reading');
+            return await renderLibraryPage('watching');
         }
         if (page === 'todo') {
-            if (sub === 'calendar') return renderTodoCalendarPage();
-            if (sub === 'stats') return renderTodoStatsPage();
-            return renderTodoListPage();
+            if (sub === 'calendar') return await renderTodoCalendarPage();
+            if (sub === 'stats') return await renderTodoStatsPage();
+            return await renderTodoListPage();
         }
         if (page === 'relation') {
-            if (sub === 'interactions') return renderRelationInteractions();
-            if (sub === 'groups') return renderRelationGroups();
-            if (sub === 'stats') return renderRelationStats();
-            if (sub === 'new') return renderRelationEditor(null);
-            if (sub === 'edit') return renderRelationEditor(id);
-            if (sub === 'detail') return renderRelationDetail(id);
-            return renderRelationList();
+            if (sub === 'interactions') return await renderRelationInteractions();
+            if (sub === 'groups') return await renderRelationGroups();
+            if (sub === 'stats') return await renderRelationStats();
+            if (sub === 'new') return await renderRelationEditor(null);
+            if (sub === 'edit') return await renderRelationEditor(id);
+            if (sub === 'detail') return await renderRelationDetail(id);
+            return await renderRelationList();
         }
         if (page === 'topic') {
             if (sub === 'tennis-videos') {
-                if (id) return renderTennisVideoDetail(parseInt(id));
-                return renderTennisVideos();
+                if (id) return await renderTennisVideoDetail(parseInt(id));
+                return await renderTennisVideos();
             }
-            if (sub === 'detail') return renderTopicDetail(id);
-            return renderTopics();
+            if (sub === 'detail') return await renderTopicDetail(id);
+            return await renderTopics();
         }
         if (page === 'other') {
-            if (sub === 'review') return renderAnnualReviewPage();
-            if (sub === 'aaa') return renderAaaPage();
-            if (sub === 'finance' || !sub) return renderFinancePage();
+            if (sub === 'review') return await renderAnnualReviewPage();
+            if (sub === 'aaa') return await renderAaaPage();
+            if (sub === 'finance' || !sub) return await renderFinancePage();
         }
-        if (page === 'changelog') return renderChangelogPage();
+        if (page === 'changelog') return await renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {
         console.error('[route] error:', e);
-        view.innerHTML = '<div class="bg-red-50 text-red-700 py-10 text-center rounded-xl m-6 border border-red-200"><div class="text-lg font-bold mb-2">❌ 加载失败</div><div class="font-mono text-sm">' + e.message + '</div><div class="text-xs mt-2 text-red-400">按 F12 打开 Console 查看完整堆栈</div></div>';
+        const msg = String(e && e.message ? e.message : e)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        view.innerHTML = '<div class="bg-red-50 text-red-700 py-10 px-6 text-center rounded-xl m-6 border border-red-200"><div class="text-lg font-bold mb-2">❌ 加载失败</div><div class="font-mono text-sm break-all">' + msg + '</div><div class="text-xs mt-2 text-red-400">如果是刚拉取代码后运行，请确认已重新编译 homeserver.exe；或按 F12 查看 Console</div></div>';
     }
 
     // 根据当前路由自动展开对应分组
@@ -11325,518 +11327,5 @@ api('GET','/api/health').then(d => {
     $('#statusBar').innerHTML = '❌ 服务器未连接';
     try { route(); } catch(e) { console.error('route init error:', e); }
 });
-// ============ 网球视频专题 ============
-// 注：fmtSize 复用 app.js 已有的 const fmtSize
-function fmtDuration(ms) {
-    if (!ms) return '-';
-    const s = Math.floor(ms/1000);
-    const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
-    if (h) return h + 'h' + String(m).padStart(2,'0') + 'm';
-    return m + 'm' + String(sec).padStart(2,'0') + 's';
-}
+// 网球视频专题已独立拆分至 web/tennis_video.js
 
-async function renderTennisVideos() {
-    const view = $('#view');
-    view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
-    try {
-        const list = await api('GET', '/api/tennis/video-library');
-        const sorted = [...list].sort((a,b) => (b.match_date||0) - (a.match_date||0));
-
-        const cards = sorted.map(v => {
-            const date = v.match_date ? new Date(v.match_date) : null;
-            const dateStr = date ? date.toLocaleDateString('zh-CN') : '\u2014';
-            const hasCut = v.cut_path && v.cut_path.length > 0;
-            const cutPct = (hasCut && v.original_duration && v.cut_duration) ? Math.round((1 - v.cut_duration / v.original_duration) * 100) : 0;
-            const srcName = v.original_path ? v.original_path.split(/[\\/]/).pop() : '';
-
-            let stateBadge = '';
-            if (v.latest_job_state === 'processing') {
-                stateBadge = '<span class="inline-flex items-center gap-1 text-[11px] text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full shrink-0">处理中 ' + (v.latest_job_progress||0) + '%</span>';
-            } else if (v.latest_job_state === 'error') {
-                stateBadge = '<span class="text-[11px] text-red-600 bg-red-50 px-2 py-0.5 rounded-full shrink-0">失败</span>';
-            } else if (hasCut) {
-                stateBadge = '<span class="text-[11px] text-green-600 bg-green-50 px-2 py-0.5 rounded-full shrink-0">已剪辑</span>';
-            } else {
-                stateBadge = '<span class="text-[11px] text-gray-400 bg-gray-50 px-2 py-0.5 rounded-full shrink-0">未剪辑</span>';
-            }
-
-            let rightCol;
-            if (hasCut) {
-                rightCol = '<div class="w-px bg-gray-100 my-3 shrink-0"></div>' +
-                    '<div class="w-[38%] sm:w-[34%] p-4 min-w-0 bg-green-50/60 rounded-r-xl">' +
-                        '<div class="text-[11px] font-semibold text-green-700 tracking-wide mb-1.5">🔪 剪辑结果</div>' +
-                        '<div class="text-sm text-gray-700 font-medium">剪掉 ' + cutPct + '%</div>' +
-                        '<div class="text-xs text-gray-500 mt-1">' + fmtDuration(v.original_duration) + ' → ' + fmtDuration(v.cut_duration) + '</div>' +
-                        '<div class="text-[11px] text-gray-400 mt-0.5">' + fmtSize(v.cut_size) + '</div>' +
-                    '</div>';
-            } else {
-                rightCol = '<div class="w-px bg-gray-100 my-3 shrink-0"></div>' +
-                    '<div class="w-[38%] sm:w-[34%] p-4 min-w-0 flex items-center justify-center rounded-r-xl">' +
-                        '<span class="text-xs text-gray-300">尚未剪辑</span>' +
-                    '</div>';
-            }
-
-            return '<div class="bg-white rounded-xl border border-gray-100 shadow-sm hover:shadow-md hover:border-gray-200 transition cursor-pointer overflow-hidden" data-vclick="' + v.id + '">' +
-                '<div class="flex">' +
-                    '<div class="flex-1 p-4 min-w-0">' +
-                        '<div class="flex items-center gap-2">' +
-                            '<div class="w-8 h-8 bg-gradient-to-br from-blue-400 to-indigo-500 rounded-lg flex items-center justify-center text-white text-base shrink-0">▶</div>' +
-                            '<div class="font-semibold text-gray-800 truncate">' + escTopic(v.title) + '</div>' +
-                            stateBadge +
-                            (v.highlights_count ? '<span class="text-[11px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full shrink-0">⭐ ' + v.highlights_count + ' 段集锦</span>' : '') +
-                        '</div>' +
-                        '<div class="text-xs text-gray-500 mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5">' +
-                            '<span>📅 ' + dateStr + '</span>' +
-                            (v.partner ? '<span>🧑 ' + escTopic(v.partner) + '</span>' : '') +
-                            (v.court ? '<span>📍 ' + escTopic(v.court) + '</span>' : '') +
-                        '</div>' +
-                        '<div class="text-[11px] text-gray-400 mt-1 truncate font-mono">' + escTopic(srcName) + '</div>' +
-                        '<div class="text-[11px] text-gray-400 mt-0.5">' + fmtSize(v.original_size) + ' · ' + fmtDuration(v.original_duration) + '</div>' +
-                    '</div>' +
-                    rightCol +
-                '</div>' +
-            '</div>';
-        }).join('');
-
-        view.innerHTML = '<div class="max-w-5xl mx-auto">' +
-            '<div class="flex items-center justify-between mb-4">' +
-                '<h1 class="text-2xl font-bold">🎬 网球视频</h1>' +
-                '<button id="tv_add" class="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition shadow-sm">' +
-                    '<span class="text-base leading-none">➕</span> 新建' +
-                '</button>' +
-            '</div>' +
-            '<div class="text-sm text-gray-400 mb-4">共 ' + sorted.length + ' 条 · 只存路径不复制文件，剪辑后输出到服务器</div>' +
-            (sorted.length === 0 ? '<div class="text-center text-gray-400 py-20">暂无视频，点右上角 ➕ 新建</div>' :
-                '<div class="space-y-3">' + cards + '</div>') +
-        '</div>';
-
-        $('#tv_add').onclick = function() { showTennisVideoEditor(null); };
-        $$('[data-vclick]').forEach(function(el) {
-            el.onclick = function() { location.hash = '#/topic/tennis-videos/' + el.dataset.vclick; };
-        });
-    } catch(err) {
-        view.innerHTML = '<div class="text-center text-red-400 py-20">加载失败: ' + (err && err.message ? err.message : err) + '</div>';
-    }
-}
-
-// 网球视频路径选择器：浏览服务器本机目录，可选视频文件或整个文件夹
-function showVideoPathPicker(onPick) {
-    const wrap = document.createElement('div');
-    wrap.id = 'videoPathPicker';
-    wrap.innerHTML =
-        '<div class="modal-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4" data-vp>' +
-            '<div class="bg-white rounded-2xl shadow-2xl w-[720px] max-w-[96vw] h-[80vh] flex flex-col" onclick="event.stopPropagation()">' +
-                '<div class="px-4 py-3 border-b border-gray-100 flex items-center gap-2">' +
-                    '<span class="font-semibold text-gray-800 text-sm">选择视频文件或文件夹</span>' +
-                    '<button data-vp-up class="ml-auto text-xs px-2 py-1 rounded border border-gray-200 hover:bg-gray-50">⬆ 上一级</button>' +
-                    '<button data-vp-close class="text-gray-400 hover:text-gray-600 text-lg leading-none px-1">✕</button>' +
-                '</div>' +
-                '<div class="px-4 py-2 border-b border-gray-100">' +
-                    '<input data-vp-dir class="w-full px-3 py-1.5 border border-gray-200 rounded-lg text-xs font-mono" placeholder="输入目录后回车，如 E:\\网球">' +
-                '</div>' +
-                '<div data-vp-list class="flex-1 overflow-y-auto p-2 text-sm"></div>' +
-                '<div class="px-4 py-3 border-t border-gray-100 flex items-center gap-2">' +
-                    '<span class="text-[11px] text-gray-400">点文件夹进入，点视频选中；也可直接「选此文件夹」导入里面全部视频</span>' +
-                    '<button data-vp-ok class="ml-auto shrink-0 px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">选此文件夹</button>' +
-                '</div>' +
-            '</div>' +
-        '</div>';
-    document.body.appendChild(wrap);
-
-    const q2 = s => wrap.querySelector(s);
-    const st = { dir: localStorage.getItem('tennis-video-last-dir') || '' };
-    const close = () => wrap.remove();
-
-    const refresh = async () => {
-        q2('[data-vp-dir]').value = st.dir;
-        q2('[data-vp-list]').innerHTML = '<div class="text-center text-gray-400 py-10 text-xs">加载中...</div>';
-        try {
-            const d = await api('GET', '/api/fspick/list?dir=' + encodeURIComponent(st.dir));
-            st.dir = d.dir || '';
-            q2('[data-vp-dir]').value = st.dir;
-            q2('[data-vp-up]').dataset.parent = d.parent || '';
-            if (st.dir) localStorage.setItem('tennis-video-last-dir', st.dir);
-            const dirs = (d.entries || []).filter(e => e.is_dir);
-            const files = (d.entries || []).filter(e => !e.is_dir && e.kind === 'video');
-            q2('[data-vp-list]').innerHTML =
-                (dirs.length ? '<div class="px-2 pt-1 pb-1 text-[11px] text-gray-400">文件夹</div>' : '') +
-                dirs.map(e => '<div data-vp-d="' + escTopic(e.path) + '" class="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-50 cursor-pointer"><span>📁</span><span class="truncate text-gray-700">' + escTopic(e.name) + '</span></div>').join('') +
-                (files.length ? '<div class="px-2 pt-3 pb-1 text-[11px] text-gray-400">视频（点击选中）</div>' : '') +
-                files.map(e => '<div data-vp-f="' + escTopic(e.path) + '" class="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-blue-50 cursor-pointer"><span>🎬</span><span class="truncate text-gray-700">' + escTopic(e.name) + '</span><span class="ml-auto shrink-0 text-[11px] text-gray-400">' + (e.size / 1048576).toFixed(1) + ' MB</span></div>').join('') +
-                (!dirs.length && !files.length ? '<div class="text-center text-gray-400 py-10 text-xs">该目录下没有子文件夹或视频</div>' : '');
-            q2('[data-vp-list]').querySelectorAll('[data-vp-d]').forEach(el => {
-                el.onclick = () => { st.dir = el.dataset.vpD; refresh(); };
-            });
-            q2('[data-vp-list]').querySelectorAll('[data-vp-f]').forEach(el => {
-                el.onclick = () => { const p = el.dataset.vpF; close(); onPick(p); };
-            });
-        } catch (err) {
-            q2('[data-vp-list]').innerHTML = '<div class="text-center text-red-500 py-10 text-xs">' + escTopic(err.message || String(err)) + '</div>';
-        }
-    };
-
-    q2('[data-vp-close]').onclick = close;
-    const bd = wrap.querySelector('[data-vp]');
-    if (bd) bd.onclick = e => { if (e.target === bd) close(); };
-    q2('[data-vp-up]').onclick = () => { st.dir = q2('[data-vp-up]').dataset.parent || ''; refresh(); };
-    q2('[data-vp-dir]').onkeydown = e => {
-        if (e.key === 'Enter') { st.dir = q2('[data-vp-dir]').value.trim(); refresh(); }
-    };
-    q2('[data-vp-ok]').onclick = () => {
-        if (!st.dir) { alert('请先进入要导入的文件夹'); return; }
-        const p = st.dir;
-        close();
-        onPick(p);
-    };
-    refresh();
-}
-
-function showTennisVideoEditor(v) {
-    const isEdit = !!v;
-    const root = $('#modalRoot');
-    root.innerHTML = '<div class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" data-vm>' +
-        '<div class="bg-white rounded-2xl shadow-2xl w-[520px] max-w-[94vw] p-5" onclick="event.stopPropagation()">' +
-            '<h3 class="font-bold text-lg mb-4">' + (isEdit ? '编辑' : '🎬 新建网球视频') + '</h3>' +
-            '<div class="space-y-3">' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">标题 *</label>' +
-                    '<input id="ve_title" value="' + escTopic(v && v.title ? v.title : '') + '" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" placeholder="例如：2026-12-09 启梦 vs 我身边有风"></div>' +
-                '<div class="grid grid-cols-2 gap-3">' +
-                    '<div><label class="text-xs text-gray-500 mb-1 block">日期 *</label>' +
-                        '<input id="ve_date" type="date" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" value="' + (v && v.match_date ? new Date(v.match_date).toISOString().slice(0,10) : '') + '"></div>' +
-                    '<div><label class="text-xs text-gray-500 mb-1 block">球友（可选）</label>' +
-                        '<input id="ve_partner" value="' + escTopic(v && v.partner ? v.partner : '') + '" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" placeholder="对手名字"></div>' +
-                '</div>' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">场地（可选）</label>' +
-                    '<input id="ve_court" value="' + escTopic(v && v.court ? v.court : '') + '" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200" placeholder="场地名称"></div>' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">视频文件路径 *</label>' +
-                    '<div class="flex gap-2">' +
-                        '<input id="ve_path" value="' + escTopic(v && v.original_path ? v.original_path : '') + '" class="flex-1 px-3 py-2 border border-gray-200 rounded-lg text-sm font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-200" placeholder="E:\\网球\\20261030\\match.mp4 或 E:\\网球\\20261030">' +
-                        '<button id="ve_browse" class="shrink-0 px-3 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">浏览…</button>' +
-                    '</div>' +
-                    '<div class="text-[11px] text-gray-400 mt-1">💡 只存路径，不复制文件。可填视频文件，也可填文件夹（自动导入里面所有视频）</div></div>' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">备注（可选）</label>' +
-                    '<textarea id="ve_notes" rows="2" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">' + escTopic(v && v.notes ? v.notes : '') + '</textarea></div>' +
-            '</div>' +
-            '<div class="flex justify-end gap-2 mt-5">' +
-                '<button id="ve_cancel" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>' +
-                '<button id="ve_save" class="px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">' + (isEdit ? '保存' : '创建') + '</button>' +
-            '</div>' +
-        '</div>' +
-    '</div>';
-    const close = function() { root.innerHTML = ''; };
-    const backdrop = root.querySelector('[data-vm]');
-    if (backdrop) backdrop.onclick = function(e) { if (e.target === backdrop) close(); };
-    $('#ve_cancel').onclick = close;
-    $('#ve_browse').onclick = function() {
-        showVideoPathPicker(function(p) {
-            $('#ve_path').value = p;
-            if (!$('#ve_title').value.trim()) {
-                const segs = p.replace(/[\\/]+$/, '').split(/[\\/]/);
-                $('#ve_title').value = segs[segs.length - 1] || '';
-            }
-        });
-    };
-    $('#ve_save').onclick = async function() {
-        const title = $('#ve_title').value.trim();
-        const path = $('#ve_path').value.trim();
-        if (!title || !path) { alert('标题和路径不能为空'); return; }
-        const dateStr = $('#ve_date').value;
-        const matchDate = dateStr ? new Date(dateStr + 'T00:00:00').getTime() : 0;
-        const body = {
-            title: title, match_date: matchDate,
-            partner: $('#ve_partner').value.trim(),
-            court: $('#ve_court').value.trim(),
-            original_path: path,
-            notes: $('#ve_notes').value,
-        };
-        try {
-            if (isEdit) {
-                await api('PUT', '/api/tennis/video-library/' + v.id, body);
-            } else {
-                const r = await api('POST', '/api/tennis/video-library', body);
-                if (r && r.count > 1) alert('已导入 ' + r.count + ' 个视频');
-            }
-            close();
-            renderTennisVideos();
-        } catch(err) {
-            alert('保存失败: ' + (err && err.message ? err.message : err));
-        }
-    };
-}
-
-// 浏览器可直接解码的编码；其他（如 HEVC/H.265）需要生成 H.264 预览版
-const TENNIS_PLAYABLE_CODECS = ['h264', 'vp8', 'vp9', 'av1', 'theora'];
-function tennisCodecPlayable(codec) {
-    return !codec || TENNIS_PLAYABLE_CODECS.indexOf(String(codec).toLowerCase()) >= 0;
-}
-
-// 预览代理：无预览文件时显示「生成预览版」按钮，有则直接播放，转码中显示进度
-function initProxyBox(container, videoId, kind) {
-    const render = async function() {
-        let st = { state: 'none', progress: 0, step: '' };
-        try {
-            st = await api('GET', '/api/tennis/video-library/' + videoId + '/proxy-status?kind=' + kind);
-        } catch (e) { /* 忽略，按未生成处理 */ }
-
-        if (st.state === 'done') {
-            container.innerHTML = '<video controls class="w-full rounded-lg bg-black" preload="metadata" src="/api/tennis/video-library/' + videoId + '/proxy?kind=' + kind + '"></video>';
-            return;
-        }
-        if (st.state === 'processing') {
-            container.innerHTML = '<div class="p-4 rounded-lg bg-blue-50 border border-blue-100">' +
-                '<div class="text-sm text-blue-700 font-medium">' + escTopic(st.step || '转码中...') + '</div>' +
-                '<div class="mt-2 h-2 bg-blue-200 rounded-full overflow-hidden"><div class="h-full bg-blue-500 transition-all" style="width:' + (st.progress || 0) + '%"></div></div>' +
-                '<div class="text-[11px] text-blue-500 mt-1">转码在后台进行，可以先去其他页面，稍后回来</div></div>';
-            setTimeout(render, 2000);
-            return;
-        }
-        container.innerHTML = '<div class="p-4 rounded-lg bg-gray-50 border border-gray-200">' +
-            '<div class="text-sm text-gray-700">当前视频编码浏览器无法直接播放，可生成一份 540p 预览版（H.264，可边下边播）。</div>' +
-            '<button data-mk class="mt-3 px-4 py-2 text-sm bg-blue-500 text-white rounded-lg hover:bg-blue-600">生成浏览器预览版</button></div>';
-        const btn = container.querySelector('[data-mk]');
-        btn.onclick = async function() {
-            btn.disabled = true;
-            btn.textContent = '启动中...';
-            try {
-                await api('POST', '/api/tennis/video-library/' + videoId + '/proxy?kind=' + kind, {});
-            } catch (e) {
-                alert('启动失败: ' + (e && e.message ? e.message : e));
-            }
-            render();
-        };
-    };
-    render();
-}
-
-async function startTennisHighlights(videoId) {
-    if (!confirm('将自动挑选最多 5 个包含完整得分过程的精彩回合，并生成独立集锦视频。\n\n现有智能剪辑结果不会被覆盖，是否继续？')) return;
-    try {
-        await api('POST', '/api/tennis/video-library/' + videoId + '/highlights', {});
-        renderTennisVideoDetail(videoId);
-    } catch (err) {
-        alert('启动精彩集锦失败: ' + (err && err.message ? err.message : err));
-    }
-}
-
-async function renderTennisVideoDetail(id) {
-    const view = $('#view');
-    view.innerHTML = '<div class="text-gray-400 py-20 text-center">加载中...</div>';
-    try {
-        const d = await api('GET', '/api/tennis/video-library/' + id);
-        const v = d.video;
-        const date = v.match_date ? new Date(v.match_date) : null;
-        const dateStr = date ? date.toLocaleDateString('zh-CN') : '\u2014';
-        const hasCut = v.cut_path && v.cut_path.length > 0;
-        const hasHighlights = v.highlights_path && v.highlights_path.length > 0;
-        const originalPlayable = tennisCodecPlayable(v.codec);
-        const cutPlayable = tennisCodecPlayable(v.cut_codec);
-        const highlightsPlayable = tennisCodecPlayable(v.highlights_codec);
-        let highlightRanges = [];
-        try { highlightRanges = JSON.parse(v.highlights_ranges || '[]'); } catch (e) { highlightRanges = []; }
-        const jobs = d.jobs || [];
-        const processing = jobs.find(function(j) { return j.state === 'processing' || j.state === 'pending'; });
-        let processingType = 'smart-cut';
-        if (processing) {
-            try { processingType = JSON.parse(processing.params || '{}').job_type || 'smart-cut'; } catch (e) { /* 旧任务按智能剪辑处理 */ }
-        }
-        const smartProcessing = processing && processingType !== 'highlights';
-        const highlightsProcessing = processing && processingType === 'highlights';
-
-        const urlEncode = function(s) { return s ? s.replace(/\\\\/g,'/').replace(/^\//,'') : ''; };
-
-        view.innerHTML = '<div class="max-w-4xl mx-auto p-4">' +
-            '<div class="flex items-center gap-2 mb-4">' +
-                '<a href="#/topic/tennis-videos" class="text-blue-500 hover:underline text-sm">← 返回列表</a>' +
-            '</div>' +
-            '<div class="bg-white rounded-xl shadow-sm border border-gray-100 p-5">' +
-                '<h1 class="text-xl font-bold text-gray-800">' + escTopic(v.title) + '</h1>' +
-                '<div class="text-sm text-gray-500 mt-1 flex flex-wrap gap-x-3 gap-y-0.5">' +
-                    '<span>📅 ' + dateStr + '</span>' +
-                    (v.partner ? '<span>🧑 ' + escTopic(v.partner) + '</span>' : '') +
-                    (v.court ? '<span>📍 ' + escTopic(v.court) + '</span>' : '') +
-                '</div>' +
-                '<div class="text-xs text-gray-400 mt-1">原始：' + fmtSize(v.original_size) + ' · ' + fmtDuration(v.original_duration) + '</div>' +
-                (v.notes ? '<div class="text-sm text-gray-600 mt-3 p-3 bg-gray-50 rounded-lg">' + escTopic(v.notes) + '</div>' : '') +
-
-                '<hr class="my-4 border-gray-100">' +
-
-                '<h3 class="font-semibold text-gray-700 mb-3">🎬 原始视频</h3>' +
-                (v.original_size === 0
-                    ? '<div class="p-4 rounded-lg bg-yellow-50 border border-yellow-200 text-sm text-yellow-700">⚠️ 未能读取该视频文件（可能填的是文件夹、文件已移动或服务器无权访问）。请编辑这条记录，改成视频文件路径，或直接填文件夹自动导入。</div>'
-                    : (originalPlayable
-                        ? '<video controls class="w-full rounded-lg bg-black" preload="metadata" src="/api/tennis/video-library/' + v.id + '/play"></video>'
-                        : '<div id="tv_proxy_original"><div class="text-center text-gray-400 py-6 text-xs">检查预览状态...</div></div>')) +
-                (v.codec ? '<div class="text-[11px] text-gray-400 mt-1">编码：' + escTopic(v.codec.toUpperCase()) + '</div>' : '') +
-                '<div class="text-[11px] text-gray-400 mt-1">路径：<span class="font-mono">' + escTopic(v.original_path) + '</span></div>' +
-
-                '<hr class="my-4 border-gray-100">' +
-
-                '<div class="flex items-center justify-between mb-3">' +
-                    '<h3 class="font-semibold text-gray-700">🔪 智能剪辑</h3>' +
-                    (smartProcessing ? '<span class="text-blue-600 text-sm">🔄 处理中...</span>' :
-                        processing ? '<span class="text-gray-400 text-sm">等待精彩集锦完成</span>' :
-                        '<button id="tv_cut" class="px-4 py-2 text-sm bg-indigo-500 text-white rounded-lg hover:bg-indigo-600 transition">🚀 开始智能剪辑</button>') +
-                '</div>' +
-
-                (smartProcessing ? '<div class="bg-blue-50 rounded-lg p-4 border border-blue-100">' +
-                    '<div class="text-sm text-blue-700 font-medium">' + (processing.step || '处理中...') + '</div>' +
-                    '<div class="mt-2 h-2 bg-blue-200 rounded-full overflow-hidden">' +
-                        '<div class="h-full bg-blue-500 transition-all" style="width: ' + (processing.progress||0) + '%"></div>' +
-                    '</div>' +
-                    '<div class="text-xs text-blue-500 mt-1">' + (processing.progress||0) + '%</div>' +
-                '</div>' : '') +
-
-                (hasCut ? '<div class="bg-green-50 rounded-lg p-4 border border-green-100 mt-3">' +
-                    '<div class="flex items-center justify-between mb-2">' +
-                        '<div class="font-semibold text-green-700">✅ 剪辑后视频</div>' +
-                        '<div class="text-xs text-green-600">原 ' + fmtDuration(v.original_duration) + ' → ' + fmtDuration(v.cut_duration) +
-                            '（剪掉' + (v.original_duration ? Math.round((1-v.cut_duration/v.original_duration)*100) : 0) + '%）</div>' +
-                    '</div>' +
-                    (cutPlayable
-                        ? '<video controls class="w-full rounded-lg" src="/api/media/stored/' + urlEncode(v.cut_path) + '"></video>'
-                        : '<div id="tv_proxy_cut"><div class="text-center text-gray-400 py-6 text-xs">检查预览状态...</div></div>') +
-                    '<div class="mt-2 flex gap-2">' +
-                        '<button id="tv_open_cut" class="px-3 py-1.5 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">▶️ 本地播放</button>' +
-                        '<button id="tv_redocut" class="px-3 py-1.5 text-xs border border-gray-200 rounded-lg hover:bg-gray-50">🔁 重新剪辑</button>' +
-                    '</div>' +
-                    '<div class="text-[11px] text-gray-400 mt-2 break-all">文件：<span class="font-mono">' + escTopic(v.cut_abs_path || v.cut_path) + '</span></div>' +
-                '</div>' : '') +
-
-                ((!processing && !hasCut) ? '<div class="bg-gray-50 rounded-lg p-4 text-center text-gray-400 text-sm border border-dashed border-gray-200">剪辑后视频将显示在这里</div>' : '') +
-
-                '<hr class="my-4 border-gray-100">' +
-                '<div class="flex items-center justify-between mb-2">' +
-                    '<h3 class="font-semibold text-gray-700">⭐ 精彩集锦</h3>' +
-                    (highlightsProcessing ? '<span class="text-blue-600 text-sm">🔄 处理中...</span>' :
-                        processing ? '<span class="text-gray-400 text-sm">等待智能剪辑完成</span>' :
-                        '<button id="tv_highlights" class="px-4 py-2 text-sm bg-amber-500 text-white rounded-lg hover:bg-amber-600 transition">生成精彩集锦</button>') +
-                '</div>' +
-                '<div class="text-xs text-gray-400 mb-3">自动挑选包含完整得分过程的精彩回合，综合运动、声音和回合时长排序，每个视频最多 5 段。</div>' +
-                (highlightsProcessing ? '<div class="bg-amber-50 rounded-lg p-4 border border-amber-100">' +
-                    '<div class="text-sm text-amber-700 font-medium">' + (processing.step || '正在生成精彩集锦...') + '</div>' +
-                    '<div class="mt-2 h-2 bg-amber-200 rounded-full overflow-hidden"><div class="h-full bg-amber-500 transition-all" style="width:' + (processing.progress || 0) + '%"></div></div>' +
-                    '<div class="text-xs text-amber-600 mt-1">' + (processing.progress || 0) + '%</div>' +
-                '</div>' : '') +
-                (hasHighlights ? '<div class="bg-amber-50 rounded-lg p-4 border border-amber-100 mt-3">' +
-                    '<div class="flex items-center justify-between mb-2">' +
-                        '<div class="font-semibold text-amber-700">⭐ ' + (v.highlights_count || highlightRanges.length) + ' 个精彩片段</div>' +
-                        '<div class="text-xs text-amber-600">集锦时长 ' + fmtDuration(v.highlights_duration) + '</div>' +
-                    '</div>' +
-                    (highlightsPlayable
-                        ? '<video controls class="w-full rounded-lg bg-black" src="/api/media/stored/' + urlEncode(v.highlights_path) + '"></video>'
-                        : '<div id="tv_proxy_highlights"><div class="text-center text-gray-400 py-6 text-xs">检查预览状态...</div></div>') +
-                    (highlightRanges.length ? '<div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5">' + highlightRanges.map(function(r, i) {
-                        return '<div class="text-xs text-amber-800 bg-white/70 rounded px-2 py-1.5">第 ' + (i + 1) + ' 段 · ' + fmtDuration((r.start || 0) * 1000) + ' → ' + fmtDuration((r.end || 0) * 1000) + '</div>';
-                    }).join('') + '</div>' : '') +
-                    '<div class="mt-3 flex gap-2">' +
-                        '<button id="tv_open_highlights" class="px-3 py-1.5 text-xs border border-amber-200 rounded-lg hover:bg-amber-100">▶️ 本地播放</button>' +
-                        '<button id="tv_redohighlights" class="px-3 py-1.5 text-xs border border-amber-200 rounded-lg hover:bg-amber-100">🔁 重新生成</button>' +
-                    '</div>' +
-                    '<div class="text-[11px] text-amber-600 mt-2 break-all">独立文件，不覆盖智能剪辑：<span class="font-mono">' + escTopic(v.highlights_abs_path || v.highlights_path) + '</span></div>' +
-                '</div>' : '') +
-                ((!processing && !hasHighlights) ? '<div class="bg-amber-50/50 rounded-lg p-4 text-center text-amber-600 text-sm border border-dashed border-amber-200">生成后将在这里播放集锦，并列出每个片段的时间</div>' : '') +
-
-                '<hr class="my-4 border-gray-100">' +
-                '<h3 class="font-semibold text-gray-700 mb-2">📁 原始文件</h3>' +
-                '<div class="text-xs text-gray-400 font-mono bg-gray-50 p-2 rounded break-all">' + escTopic(v.original_path) + '</div>' +
-                '<div class="text-[11px] text-gray-400 mt-1">💡 此文件不复制，剪辑时直接读取</div>' +
-
-                '<div class="mt-4 flex gap-2 text-sm">' +
-                    '<button id="tv_open_local" class="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50">▶️ 用本地播放器打开</button>' +
-                    '<button id="tv_edit" class="px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50">✏️ 编辑</button>' +
-                    '<button id="tv_delete" class="px-3 py-1.5 border border-red-200 text-red-500 rounded-lg hover:bg-red-50">🗑️ 删除</button>' +
-                '</div>' +
-            '</div>' +
-        '</div>';
-
-        $('#tv_edit')?.addEventListener('click', function() { showTennisVideoEditor(v); });
-        $('#tv_open_local')?.addEventListener('click', async function() {
-            try { await api('POST', '/api/tennis/video-library/' + id + '/open-local?kind=original', {}); }
-            catch (e) { alert('打开失败: ' + (e && e.message ? e.message : e)); }
-        });
-        $('#tv_open_cut')?.addEventListener('click', async function() {
-            try { await api('POST', '/api/tennis/video-library/' + id + '/open-local?kind=cut', {}); }
-            catch (e) { alert('打开失败: ' + (e && e.message ? e.message : e)); }
-        });
-        $('#tv_open_highlights')?.addEventListener('click', async function() {
-            try { await api('POST', '/api/tennis/video-library/' + id + '/open-local?kind=highlights', {}); }
-            catch (e) { alert('打开失败: ' + (e && e.message ? e.message : e)); }
-        });
-        $('#tv_highlights')?.addEventListener('click', function() { startTennisHighlights(id); });
-        $('#tv_redohighlights')?.addEventListener('click', function() { startTennisHighlights(id); });
-        if ($('#tv_proxy_original')) initProxyBox($('#tv_proxy_original'), v.id, 'original');
-        if ($('#tv_proxy_cut')) initProxyBox($('#tv_proxy_cut'), v.id, 'cut');
-        if ($('#tv_proxy_highlights')) initProxyBox($('#tv_proxy_highlights'), v.id, 'highlights');
-        $('#tv_delete')?.addEventListener('click', async function() {
-            if (!confirm('确定删除？只删记录，视频文件不会被删')) return;
-            await api('DELETE', '/api/tennis/video-library/' + id);
-            location.hash = '#/topic/tennis-videos';
-        });
-        $('#tv_cut')?.addEventListener('click', function() { showSmartCutDialog(id); });
-        $('#tv_redocut')?.addEventListener('click', function() { showSmartCutDialog(id); });
-
-        if (processing) {
-            const poller = setInterval(async function() {
-                try {
-                    const d2 = await api('GET', '/api/tennis/video-library/' + id);
-                    const latest = d2.jobs && d2.jobs[0];
-                    if (!latest || (latest.state !== 'processing' && latest.state !== 'pending')) {
-                        clearInterval(poller);
-                        renderTennisVideoDetail(id);
-                    } else {
-                        const bar = document.querySelector('.bg-blue-500, .bg-amber-500');
-                        if (bar) bar.style.width = (latest.progress||0) + '%';
-                    }
-                } catch(e) { clearInterval(poller); }
-            }, 2000);
-        }
-    } catch(err) {
-        view.innerHTML = '<div class="text-center text-red-400 py-20">加载失败: ' + (err && err.message ? err.message : err) + '</div>';
-    }
-}
-
-function showSmartCutDialog(videoId) {
-    const root = $('#modalRoot');
-    root.innerHTML = '<div class="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4" data-sc>' +
-        '<div class="bg-white rounded-2xl shadow-2xl w-[440px] max-w-[94vw] p-5" onclick="event.stopPropagation()">' +
-            '<h3 class="font-bold text-lg mb-4">🔪 智能剪辑参数</h3>' +
-            '<div class="text-xs text-gray-400 mb-3">自动剪掉静音+静止的片段（休息/喝水/捡球）</div>' +
-            '<div class="space-y-3">' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">最短保留片段（秒）</label>' +
-                    '<input id="sc_minkeep" type="number" min="1" max="60" value="5" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">' +
-                    '<div class="text-[11px] text-gray-400 mt-1">连续打球时间不足此值也留着，别急着剪</div></div>' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">静音阈值 (dB)</label>' +
-                    '<input id="sc_db" type="number" value="-30" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">' +
-                    '<div class="text-[11px] text-gray-400 mt-1">值越低越严格（-40 = 几乎完全静音才算静音）</div></div>' +
-                '<div><label class="text-xs text-gray-500 mb-1 block">静音时长阈值（秒）</label>' +
-                    '<input id="sc_mindur" type="number" min="3" max="120" value="15" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-200">' +
-                    '<div class="text-[11px] text-gray-400 mt-1">连续静音超过此值才剪（捡球/换边一般 5-10 秒）</div></div>' +
-                '<label class="flex items-center gap-2 text-sm text-gray-700">' +
-                    '<input id="sc_motion" type="checkbox" checked class="rounded"> 启用运动检测（同时检测画面静止，交叉验证更准）</label>' +
-            '</div>' +
-            '<div class="flex justify-end gap-2 mt-5">' +
-                '<button id="sc_cancel" class="px-4 py-2 text-sm border border-gray-200 rounded-lg hover:bg-gray-50">取消</button>' +
-                '<button id="sc_ok" class="px-4 py-2 text-sm bg-indigo-500 text-white rounded-lg hover:bg-indigo-600">🚀 开始剪辑</button>' +
-            '</div>' +
-        '</div>' +
-    '</div>';
-    const close = function() { root.innerHTML = ''; };
-    const backdrop = root.querySelector('[data-sc]');
-    if (backdrop) backdrop.onclick = function(e) { if (e.target === backdrop) close(); };
-    $('#sc_cancel').onclick = close;
-    $('#sc_ok').onclick = async function() {
-        const body = {
-            min_keep_sec: parseInt($('#sc_minkeep').value),
-            silence_threshold_db: parseInt($('#sc_db').value),
-            silence_min_sec: parseInt($('#sc_mindur').value),
-            use_motion: $('#sc_motion').checked,
-        };
-        try {
-            await api('POST', '/api/tennis/video-library/' + videoId + '/smart-cut', body);
-            close();
-            renderTennisVideoDetail(videoId);
-        } catch(err) {
-            alert('启动剪辑失败: ' + (err && err.message ? err.message : err));
-        }
-    };
-}
