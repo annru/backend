@@ -337,14 +337,14 @@ window.addEventListener('hashchange', route);
 // ========== ✈️ 我的旅行 ==========
 
 const TRIP_TYPE_META = {
-    TRAIN:  { icon:'🚄', label:'火车',   color:'bg-blue-100 text-blue-700' },
-    PLANE:  { icon:'✈️', label:'飞机',   color:'bg-sky-100 text-sky-700' },
-    CAR:    { icon:'🚗', label:'汽车',   color:'bg-emerald-100 text-emerald-700' },
-    HOTEL:  { icon:'🏨', label:'酒店',   color:'bg-purple-100 text-purple-700' },
-    TICKET: { icon:'🎟️', label:'门票',   color:'bg-amber-100 text-amber-700' },
+    TRAIN:  { icon:'🚄', label:'火车',   color:'bg-white/80 text-blue-700',    cardBg:'bg-[#dce8f6] border-[#c0d6ee] border-l-[4px] border-l-blue-500 hover:bg-[#cfe0f3]' },
+    PLANE:  { icon:'✈️', label:'飞机',   color:'bg-white/80 text-cyan-700',    cardBg:'bg-[#d6eef2] border-[#b6dfe6] border-l-[4px] border-l-cyan-500 hover:bg-[#c7e6ec]' },
+    CAR:    { icon:'🚗', label:'汽车',   color:'bg-white/80 text-emerald-700', cardBg:'bg-[#d9efe5] border-[#b8dfc9] border-l-[4px] border-l-emerald-500 hover:bg-[#c9e7d9]' },
+    HOTEL:  { icon:'🏨', label:'酒店',   color:'bg-white/80 text-purple-700',  cardBg:'bg-[#e6def3] border-[#cfc1e8] border-l-[4px] border-l-purple-500 hover:bg-[#dcd0ee]' },
+    TICKET: { icon:'🎟️', label:'门票',   color:'bg-white/80 text-amber-800',   cardBg:'bg-[#f3e6cf] border-[#e4ceaa] border-l-[4px] border-l-amber-500 hover:bg-[#ecdab9]' },
 };
 
-function tripTypeMeta(t) { return TRIP_TYPE_META[t] || { icon:'🎫', label:t, color:'bg-gray-100 text-gray-700' }; }
+function tripTypeMeta(t) { return TRIP_TYPE_META[t] || { icon:'🎫', label:t, color:'bg-white/80 text-gray-700', cardBg:'bg-[#e5e7eb] border-gray-300 border-l-[4px] border-l-gray-500 hover:bg-[#dcdfe4]' }; }
 
 // myTrip 同样的 actualCost 逻辑
 function actualCost(t) {
@@ -470,7 +470,7 @@ function tripCard(t) {
         ? '/api/media/stored/mytrip/trip/photos/' + encodeURIComponent(String(tripPhotos[0]).split('/').pop())
         : '';
     return `
-    <div data-tid="${t.id}" class="trip-card bg-white rounded-xl border border-gray-100 hover:shadow-md transition p-4 cursor-pointer">
+    <div data-tid="${t.id}" class="trip-card ${meta.cardBg} rounded-xl border hover:shadow-md transition p-4 cursor-pointer">
         <div class="flex items-center gap-3">
             <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 mb-2 flex-wrap">
@@ -681,7 +681,7 @@ async function renderTripStats() {
         const display = type === 'HOTEL'
             ? `${s.hotelNights} 晚`
             : (type === 'TICKET' ? `${t.validCount} 张` : `${formatKm(t.km)} km · ${t.validCount} 次`);
-        return `<div class="flex items-center justify-between p-4 bg-gray-50 rounded-xl cursor-pointer hover:bg-gray-100 transition" onclick="location.hash='#/trip/type/${type}'">
+        return `<div class="flex items-center justify-between p-4 ${meta.cardBg} rounded-xl border cursor-pointer hover:shadow-sm transition" onclick="location.hash='#/trip/type/${type}'">
             <div class="flex items-center gap-3">
                 <div class="text-2xl">${meta.icon}</div>
                 <div>
@@ -690,7 +690,7 @@ async function renderTripStats() {
                 </div>
             </div>
             <div class="text-sm text-gray-600">${display}</div>
-            <div class="text-gray-300">›</div>
+            <div class="text-gray-400">›</div>
         </div>`;
     }).join('');
 
@@ -698,13 +698,13 @@ async function renderTripStats() {
     <div class="mb-5"><h1 class="text-2xl font-bold text-gray-800">📊 旅行统计</h1><p class="text-gray-400 text-sm mt-1">共 ${s.totalTickets} 条票务</p></div>
 
     <!-- 大卡：累计里程 + 历时 + 花费 -->
-    <div class="bg-gradient-to-br from-amber-50 via-orange-50 to-rose-50 border border-amber-200 rounded-2xl p-6 mb-4 cursor-pointer hover:shadow-lg transition" onclick="window.__tripFromStats=true;location.hash='#/trip'">
-        <div class="text-xs text-amber-700 font-medium">累计里程</div>
-        <div class="text-4xl font-bold mt-1 text-gray-800">${formatKm(s.totalDistanceKm)} <span class="text-lg font-normal text-gray-500">公里</span></div>
-        <div class="text-sm mt-1 text-gray-600">共 ${s.totalTrips} 段旅程${s.hotelNights ? ` · ${s.hotelNights} 晚酒店` : ''}</div>
-        <div class="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-amber-200">
-            <div><div class="text-xs text-amber-700">总历时</div><div class="text-xl font-semibold text-gray-800">${formatDuration(s.totalDurationMin)}</div></div>
-            <div><div class="text-xs text-amber-700">总花费</div><div class="text-xl font-semibold text-gray-800">¥${formatMoney(s.totalSpending)}</div></div>
+    <div class="bg-gradient-to-br from-[#2c3e55] via-[#344966] to-[#3f5978] text-white rounded-2xl p-6 mb-4 cursor-pointer shadow-sm hover:shadow-lg transition" onclick="window.__tripFromStats=true;location.hash='#/trip'">
+        <div class="text-xs text-slate-300 font-medium">累计里程</div>
+        <div class="text-4xl font-bold mt-1 text-white">${formatKm(s.totalDistanceKm)} <span class="text-lg font-normal text-slate-300">公里</span></div>
+        <div class="text-sm mt-1 text-slate-200">共 ${s.totalTrips} 段旅程${s.hotelNights ? ` · ${s.hotelNights} 晚酒店` : ''}</div>
+        <div class="grid grid-cols-2 gap-4 mt-4 pt-4 border-t border-white/15">
+            <div><div class="text-xs text-slate-300">总历时</div><div class="text-xl font-semibold text-white">${formatDuration(s.totalDurationMin)}</div></div>
+            <div><div class="text-xs text-slate-300">总花费</div><div class="text-xl font-semibold text-white">¥${formatMoney(s.totalSpending)}</div></div>
         </div>
     </div>
 
@@ -4284,10 +4284,19 @@ function tennisRecordCard(r, courtMap, partnerGender) {
     const rawFee = r.fee || 0;
     const disc = r.discount_percentage;
     const finalFee = disc && disc < 100 ? Math.round(rawFee * disc / 100) : rawFee;
-    const fee = rawFee > 0 ? (disc && disc < 100
-        ? `<span class="text-gray-400 line-through text-xs">¥${rawFee}</span> ¥${finalFee}`
-        : `¥${rawFee}`) : '';
+    const transFee = Number(r.transportation_fee) || 0;
+    const transFeeStr = transFee > 0 ? String(Math.round(transFee * 100) / 100) : '';
     const cancelled = r.is_cancelled;
+    const feeColor = cancelled ? 'text-gray-400 line-through' : (r.appoint_type === '陪练' ? 'text-emerald-600' : 'text-red-500');
+    const feeHtml = rawFee > 0 ? (disc && disc < 100
+        ? `<div class="flex items-baseline justify-end gap-1"><span class="text-gray-400 line-through text-xs">¥${rawFee}</span><span class="text-sm font-semibold tabular-nums ${feeColor}">¥${finalFee}</span></div>`
+        : `<div class="text-sm font-semibold tabular-nums ${feeColor}">¥${rawFee}</div>`) : '';
+    const transFeeHtml = transFeeStr
+        ? `<div class="text-[11px] text-gray-400 tabular-nums mt-0.5 ${cancelled ? 'line-through' : ''}">交通 ¥${transFeeStr}</div>`
+        : '';
+    const rightFeeBlock = (feeHtml || transFeeHtml)
+        ? `<div class="shrink-0 text-right pl-2">${feeHtml}${transFeeHtml}</div>`
+        : '';
     const cardCls = cancelled ? 'bg-gray-50 text-gray-400' : 'bg-white hover:shadow-sm';
 
     return `
@@ -4307,7 +4316,7 @@ function tennisRecordCard(r, courtMap, partnerGender) {
                     ${cancelled ? '<span class="text-xs bg-red-50 text-red-500 px-1.5 rounded">已取消</span>' : ''}
                 </div>
                 <div class="text-sm ${cancelled ? 'text-gray-400' : 'text-gray-500'} truncate">
-                    🏟️ ${courtName} ${r.duration_minutes ? `· ${r.duration_minutes}分钟` : ''} ${fee ? `· ${fee}` : ''}
+                    🏟️ ${courtName} ${r.duration_minutes ? `· ${r.duration_minutes}分钟` : ''}
                 </div>
                 ${scoreDisplay ? `<div class="text-sm font-mono mt-1.5 ${cancelled ? 'text-gray-400' : ''}">${scoreDisplay}</div>` : ''}
                 ${r.notes ? `<div class="text-xs mt-1 line-clamp-1 ${cancelled ? 'text-gray-300' : 'text-gray-400'}">${r.notes}</div>` : ''}
@@ -4319,6 +4328,7 @@ function tennisRecordCard(r, courtMap, partnerGender) {
                     return `<div class="flex flex-wrap gap-1 mt-1.5">${parts.map(t => `<span class="text-[11px] px-1.5 py-0.5 rounded border ${tennisTagColor(t)} ${cancelled ? 'opacity-50' : ''}">#${escTopic(t)}</span>`).join('')}</div>`;
                 })()}
             </div>
+            ${rightFeeBlock}
         </div>
     </a>`;
 }
@@ -4378,6 +4388,7 @@ async function renderTennisDetail(id) {
             <div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">费用</div><div>${(() => { const f = r.fee||0; const d = r.discount_percentage; const fin = d && d<100 ? Math.round(f*d/100):f; return d && d<100 ? `<span class="text-gray-400 line-through text-xs">¥${f}</span> ¥${fin}` : `¥${fin}`; })()}</div></div>
             ${r.appoint_type ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球类型</div><div>${r.appoint_type}</div></div>` : ''}
             ${r.match_result ? `<div class="bg-gray-50 rounded-lg p-3"><div class="text-gray-400 text-xs mb-1">约球结果</div><div>${r.match_result}</div></div>` : ''}
+            ${(r.transportation_mode || Number(r.transportation_fee) > 0) ? `<div class="bg-gray-50 rounded-lg p-3 col-span-2"><div class="text-gray-400 text-xs mb-1">🚗 交通方式</div><div class="text-gray-700">${escTopic(r.transportation_mode || '—')}</div><div class="text-xs text-emerald-700 font-medium mt-1">合计金额：${formatMoney(Number(r.transportation_fee) || 0)} 元</div></div>` : ''}
         </div>
 
         ${scoreParsed ? `
@@ -4444,7 +4455,7 @@ async function renderTennisDetail(id) {
             match_mode: r.match_mode || '',
             match_participant_count: r.match_participant_count || 0,
             training_intensity: r.training_intensity || '',
-            transportation_mode: r.transportation_mode || '小电驴',
+            transportation_mode: r.transportation_mode || '',
             transportation_fee: r.transportation_fee ?? 0,
             travel_minutes: r.travel_minutes || 0,
         }, courts);
@@ -4521,6 +4532,14 @@ async function openTennisEditForm(rec, courts) {
                         <div><label class="block text-gray-500 text-xs mb-1">费用（元）</label><input id="t_edit_fee" type="number" class="w-full border rounded px-2 py-1.5" value="${rec.fee || 0}"></div>
                         <div class="col-span-2"><label class="block text-gray-500 text-xs mb-1">比分</label><input id="t_edit_score" class="w-full border rounded px-2 py-1.5" value="${escTopic(rec.score || '')}" placeholder="如 6-4, 3-6, 6-3"></div>
                         <div class="col-span-2">
+                            <label class="block text-gray-500 text-xs mb-1">🚗 交通方式（选填）</label>
+                            <textarea id="t_edit_transport" rows="2" class="w-full border rounded px-2 py-1.5 text-sm" placeholder="例如：去程坐公交花费4元，回程打车花费26.6元">${escTopic(rec.transportation_mode || '')}</textarea>
+                            <div class="mt-1 flex items-center justify-between text-xs">
+                                <span class="text-emerald-700 font-medium">合计金额：<span id="t_edit_transport_total" class="font-mono font-bold">0</span> 元</span>
+                                <span id="t_edit_transport_detail" class="text-gray-400"></span>
+                            </div>
+                        </div>
+                        <div class="col-span-2">
                             <label class="block text-gray-500 text-xs mb-1">🏷️ 标签（可多选，点一下选/取消）</label>
                             <div id="t_tag_buttons" class="flex flex-wrap gap-2"></div>
                         </div>
@@ -4540,6 +4559,71 @@ async function openTennisEditForm(rec, courts) {
             </div>
         </div>
     `;
+
+    // 交通方式文本自动提取金额合计（过滤公交路号/地铁号线/分钟/公里等非金额数字）
+    function extractTransportFee(text) {
+        const raw = String(text || '').trim();
+        if (!raw) return { total: 0, items: [], matched: false };
+
+        // 统一处理「X块Y」口语（如 4块5 → 4.5元）
+        const normalized = raw.replace(/(\d+)\s*块\s*(\d)(?!\d)/g, '$1.$2元');
+        const items = [];
+        // 单趟正则：1) ¥/￥前缀  2) 元/块/块钱/RMB后缀  3) 消费动词引导（且后不跟路/号线/分/公里等单位）
+        const re = /[¥￥]\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*(?:元|块钱?|RMB|rmb)|(?:花费|花了|花|车费|费用|路费|打车费|公交费|地铁费|停车费|油费|过路费|付了|支付|实付|打车|公交|地铁|骑车|停车)\s*[:：]?\s*(\d+(?:\.\d{1,2})?)(?!\s*(?:路|号线|分钟|分|小时|公里|km|KM|米|站|次|人|天|月|日|号))/g;
+        let m;
+        while ((m = re.exec(normalized)) !== null) {
+            const num = parseFloat(m[1] || m[2] || m[3]);
+            if (!isNaN(num) && num >= 0) items.push(Math.round(num * 100) / 100);
+        }
+        // 兜底：若整段文本仅包含数字与加号/空格/逗号（如 "4 + 26.6" 或 "26.6"）
+        if (items.length === 0 && /^[\d.\s+＋,，、]+$/.test(normalized)) {
+            const bare = normalized.match(/\d+(?:\.\d{1,2})?/g) || [];
+            bare.forEach(s => {
+                const n = parseFloat(s);
+                if (!isNaN(n) && n >= 0) items.push(Math.round(n * 100) / 100);
+            });
+        }
+        const total = Math.round(items.reduce((a, b) => a + b, 0) * 100) / 100;
+        return { total, items, matched: items.length > 0 };
+    }
+
+    const fmtTransportAmt = v => {
+        const n = Math.round((Number(v) || 0) * 100) / 100;
+        return Number.isInteger(n) ? String(n) : String(n);
+    };
+    const transportInput = $('#t_edit_transport');
+    const transportTotalEl = $('#t_edit_transport_total');
+    const transportDetailEl = $('#t_edit_transport_detail');
+    let computedTransportFee = Number(rec.transportation_fee) || 0;
+
+    function refreshTransportFee(isUserEdit) {
+        const txt = transportInput.value.trim();
+        const res = extractTransportFee(txt);
+        if (!txt) {
+            computedTransportFee = 0;
+            transportTotalEl.textContent = '0';
+            transportDetailEl.textContent = '';
+            return;
+        }
+        if (res.matched) {
+            computedTransportFee = res.total;
+            transportTotalEl.textContent = fmtTransportAmt(res.total);
+            transportDetailEl.textContent = res.items.length > 1
+                ? `自动提取：${res.items.join(' + ')} = ${fmtTransportAmt(res.total)} 元`
+                : `已自动识别金额`;
+        } else if (!isUserEdit && (Number(rec.transportation_fee) || 0) > 0) {
+            // 兼容旧数据（如仅填了「打车」但原有交通费 25 元）
+            computedTransportFee = Math.round((Number(rec.transportation_fee) || 0) * 100) / 100;
+            transportTotalEl.textContent = fmtTransportAmt(computedTransportFee);
+            transportDetailEl.textContent = '沿用原记录金额（文本中加「X元」可自动重算）';
+        } else {
+            computedTransportFee = 0;
+            transportTotalEl.textContent = '0';
+            transportDetailEl.textContent = '未检测到金额（可写如：4元、26.6元）';
+        }
+    }
+    refreshTransportFee(false);
+    transportInput.oninput = () => refreshTransportFee(true);
 
     // 渲染标签按钮
     const tagContainer = $('#t_tag_buttons');
@@ -4639,8 +4723,8 @@ async function openTennisEditForm(rec, courts) {
             discount_percentage: rec.discount_percentage ?? 100,
             used_stringing_record_id: rec.used_stringing_record_id || 0,
             training_intensity: rec.training_intensity || '',
-            transportation_mode: rec.transportation_mode || '小电驴',
-            transportation_fee: rec.transportation_fee ?? 0,
+            transportation_mode: $('#t_edit_transport').value.trim(),
+            transportation_fee: computedTransportFee,
             travel_minutes: rec.travel_minutes || 0,
         };
         try {
@@ -7381,6 +7465,7 @@ function showPartnerDrawer(partner, allRecords) {
                     <span>${fmtFullDate(r.timestamp)}</span>
                     ${r.duration_minutes ? `<span>⏱ ${r.duration_minutes}min</span>` : ''}
                     ${r.fee || r.fee === 0 ? `<span>${fmtMoney(r.fee, r.discount_percentage)}</span>` : ''}
+                    ${Number(r.transportation_fee) > 0 ? `<span class="text-[11px] text-gray-400">交通 ¥${Math.round(Number(r.transportation_fee) * 100) / 100}</span>` : ''}
                 </div>
                 ${r.score ? `<div class="text-xs text-gray-500 mt-1.5">📊 ${r.score}</div>` : ''}
                 ${r.notes ? `<div class="text-xs text-gray-400 mt-1">📝 ${r.notes}</div>` : ''}

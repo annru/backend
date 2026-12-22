@@ -277,7 +277,7 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 				int64d(o["isCancelled"]), strd(o["courtNameCustom"]),
 				rewriteTenantPaths(joinAnyPaths(o["imagePaths"])),
 				strd(o["opponentName"]),
-				strd(o["transportationMode"], "小电驴"), f64d(o["transportationFee"]),
+				strd(o["transportationMode"]), f64d(o["transportationFee"]),
 				int64d(o["matchParticipantCount"]), strd(o["matchResult"]),
 				int64d(o["discountPercentage"], 100),
 				int64d(o["usedStringingRecordId"]), strd(o["trainingIntensity"]),
@@ -999,7 +999,7 @@ func convertRecordsToJSON(rows []map[string]any) []map[string]any {
 		m["courtNameCustom"] = strval(r["court_name_custom"])
 		m["imagePaths"] = strval(r["image_paths"])
 		m["opponentName"] = strval(r["opponent_name"])
-		m["transportationMode"] = defStr(r["transportation_mode"], "小电驴")
+		m["transportationMode"] = strval(r["transportation_mode"])
 		m["transportationFee"] = toFloat64(r["transportation_fee"])
 		m["matchParticipantCount"] = toInt64(r["match_participant_count"])
 		m["matchResult"] = strval(r["match_result"])
