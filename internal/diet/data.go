@@ -178,19 +178,22 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) error {
 			continue
 		}
 
-		// media/ 下的 Diet 图片/视频
+		// media/ 下的 Diet 图片/视频；同名非空文件保留服务器版本，避免手机旧快照覆盖网页端已旋转摆正的照片。
 		if strings.HasPrefix(name, "media/") {
 			dst := filepath.Join(mediaDir, filepath.Base(name))
+			if fi, err := os.Stat(dst); err == nil && !fi.IsDir() && fi.Size() > 0 {
+				continue
+			}
 			if err := extractZipFile(f, dst); err != nil {
 				log.Printf("[diet] extract media fail %s: %v", name, err)
 			}
 			continue
 		}
 
-		// emr_media/ 下的 EMR 图片；同名文件保留服务器版本，避免旧快照覆盖已打码照片。
+		// emr_media/ 下的 EMR 图片；同名非空文件保留服务器版本，避免旧快照覆盖已打码照片。
 		if strings.HasPrefix(name, "emr_media/") {
 			dst := filepath.Join(emrDir, filepath.Base(name))
-			if _, err := os.Stat(dst); err == nil {
+			if fi, err := os.Stat(dst); err == nil && !fi.IsDir() && fi.Size() > 0 {
 				continue
 			}
 			if err := extractZipFile(f, dst); err != nil {
@@ -634,7 +637,6 @@ const (
 func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 	doc := map[string]any{}
 	var srcZip *zip.ReadCloser
-	mediaSeen := map[string]bool{}
 
 	var latest string
 	if err := db.QueryRow(`SELECT file_name FROM snapshots WHERE project='diet' ORDER BY created_at DESC LIMIT 1`).Scan(&latest); err == nil && latest != "" {
@@ -643,15 +645,13 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 			defer srcZip.Close()
 			for _, f := range zr.File {
 				name := filepath.ToSlash(f.Name)
-				switch {
-				case name == "data.json":
+				if name == "data.json" {
 					if rc, err := f.Open(); err == nil {
 						b, _ := io.ReadAll(rc)
 						rc.Close()
 						json.Unmarshal(b, &doc)
 					}
-				case strings.HasPrefix(name, "media/"), strings.HasPrefix(name, "emr_media/"):
-					mediaSeen[name] = true
+					break
 				}
 			}
 		}
@@ -702,20 +702,8 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 		_, err = io.Copy(w, rc)
 		return err
 	}
-	if srcZip != nil {
-		for _, f := range srcZip.File {
-			name := filepath.ToSlash(f.Name)
-			if name == "data.json" || strings.HasSuffix(name, "/") {
-				continue
-			}
-			if strings.HasPrefix(name, "media/") || strings.HasPrefix(name, "emr_media/") {
-				if err := copyRaw(name, f.CRC32, f.UncompressedSize64, f.Open); err != nil {
-					log.Printf("[diet] export copy media %s: %v", name, err)
-				}
-			}
-		}
-	}
-	// 补充服务器上新增（网页端上传）的媒体文件
+	// 优先写入服务器磁盘上的最新版本（含网页端已旋转摆正的美食照、已打码的 EMR 照以及网页端新增图片）
+	writtenMedia := map[string]bool{}
 	for _, sub := range []string{"media", "emr_media"} {
 		dir := filepath.Join(storageDir, sub)
 		entries, _ := os.ReadDir(dir)
@@ -723,13 +711,9 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 			if e.IsDir() {
 				continue
 			}
-			name := sub + "/" + e.Name()
-			if mediaSeen[name] {
-				continue
-			}
 			fp := filepath.Join(dir, e.Name())
 			info, err := e.Info()
-			if err != nil {
+			if err != nil || info.Size() == 0 {
 				continue
 			}
 			// 先算一次 CRC，再原样写入
@@ -743,8 +727,29 @@ func ExportMergedSnapshot(db *sql.DB, storageDir string) (string, error) {
 			if copyErr != nil {
 				continue
 			}
+			name := sub + "/" + e.Name()
 			if err := copyRaw(name, hasher.Sum32(), uint64(info.Size()), func() (io.ReadCloser, error) { return os.Open(fp) }); err != nil {
 				log.Printf("[diet] export add media %s: %v", name, err)
+				continue
+			}
+			writtenMedia[name] = true
+		}
+	}
+	// 兜底：若原快照 zip 中存在服务器磁盘尚未解压出来的媒体文件，再补拷进去
+	if srcZip != nil {
+		for _, f := range srcZip.File {
+			name := filepath.ToSlash(f.Name)
+			if name == "data.json" || strings.HasSuffix(name, "/") {
+				continue
+			}
+			if strings.HasPrefix(name, "media/") || strings.HasPrefix(name, "emr_media/") {
+				if writtenMedia[name] {
+					continue
+				}
+				if err := copyRaw(name, f.CRC32, f.UncompressedSize64, f.Open); err != nil {
+					log.Printf("[diet] export copy media %s: %v", name, err)
+				}
+				writtenMedia[name] = true
 			}
 		}
 	}

@@ -34,9 +34,9 @@ func TestHiddenModulesMiddleware(t *testing.T) {
 		}
 	}
 
-	// 2. 隐藏大模块「其他」→ 收支统计、年度复盘、啊啊啊 全部禁用
+	// 2. 隐藏大模块「其他」→ 收支统计、木木记账、年度复盘、啊啊啊 全部禁用
 	hOther := hiddenModulesMiddleware([]string{"其他"}, okHandler)
-	for _, p := range []string{"/api/finance/records", "/api/review/summary", "/api/aaa/records"} {
+	for _, p := range []string{"/api/finance/records", "/api/mumu/analytics", "/api/review/summary", "/api/aaa/records"} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		rec := httptest.NewRecorder()
 		hOther.ServeHTTP(rec, req)
