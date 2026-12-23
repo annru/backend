@@ -289,6 +289,7 @@ async function route() {
             if (sub === 'aaa') return await renderAaaPage();
             if (sub === 'finance' || !sub) return await renderFinancePage();
         }
+        if (page === 'vpssync') return await renderVpsSyncPage();
         if (page === 'changelog') return await renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {

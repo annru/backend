@@ -213,6 +213,7 @@ func main() {
 	))
 
 	// 各项目 API
+	registerVPSSyncRoutes(mux, cfg)
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
 	tennis.SetAIConfig(tennis.AIConfig{
 		BaseURL:        cfg.OpenAIBaseURL,
