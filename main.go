@@ -31,6 +31,7 @@ import (
 	"homeserver/internal/todo"
 	"homeserver/internal/topic"
 	"homeserver/internal/trip"
+	"homeserver/internal/wechat"
 )
 
 //go:embed web/*
@@ -100,6 +101,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open aaa db: %v", err)
 	}
+	// 微信消息汇总为局域网只读通知汇总模块，独立数据库 storage/wechat.db，与主业务隔离
+	wechatDB, err := db.Open(filepath.Join(cfg.StorageRoot, "wechat.db"))
+	if err != nil {
+		log.Fatalf("open wechat db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -111,6 +117,7 @@ func main() {
 	defer todoDB.Close()
 	defer mumuDB.Close()
 	defer aaaDB.Close()
+	defer wechatDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -235,6 +242,7 @@ func main() {
 	relation.Register(mux, relationDB, cfg.StorageRoot)
 	library.Register(mux, libraryDB, cfg.StorageRoot)
 	todo.Register(mux, todoDB)
+	wechat.Register(mux, wechatDB, cfg.Port)
 	finance.Register(mux, financeDB, tennisDB)
 	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
 	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
@@ -700,6 +708,8 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"啊啊啊":           {"/api/aaa/"},
 		"其他/啊啊啊":        {"/api/aaa/"},
 		"other-aaa":     {"/api/aaa/"},
+		"微信消息":          {"/api/wechat/"},
+		"wechat":        {"/api/wechat/"},
 	}
 	seen := map[string]bool{}
 	var out []string

@@ -290,6 +290,7 @@ async function route() {
             if (sub === 'finance' || !sub) return await renderFinancePage();
         }
         if (page === 'vpssync') return await renderVpsSyncPage();
+        if (page === 'wechat') return await renderWeChatPage();
         if (page === 'changelog') return await renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {
@@ -1178,7 +1179,8 @@ async function refreshDashboardInBg() {
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll] = await Promise.all([
+    const hideWechat = isRouteHidden('wechat', '');
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/records').catch(() => []),
@@ -1188,15 +1190,17 @@ async function refreshDashboardInBg() {
         hideTrip ? Promise.resolve([]) : api('GET','/api/trip/tickets').catch(() => []),
         hideDiary ? Promise.resolve([]) : api('GET','/api/diary/entries').catch(() => []),
         hideDiet ? Promise.resolve([]) : api('GET','/api/diet/ingredients').catch(() => []),
+        hideWechat ? Promise.resolve(null) : api('GET','/api/wechat/summary').catch(() => null),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary }) {
     const hideTennis = isModuleGroupHidden('tennis');
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
+    const hideWechat = isRouteHidden('wechat', '');
     if (hideTennis) { tennisAll = []; courts = []; partners = []; }
     if (hideDiet) { dietAll = []; ingredientsAll = []; }
     if (hideTrip) tripAll = [];
@@ -1231,6 +1235,11 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     // === 卡片 5: 旅行出行 ===
     const tripHtml = hideTrip ? '' : renderTripCard(tripAll);
 
+    // === 卡片 6: 微信消息中心入口 ===
+    const wechatHtml = (!hideWechat && typeof window.renderWeChatDashboardCard === 'function')
+        ? `<div id="dashboard-wechat-slot">${window.renderWeChatDashboardCard(wechatSummary)}</div>`
+        : '';
+
     view.innerHTML = `
     <!-- 顶部欢迎 -->
     <div class="mb-6">
@@ -1246,12 +1255,18 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         </div>
         <!-- 右列 -->
         <div class="space-y-5">
+            ${wechatHtml}
             ${ingReminderHtml}
             ${tripHtml}
             ${dietHtml}
             ${statusHtml}
         </div>
     </div>`;
+
+    const wxDashSlot = document.getElementById('dashboard-wechat-slot');
+    if (wxDashSlot && typeof window.bindDashboardWeChatEvents === 'function') {
+        window.bindDashboardWeChatEvents(wxDashSlot);
+    }
 
     // 仪表盘库存提醒快捷按钮（-1 / 更新日期）
     $$('[data-dash-ing-update]').forEach(btn => {
@@ -11411,6 +11426,7 @@ api('GET','/api/health').then(d => {
         root.innerHTML = '⚠️ 服务异常';
     }
     try { route(); } catch(e) { console.error('route init error:', e); }
+    try { if (typeof window.startWeChatLive === 'function') window.startWeChatLive(); } catch(e) {}
 }).catch(() => {
     $('#statusBar').innerHTML = '❌ 服务器未连接';
     try { route(); } catch(e) { console.error('route init error:', e); }
