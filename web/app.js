@@ -4411,10 +4411,10 @@ async function renderTennisDetail(id) {
         ${imgs.length ? `
         <div class="mb-5">
             <div class="text-xs text-gray-400 mb-2">图片</div>
-            <div class="grid grid-cols-3 md:grid-cols-4 gap-2">
+            <div class="flex flex-wrap gap-2">
                 ${imgs.map((p,i) => {
                     const url = '/api/media/stored/' + p;
-                    return `<img src="${url}" class="w-full aspect-square object-cover rounded-lg border border-gray-100" style="cursor:pointer" data-pv="${i}">`;
+                    return `<img src="${url}" class="w-20 h-20 sm:w-24 sm:h-24 object-cover rounded-lg border border-gray-100 hover:opacity-90 transition" style="cursor:pointer" data-pv="${i}">`;
                 }).join('')}
             </div>
         </div>` : ''}
