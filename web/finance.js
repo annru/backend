@@ -408,6 +408,10 @@ async function renderFinancePage() {
                 <p class="text-sm text-gray-400 mt-1">月度 & 年度个人收支管理 · 网球陪练收入自动关联网球日志 · 独立导入导出</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+                ${(typeof isRouteHidden !== 'function' || !isRouteHidden('other', 'mumu')) ? `
+                <button id="finMumuSyncBtn" type="button" title="对比并按需同步木木记账月度日常消费" class="px-3.5 py-2 rounded-xl bg-white border border-gray-200 hover:border-emerald-300 hover:text-emerald-700 text-gray-700 text-sm font-medium transition shadow-sm flex items-center gap-1.5">
+                    <span>📒</span><span>同步木木消费</span>
+                </button>` : ''}
                 <button id="finImportBtn" class="px-3.5 py-2 rounded-xl bg-white border border-gray-200 hover:border-emerald-300 hover:text-emerald-700 text-gray-700 text-sm font-medium transition shadow-sm flex items-center gap-1.5">
                     <span>📥</span><span>导入数据</span>
                 </button>
@@ -474,6 +478,8 @@ async function renderFinancePage() {
     };
     $('#finAddBtn').onclick = () => openFinanceMonthModal(defaultAddMonth);
     $('#finImportBtn').onclick = () => openFinanceImportModal();
+    const mumuSyncBtn = $('#finMumuSyncBtn');
+    if (mumuSyncBtn) mumuSyncBtn.onclick = () => openFinanceMumuSyncModal(__financeState.year);
 
     const exportBtn = $('#finExportBtn');
     const exportMenu = $('#finExportMenu');
@@ -1366,7 +1372,10 @@ async function openFinanceMonthModal(initialMonth) {
                 <div class="space-y-3 pt-2 border-t border-gray-100">
                     <h3 class="text-xs font-bold uppercase tracking-wider text-rose-600">💸 支出项</h3>
                     <div>
-                        <label class="block text-xs font-medium text-gray-600 mb-1" for="finLivingExpense">日常消费支出（记账 App 汇总，元）</label>
+                        <div class="flex items-center justify-between gap-2 mb-1">
+                            <label class="block text-xs font-medium text-gray-600" for="finLivingExpense">日常消费支出（记账 App 汇总，元）</label>
+                            <span id="finMumuMonthHint" class="hidden text-[11px] text-emerald-700"></span>
+                        </div>
                         <input id="finLivingExpense" type="number" step="0.01" min="0" placeholder="0.00" class="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-sm font-mono focus:outline-none focus:border-rose-400">
                     </div>
 
@@ -1599,11 +1608,29 @@ async function openFinanceMonthModal(initialMonth) {
         badge.textContent = '加载中...';
         badge.className = 'text-xs px-2.5 py-1 rounded-full bg-gray-200 text-gray-600';
 
-        const [recRes, tennisRes, allRecsRes] = await Promise.all([
+        const [recRes, tennisRes, allRecsRes, mumuCmpRes] = await Promise.all([
             fetch(`/api/finance/records/${encodeURIComponent(month)}`).then(async r => r.ok ? r.json() : null).catch(() => null),
             api('GET', `/api/finance/tennis-coach?month=${encodeURIComponent(month)}`).catch(() => ({ total_fee: 0, count: 0, items: [] })),
             api('GET', '/api/finance/records').catch(() => ({ records: [] })),
+            api('GET', `/api/finance/mumu-compare?month=${encodeURIComponent(month)}`).catch(() => null),
         ]);
+
+        const mumuHintEl = $('#finMumuMonthHint');
+        if (mumuHintEl) {
+            if (mumuCmpRes && mumuCmpRes.mumu_count > 0) {
+                mumuHintEl.innerHTML = `📒 木木净支出 <b class="font-mono">${finFmtYuanRaw(mumuCmpRes.mumu_expense)}</b>（${mumuCmpRes.mumu_count}笔） <button type="button" id="finFillMumuBtn" class="ml-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold">一键填入</button>`;
+                mumuHintEl.classList.remove('hidden');
+                const fillBtn = $('#finFillMumuBtn');
+                if (fillBtn) {
+                    fillBtn.onclick = () => {
+                        $('#finLivingExpense').value = mumuCmpRes.mumu_expense;
+                        updateLivePreview();
+                    };
+                }
+            } else {
+                mumuHintEl.classList.add('hidden');
+            }
+        }
 
         currentTennisFee = Number(tennisRes?.total_fee || 0);
         const items = tennisRes?.items || [];
@@ -1968,4 +1995,152 @@ async function openFinanceImportModal() {
             confirmBtn.textContent = '确认导入';
         }
     };
+}
+
+// ========== 📒 与木木记账月度日常消费联动对照弹窗 ==========
+async function openFinanceMumuSyncModal(year) {
+    const root = $('#modalRoot');
+    const targetYear = String(year || __financeState.year || new Date().getFullYear());
+    const curMonth = finCurrentMonthStr();
+
+    const close = () => { root.innerHTML = ''; };
+
+    const loadAndRender = async () => {
+        root.innerHTML = `
+        <div id="finMumuOverlay" class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+                <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <div>
+                        <h3 class="text-lg font-bold text-gray-800">📒 从木木记账同步 ${escFin(targetYear)} 年日常消费</h3>
+                        <p class="text-xs text-gray-400 mt-0.5">只更新「日常消费支出」字段，不改动工资、投资、网球陪练和贷款明细</p>
+                    </div>
+                    <button id="finMumuClose" type="button" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-700 text-lg">✕</button>
+                </div>
+                <div id="finMumuBody" class="p-6 overflow-y-auto flex-1 text-center text-gray-400 text-sm">正在比对 ${escFin(targetYear)} 年数据...</div>
+            </div>
+        </div>`;
+        $('#finMumuClose').onclick = close;
+        $('#finMumuOverlay').onclick = e => { if (e.target.id === 'finMumuOverlay') close(); };
+
+        let cmp;
+        try {
+            cmp = await api('GET', `/api/finance/mumu-compare?year=${encodeURIComponent(targetYear)}`);
+        } catch (err) {
+            $('#finMumuBody').innerHTML = `<div class="text-rose-600 py-6">加载失败：${escFin(err.message || err)}</div>`;
+            return;
+        }
+
+        const items = (cmp.items || []).filter(it => it.mumu_count > 0 || it.has_finance_record);
+        const body = $('#finMumuBody');
+
+        if (!cmp.has_mumu_data) {
+            body.innerHTML = `
+            <div class="py-8 space-y-3 text-center">
+                <div class="text-4xl">📒</div>
+                <div class="text-gray-700 font-semibold">${escFin(targetYear)} 年暂无木木记账同步数据</div>
+                <div class="text-xs text-gray-400">可先点击下方按钮从本机木木记账同步最新数据，或前往「木木记账」页面导入</div>
+                <div class="pt-2 flex items-center justify-center gap-2">
+                    <button id="finMumuRefreshNow" type="button" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-semibold">🔄 立即同步木木本地数据</button>
+                    <a href="#/other/mumu" class="px-4 py-2 rounded-xl border border-gray-200 hover:bg-gray-50 text-gray-600 text-sm font-medium">前往木木记账 →</a>
+                </div>
+            </div>`;
+            const rf = $('#finMumuRefreshNow');
+            if (rf) {
+                rf.onclick = async () => {
+                    rf.disabled = true; rf.textContent = '同步中...';
+                    try {
+                        await api('POST', '/api/mumu/sync');
+                        finToast('✅ 木木数据已同步');
+                        loadAndRender();
+                    } catch (e) {
+                        finToast('❌ 同步失败：' + (e.message || e), 'error');
+                        rf.disabled = false; rf.textContent = '🔄 立即同步木木本地数据';
+                    }
+                };
+            }
+            return;
+        }
+
+        body.className = 'p-5 overflow-y-auto flex-1 space-y-4';
+        body.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="text-gray-500">默认仅勾选「尚未录入」或「当月有差异」的月份，避免误改历史已核对数据</span>
+            <button id="finMumuRefreshLocal" type="button" class="px-2.5 py-1 rounded-lg border border-gray-200 hover:border-emerald-300 text-gray-600 hover:text-emerald-700">🔄 先刷新木木本地库</button>
+        </div>
+        <div class="border border-gray-100 rounded-xl overflow-hidden">
+            <table class="w-full text-sm">
+                <thead class="bg-gray-50 text-xs text-gray-500 border-b border-gray-100">
+                    <tr>
+                        <th class="px-3 py-2.5 text-center w-10"><input id="finMumuCheckAll" type="checkbox" class="rounded border-gray-300 text-emerald-600"></th>
+                        <th class="px-3 py-2.5 text-left font-medium">月份</th>
+                        <th class="px-3 py-2.5 text-right font-medium">当前收支统计</th>
+                        <th class="px-3 py-2.5 text-right font-medium">木木净支出</th>
+                        <th class="px-3 py-2.5 text-right font-medium">差额</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-50">
+                    ${items.map(it => {
+                        const hasMumu = it.mumu_count > 0;
+                        const diffAbs = Math.abs(it.diff || 0);
+                        const isSame = hasMumu && it.has_finance_record && diffAbs < 0.01;
+                        const defaultChecked = hasMumu && !isSame && (!it.has_finance_record || it.finance_expense === 0 || it.month === curMonth);
+                        return `
+                        <tr class="${isSame ? 'bg-gray-50/40 text-gray-400' : 'hover:bg-emerald-50/30'}">
+                            <td class="px-3 py-2 text-center">
+                                <input type="checkbox" data-fin-mumu-month="${escFin(it.month)}" ${!hasMumu || isSame ? 'disabled' : ''} ${defaultChecked ? 'checked' : ''} class="rounded border-gray-300 text-emerald-600 disabled:opacity-30">
+                            </td>
+                            <td class="px-3 py-2 font-mono text-gray-800">${escFin(it.month)} ${it.month === curMonth ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 ml-1">当月</span>' : ''}</td>
+                            <td class="px-3 py-2 text-right font-mono">${it.has_finance_record ? finFmtYuan(it.finance_expense) : '<span class="text-xs text-gray-300">未录入</span>'}</td>
+                            <td class="px-3 py-2 text-right font-mono text-rose-600">${hasMumu ? `${finFmtYuan(it.mumu_expense)} <span class="text-[10px] text-gray-400">(${it.mumu_count}笔)</span>` : '<span class="text-xs text-gray-300">-</span>'}</td>
+                            <td class="px-3 py-2 text-right font-mono text-xs ${isSame ? 'text-emerald-600' : (it.diff > 0 ? 'text-rose-500' : 'text-sky-600')}">
+                                ${!hasMumu ? '-' : isSame ? '✓ 已一致' : finFmtYuan(it.diff, true)}
+                            </td>
+                        </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>
+        </div>
+        <div class="flex items-center justify-end gap-2.5 pt-2">
+            <button id="finMumuCancel" type="button" class="px-4 py-2 rounded-xl border border-gray-200 hover:bg-gray-50 text-gray-600 text-sm">取消</button>
+            <button id="finMumuApply" type="button" class="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-semibold shadow-sm">确认同步选中月份</button>
+        </div>`;
+
+        $('#finMumuCancel').onclick = close;
+        $('#finMumuRefreshLocal').onclick = async () => {
+            const btn = $('#finMumuRefreshLocal');
+            btn.disabled = true; btn.textContent = '刷新中...';
+            try {
+                await api('POST', '/api/mumu/sync');
+                finToast('✅ 已从木木本地刷新');
+                loadAndRender();
+            } catch (e) {
+                finToast('❌ 刷新失败：' + (e.message || e), 'error');
+                btn.disabled = false; btn.textContent = '🔄 先刷新木木本地库';
+            }
+        };
+        const checkAll = $('#finMumuCheckAll');
+        const boxes = () => [...body.querySelectorAll('input[data-fin-mumu-month]:not(:disabled)')];
+        checkAll.onchange = () => { boxes().forEach(b => { b.checked = checkAll.checked; }); };
+
+        $('#finMumuApply').onclick = async () => {
+            const months = boxes().filter(b => b.checked).map(b => b.dataset.finMumuMonth);
+            if (!months.length) {
+                finToast('请至少勾选一个需要同步的月份', 'info');
+                return;
+            }
+            const applyBtn = $('#finMumuApply');
+            applyBtn.disabled = true; applyBtn.textContent = '同步中...';
+            try {
+                const res = await api('POST', '/api/finance/sync-mumu', { months });
+                close();
+                finToast(`✅ 已同步 ${res.count || months.length} 个月的日常消费支出`);
+                renderFinancePage();
+            } catch (e) {
+                finToast('❌ 同步失败：' + (e.message || e), 'error');
+                applyBtn.disabled = false; applyBtn.textContent = '确认同步选中月份';
+            }
+        };
+    };
+
+    loadAndRender();
 }

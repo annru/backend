@@ -26,6 +26,7 @@ type Config struct {
 	OpenAITimeoutSeconds int    `json:"openai_timeout_seconds"`
 	FfmpegPath           string   `json:"ffmpeg_path"`        // ffmpeg 全路径，默认 C:\ffmpeg\bin\ffmpeg.exe
 	FfprobePath          string   `json:"ffprobe_path"`       // ffprobe 全路径，默认 C:\ffmpeg\bin\ffprobe.exe
+	MumuDBPath           string   `json:"mumu_db_path"`       // 木木记账电脑版 SQLite 路径（留空则自动探测本机 AppData）
 	HiddenModules        []string `json:"hidden_modules"`     // 本机隐藏的模块名称（支持中文菜单大模块名、子模块名、「大模块/子模块」或路由 key）
 	ConfigPath           string   `json:"-"`                  // 实际加载的 config.json 路径（用于热读取 hidden_modules）
 }
@@ -51,6 +52,7 @@ func loadConfig() Config {
 		OpenAITimeoutSeconds: envIntOr("OPENAI_TIMEOUT_SECONDS", 120),
 		FfmpegPath:           envOr("FFMPEG_PATH", `C:\ffmpeg\bin\ffmpeg.exe`),
 		FfprobePath:          envOr("FFPROBE_PATH", `C:\ffmpeg\bin\ffprobe.exe`),
+		MumuDBPath:           envOr("MUMU_DB_PATH", ""),
 		HiddenModules:        parseCSVEnv("HIDDEN_MODULES"),
 	}
 
@@ -91,6 +93,9 @@ func loadConfig() Config {
 		}
 		if fileCfg.FfprobePath != "" {
 			cfg.FfprobePath = fileCfg.FfprobePath
+		}
+		if fileCfg.MumuDBPath != "" {
+			cfg.MumuDBPath = fileCfg.MumuDBPath
 		}
 		if len(fileCfg.HiddenModules) > 0 {
 			cfg.HiddenModules = cleanStringList(fileCfg.HiddenModules)

@@ -1,11 +1,13 @@
 package diet
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"homeserver/internal/db"
+	"homeserver/internal/emr"
 )
 
 func TestPhotoRotateHandler(t *testing.T) {
@@ -65,6 +68,104 @@ func TestPhotoRotateHandler(t *testing.T) {
 	}
 }
 
+func TestSnapshotSyncPreservesRotatedMedia(t *testing.T) {
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(filepath.Join(tmp, "diet.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	InitSchema(sqlDB)
+	emr.InitSchema(sqlDB)
+
+	// 构造一个包含 40x20 横图（未摆正）的手机快照 zip
+	var origBuf bytes.Buffer
+	origImg := image.NewRGBA(image.Rect(0, 0, 40, 20))
+	if err := jpeg.Encode(&origBuf, origImg, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	zipName := "phone_snap.zip"
+	zipPath := filepath.Join(tmp, zipName)
+	zf, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(zf)
+	wJSON, _ := zw.Create("data.json")
+	wJSON.Write([]byte(`{"records":[{"id":1,"timestamp":1700000000000,"title":"测试","imageUris":"/data/user/0/com.annru.healthydietlog/files/media/food1.jpg"}]}`))
+	wImg, _ := zw.Create("media/food1.jpg")
+	wImg.Write(origBuf.Bytes())
+	zw.Close()
+	zf.Close()
+
+	// 首次导入快照并登记 snapshots 表
+	if err := ImportSnapshotZip(sqlDB, zipPath, tmp); err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if _, err := sqlDB.Exec("INSERT INTO snapshots(project,file_name,size_bytes,created_at) VALUES('diet',?,100,1)", zipName); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟网页端将 food1.jpg 旋转 90° → 变成 20x40
+	rotH := photoRotateHandler(tmp)
+	req := httptest.NewRequest(http.MethodPost, "/api/diet/photos/rotate", bytes.NewBufferString(`{"path":"healthydietlog/media/food1.jpg","degrees":90}`))
+	rec := httptest.NewRecorder()
+	rotH.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("rotate expected 200, got %d", rec.Code)
+	}
+
+	// 再次导入同一个旧手机快照：服务器已旋转的 20x40 不应被旧图覆盖
+	if err := ImportSnapshotZip(sqlDB, zipPath, tmp); err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	diskBytes, err := os.ReadFile(filepath.Join(tmp, "media", "food1.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskImg, _, err := image.Decode(bytes.NewReader(diskBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diskImg.Bounds().Dx() != 20 || diskImg.Bounds().Dy() != 40 {
+		t.Fatalf("re-import overwrote rotated media: got %dx%d, want 20x40", diskImg.Bounds().Dx(), diskImg.Bounds().Dy())
+	}
+
+	// 导出给手机恢复的合并快照：应包含服务器磁盘上已旋转的 20x40 版本
+	mergedZip, err := ExportMergedSnapshot(sqlDB, tmp)
+	if err != nil {
+		t.Fatalf("ExportMergedSnapshot: %v", err)
+	}
+	defer os.Remove(mergedZip)
+	zr, err := zip.OpenReader(mergedZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	var found bool
+	for _, f := range zr.File {
+		if f.Name == "media/food1.jpg" {
+			found = true
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(rc)
+			rc.Close()
+			expImg, _, err := image.Decode(bytes.NewReader(b))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if expImg.Bounds().Dx() != 20 || expImg.Bounds().Dy() != 40 {
+				t.Fatalf("exported snapshot had stale unrotated media: got %dx%d, want 20x40", expImg.Bounds().Dx(), expImg.Bounds().Dy())
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("media/food1.jpg missing from ExportMergedSnapshot")
+	}
+}
+
 func TestIngredientsAndPurchasesPostCreate(t *testing.T) {
 	tmp := t.TempDir()
 	sqlDB, err := db.Open(filepath.Join(tmp, "diet.db"))
@@ -73,6 +174,7 @@ func TestIngredientsAndPurchasesPostCreate(t *testing.T) {
 	}
 	defer sqlDB.Close()
 	InitSchema(sqlDB)
+	emr.InitSchema(sqlDB)
 
 	ingH := ingredientsList(sqlDB)
 	purH := purchasesList(sqlDB)

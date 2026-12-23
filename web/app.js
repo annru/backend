@@ -283,6 +283,7 @@ async function route() {
             return await renderTopics();
         }
         if (page === 'other') {
+            if (sub === 'mumu') return await renderMumuPage();
             if (sub === 'review') return await renderAnnualReviewPage();
             if (sub === 'aaa') return await renderAaaPage();
             if (sub === 'finance' || !sub) return await renderFinancePage();

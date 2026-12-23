@@ -24,6 +24,7 @@ import (
 	"homeserver/internal/finance"
 	"homeserver/internal/library"
 	"homeserver/internal/media"
+	"homeserver/internal/mumu"
 	"homeserver/internal/relation"
 	"homeserver/internal/review"
 	"homeserver/internal/tennis"
@@ -85,6 +86,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open todo db: %v", err)
 	}
+	// 木木记账分析为网页端专用快照数据库，仅同步「日常生活」账本，不修改木木原库
+	mumuDB, err := db.Open(filepath.Join(cfg.StorageRoot, "mumu.db"))
+	if err != nil {
+		log.Fatalf("open mumu db: %v", err)
+	}
 	// 「啊啊啊」为网页端专用加密账单模块，独立目录 storage/aaa/，数据库记录与图片/视频全部加密落盘
 	aaaDir := filepath.Join(cfg.StorageRoot, "aaa")
 	if err := os.MkdirAll(aaaDir, 0o700); err != nil {
@@ -103,6 +109,7 @@ func main() {
 	defer reviewDB.Close()
 	defer libraryDB.Close()
 	defer todoDB.Close()
+	defer mumuDB.Close()
 	defer aaaDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
@@ -228,6 +235,8 @@ func main() {
 	library.Register(mux, libraryDB, cfg.StorageRoot)
 	todo.Register(mux, todoDB)
 	finance.Register(mux, financeDB, tennisDB)
+	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
+	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
 	// backend 同级目录（用于发现木木导出的 mumu* 文件）
 	workspaceDir := ""
 	if cwd, err := os.Getwd(); err == nil {
@@ -675,11 +684,15 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"relation":      {"/api/relations/"},
 		"专题管理":          {"/api/topics/"},
 		"topic":         {"/api/topics/"},
-		"其他":            {"/api/finance/", "/api/review/", "/api/aaa/"},
-		"other":         {"/api/finance/", "/api/review/", "/api/aaa/"},
+		"其他":            {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/"},
+		"other":         {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/"},
 		"收支统计":          {"/api/finance/"},
 		"其他/收支统计":       {"/api/finance/"},
 		"other-finance": {"/api/finance/"},
+		"木木记账":          {"/api/mumu/"},
+		"其他/木木记账":       {"/api/mumu/"},
+		"other-mumu":    {"/api/mumu/"},
+		"mumu":          {"/api/mumu/"},
 		"年度复盘":          {"/api/review/"},
 		"其他/年度复盘":       {"/api/review/"},
 		"other-review":  {"/api/review/"},

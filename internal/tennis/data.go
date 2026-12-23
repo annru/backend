@@ -194,11 +194,18 @@ func ImportSnapshotZip(db *sql.DB, zipPath string, mediaRoot string) (ImportStat
 			continue
 		}
 		// TennisLog 的图片 zip 目录叫 images/（不是 diet 的 media/）
-		// 保留子目录结构：images/partners/xxx.jpg → media/partners/xxx.jpg
+		// partners 子目录直接解压到统一标准头像目录 tennis/partners/xxx.jpg，
+		// 其余媒体解压到 media/ 下（保留子目录结构）。
 		if strings.HasPrefix(name, "images/") {
 			rel := strings.TrimPrefix(name, "images/")
 			if rel != "" && rel != name {
-				dst := filepath.Join(mediaDir, rel)
+				var dst string
+				if strings.HasPrefix(rel, "partners/") {
+					sub := strings.TrimPrefix(rel, "partners/")
+					dst = filepath.Join(mediaRoot, filepath.FromSlash(partnerAvatarFS), filepath.FromSlash(sub))
+				} else {
+					dst = filepath.Join(mediaDir, filepath.FromSlash(rel))
+				}
 				extractZipFile(f, dst)
 				if _, err := os.Stat(dst); err == nil {
 					extractedMedia[rel] = true
@@ -456,10 +463,61 @@ func buildPartnerAvatarPath(baseName string) string {
 	return filepath.ToSlash(filepath.Join(partnerAvatarDir, filepath.Base(baseName)))
 }
 
-// resolvePartnerAvatar 把手机快照中相对 images/ 的头像路径转换为统一标准路径。
-// 无论 incoming、existing、磁盘上实际位置是什么，最终都输出 tennislog/tennis/partners/xxx.jpg。
-// 磁盘文件位置可能在：mediaRoot/tennis/partners/xxx.jpg 或 mediaRoot/media/partners/xxx.jpg 或 mediaRoot/media/xxx.jpg
-// 但 DB 里永远存统一的 tennislog/tennis/partners/ 前缀。
+// copyAvatarFile 把 src 复制到 dst（自动建目录）。
+func copyAvatarFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+// ensurePartnerAvatarOnDisk 确保 baseName 对应的头像文件真实存在于标准目录
+// mediaRoot/tennis/partners/{baseName}。
+// 若标准目录缺失但旧目录（media/partners、media、partners）存在，则自动复制过去，
+// 避免 DB 路径已改为 tennislog/tennis/partners/ 但前端访问 404 裂图。
+func ensurePartnerAvatarOnDisk(mediaRoot, baseName string) bool {
+	baseName = filepath.Base(strings.TrimSpace(baseName))
+	if baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+		return false
+	}
+	stdAbs := filepath.Join(mediaRoot, filepath.FromSlash(partnerAvatarFS), baseName)
+	if _, err := os.Stat(stdAbs); err == nil {
+		return true
+	}
+	legacyCandidates := []string{
+		filepath.Join(mediaRoot, "media", "partners", baseName),
+		filepath.Join(mediaRoot, "media", baseName),
+		filepath.Join(mediaRoot, "partners", baseName),
+	}
+	for _, src := range legacyCandidates {
+		if info, err := os.Stat(src); err == nil && !info.IsDir() {
+			if err := copyAvatarFile(src, stdAbs); err == nil {
+				log.Printf("[avatar-sync] copied %s → %s", src, stdAbs)
+				return true
+			} else {
+				log.Printf("[avatar-sync] copy failed %s → %s: %v", src, stdAbs, err)
+			}
+		}
+	}
+	return false
+}
+
+// resolvePartnerAvatar 把手机快照中相对 images/ 的头像路径转换为统一标准路径，
+// 并确保对应文件已落盘到 mediaRoot/tennis/partners/{baseName}。
 func resolvePartnerAvatar(mediaRoot, incoming, existing string, extractedMedia map[string]bool) string {
 	incoming = strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(incoming)), "/")
 	existing = strings.TrimLeft(filepath.ToSlash(strings.TrimSpace(existing)), "/")
@@ -482,19 +540,9 @@ func resolvePartnerAvatar(mediaRoot, incoming, existing string, extractedMedia m
 		return ""
 	}
 
-	// 磁盘上可能存在的位置（相对 mediaRoot）
-	diskCandidates := []string{
-		filepath.FromSlash(filepath.Join(partnerAvatarFS, baseName)),              // tennis/partners/xxx.jpg
-		filepath.FromSlash(filepath.Join("media", "partners", baseName)),          // media/partners/xxx.jpg
-		filepath.FromSlash(filepath.Join("media", baseName)),                      // media/xxx.jpg
-		filepath.FromSlash(filepath.Join("partners", baseName)),                   // partners/xxx.jpg
-	}
-
-	// 只要磁盘上任意一处存在同名文件 → 统一返回标准路径
-	for _, rel := range diskCandidates {
-		if _, err := os.Stat(filepath.Join(mediaRoot, rel)); err == nil {
-			return buildPartnerAvatarPath(baseName)
-		}
+	// 若文件在任意候选目录（标准目录或旧 media/partners、media、partners），确保同步到标准目录
+	if ensurePartnerAvatarOnDisk(mediaRoot, baseName) {
+		return buildPartnerAvatarPath(baseName)
 	}
 
 	// zip 里带了 images/partners/xxx.jpg 或 images/xxx.jpg
@@ -515,8 +563,9 @@ func resolvePartnerAvatar(mediaRoot, incoming, existing string, extractedMedia m
 	return ""
 }
 
-// fixPartnerAvatarPaths 启动时扫 DB，把所有非标准格式的 partner.avatar 统一修正为
-// tennislog/tennis/partners/{baseName}。无论磁盘上文件在哪个可能位置，都用标准路径。
+// fixPartnerAvatarPaths 启动时扫 DB：
+// 1. 确保每个头像文件都真实存在于标准目录 mediaRoot/tennis/partners/{baseName}（从旧目录自动补齐）；
+// 2. 把非标准格式的 partner.avatar 统一修正为 tennislog/tennis/partners/{baseName}。
 func fixPartnerAvatarPaths(db *sql.DB, mediaRoot string) {
 	rows, err := db.Query(`SELECT id, avatar FROM partners WHERE avatar != ''`)
 	if err != nil {
@@ -524,47 +573,53 @@ func fixPartnerAvatarPaths(db *sql.DB, mediaRoot string) {
 	}
 	defer rows.Close()
 
-	var fixed int
+	type todoItem struct {
+		id     int64
+		avatar string
+		base   string
+	}
+	var items []todoItem
 	for rows.Next() {
 		var pid int64
 		var avatar string
 		if rows.Scan(&pid, &avatar) != nil {
 			continue
 		}
-		if strings.HasPrefix(avatar, partnerAvatarDir+"/") {
-			// 已经是标准格式，跳过
-			continue
-		}
 		base := filepath.Base(avatar)
 		if base == "" || base == "." {
 			continue
 		}
-		// 和 resolvePartnerAvatar 一样的磁盘扫描逻辑
-		stdPath := buildPartnerAvatarPath(base)
-		diskCandidates := []string{
-			filepath.FromSlash(filepath.Join(partnerAvatarFS, base)),
-			filepath.FromSlash(filepath.Join("media", "partners", base)),
-			filepath.FromSlash(filepath.Join("media", base)),
-			filepath.FromSlash(filepath.Join("partners", base)),
+		items = append(items, todoItem{id: pid, avatar: avatar, base: base})
+	}
+	rows.Close()
+
+	var fixedPath, syncedFile int
+	for _, it := range items {
+		stdAbs := filepath.Join(mediaRoot, filepath.FromSlash(partnerAvatarFS), it.base)
+		hadStd := false
+		if _, err := os.Stat(stdAbs); err == nil {
+			hadStd = true
 		}
-		found := false
-		for _, rel := range diskCandidates {
-			if _, err := os.Stat(filepath.Join(mediaRoot, rel)); err == nil {
-				found = true
-				break
-			}
+		found := ensurePartnerAvatarOnDisk(mediaRoot, it.base)
+		if !hadStd && found {
+			syncedFile++
 		}
-		if _, err := db.Exec(`UPDATE partners SET avatar=? WHERE id=?`, stdPath, pid); err == nil {
-			fixed++
+
+		stdPath := buildPartnerAvatarPath(it.base)
+		if it.avatar == stdPath {
+			continue
+		}
+		if _, err := db.Exec(`UPDATE partners SET avatar=? WHERE id=?`, stdPath, it.id); err == nil {
+			fixedPath++
 			if found {
-				log.Printf("[avatar-fix] partner %d: %s → %s (disk match)", pid, avatar, stdPath)
+				log.Printf("[avatar-fix] partner %d: %s → %s (disk match)", it.id, it.avatar, stdPath)
 			} else {
-				log.Printf("[avatar-fix] partner %d: %s → %s (no disk file)", pid, avatar, stdPath)
+				log.Printf("[avatar-fix] partner %d: %s → %s (no disk file)", it.id, it.avatar, stdPath)
 			}
 		}
 	}
-	if fixed > 0 {
-		log.Printf("[avatar-fix] 共修正 %d 条 partner avatar 路径", fixed)
+	if fixedPath > 0 || syncedFile > 0 {
+		log.Printf("[avatar-fix] 修正 %d 条 DB 路径，补齐 %d 个头像文件到 %s", fixedPath, syncedFile, partnerAvatarFS)
 	}
 }
 
@@ -705,23 +760,28 @@ func ExportZipFromDB(db *sql.DB, mediaRoot string, zipPath string) error {
 			return filepath.ToSlash(filepath.Join(zipSubDir, base))
 		}
 
-		// 尝试定位磁盘文件
+		// 尝试定位磁盘文件：优先按标准路径查找，缺失时自动回退旧目录，避免导出漏图
 		var diskAbs string
+		candidates := []string{}
 		if strings.HasPrefix(dbPath, "tennislog/") {
-			// 标准格式：tennislog/xxx → mediaRoot/xxx
-			diskAbs = filepath.Join(mediaRoot, strings.TrimPrefix(dbPath, "tennislog/"))
-		} else {
-			// 非标准：依次尝试 mediaRoot/dbPath 和 mediaRoot/media/dbPath 和 mediaRoot/media/base
-			candidates := []string{
-				filepath.Join(mediaRoot, dbPath),
-				filepath.Join(mediaRoot, "media", dbPath),
-				filepath.Join(mediaRoot, "media", base),
-			}
-			for _, c := range candidates {
-				if _, err := os.Stat(c); err == nil {
-					diskAbs = c
-					break
-				}
+			candidates = append(candidates, filepath.Join(mediaRoot, filepath.FromSlash(strings.TrimPrefix(dbPath, "tennislog/"))))
+		}
+		if zipSubDir == "partners" {
+			candidates = append(candidates,
+				filepath.Join(mediaRoot, filepath.FromSlash(partnerAvatarFS), base),
+				filepath.Join(mediaRoot, "media", "partners", base),
+				filepath.Join(mediaRoot, "partners", base),
+			)
+		}
+		candidates = append(candidates,
+			filepath.Join(mediaRoot, filepath.FromSlash(dbPath)),
+			filepath.Join(mediaRoot, "media", filepath.FromSlash(dbPath)),
+			filepath.Join(mediaRoot, "media", base),
+		)
+		for _, c := range candidates {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+				diskAbs = c
+				break
 			}
 		}
 		// 最后兜底：即使文件不存在也记录一个候选（export 时 Stat 会跳过）
