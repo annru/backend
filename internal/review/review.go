@@ -56,6 +56,7 @@ func Register(mux *http.ServeMux, reviewDB *sql.DB, src Sources, aiCfg AIConfig)
 	log.Println("  ✨ 年度复盘模块已注册")
 
 	mux.HandleFunc("/api/review/years", yearsHandler(reviewDB, src))
+	registerBriefingsRoutes(mux, reviewDB)
 	mux.HandleFunc("/api/review/", reviewRouter(reviewDB, src, aiCfg))
 }
 
@@ -87,6 +88,21 @@ func InitSchema(db *sql.DB) {
 			diff_summary TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_review_history_year ON annual_review_history(year, version DESC)`,
+		`CREATE TABLE IF NOT EXISTS periodic_briefings (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL DEFAULT 'weekly',
+			period_key TEXT NOT NULL UNIQUE,
+			title TEXT NOT NULL DEFAULT '',
+			start_date TEXT NOT NULL DEFAULT '',
+			end_date TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			content_md TEXT NOT NULL DEFAULT '',
+			metrics_json TEXT NOT NULL DEFAULT '{}',
+			source TEXT NOT NULL DEFAULT 'antigravity',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_briefings_end_date ON periodic_briefings(end_date DESC, updated_at DESC)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {

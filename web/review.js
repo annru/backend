@@ -827,3 +827,312 @@ function initReviewCharts(snap) {
     };
     window.addEventListener('resize', __reviewState.resizeHandler);
 }
+
+// ========== 📰 其他 -> 周期简报（周报 / 月报，支持 Antigravity 定时自动写入与手动浏览） ==========
+
+const __briefingState = {
+    kind: 'all',
+    selectedId: null,
+};
+
+function briefingKindMeta(kind) {
+    if (kind === 'monthly') return { label: '月报', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
+    if (kind === 'custom') return { label: '专题简报', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+    return { label: '周报', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+}
+
+function renderBriefingMarkdown(md) {
+    const lines = String(md || '').split('\n');
+    let html = '';
+    let inList = false;
+    let inTable = false;
+    let tableRows = [];
+
+    const flushList = () => {
+        if (inList) { html += '</ul>'; inList = false; }
+    };
+    const inline = (s) => escRev(s)
+        .replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-gray-100 text-gray-800 text-xs font-mono">$1</code>')
+        .replace(/\*\*(.+?)\*\*/g, '<strong class="font-semibold text-gray-900">$1</strong>');
+
+    const flushTable = () => {
+        if (!inTable || !tableRows.length) { inTable = false; tableRows = []; return; }
+        const valid = tableRows.filter(r => !/^\|?[\s:\-|]+\|?$/.test(r.trim()));
+        if (!valid.length) { inTable = false; tableRows = []; return; }
+        const parseCells = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+        const head = parseCells(valid[0]);
+        const body = valid.slice(1).map(parseCells);
+        html += `<div class="overflow-x-auto my-3"><table class="w-full text-xs border-collapse border border-gray-200 rounded-lg overflow-hidden">
+            <thead class="bg-gray-50"><tr>${head.map(c => `<th class="px-3 py-2 text-left font-semibold text-gray-700 border-b border-gray-200">${inline(c)}</th>`).join('')}</tr></thead>
+            <tbody>${body.map(row => `<tr class="border-b border-gray-100 last:border-b-0">${row.map(c => `<td class="px-3 py-2 text-gray-600">${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table></div>`;
+        inTable = false;
+        tableRows = [];
+    };
+
+    for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (line.trim().startsWith('|') && line.trim().includes('|')) {
+            flushList();
+            inTable = true;
+            tableRows.push(line);
+            continue;
+        } else if (inTable) {
+            flushTable();
+        }
+
+        if (line.trim() === '---' || line.trim() === '***') {
+            flushList();
+            html += '<hr class="my-4 border-gray-100">';
+        } else if (line.startsWith('# ')) {
+            flushList();
+            html += `<h2 class="text-lg font-bold text-gray-900 mb-2">${inline(line.slice(2))}</h2>`;
+        } else if (line.startsWith('## ')) {
+            flushList();
+            html += `<h3 class="text-sm font-bold text-emerald-700 mt-5 mb-2 flex items-center gap-1.5">${inline(line.slice(3))}</h3>`;
+        } else if (line.startsWith('### ')) {
+            flushList();
+            html += `<h4 class="text-xs font-bold text-gray-800 mt-3 mb-1.5">${inline(line.slice(4))}</h4>`;
+        } else if (line.startsWith('> ')) {
+            flushList();
+            html += `<div class="text-xs text-gray-600 bg-gray-50 border-l-2 border-emerald-400 pl-3 py-1.5 my-2 rounded-r">${inline(line.slice(2))}</div>`;
+        } else if (line.trimStart().startsWith('- ') || /^\s*\d+\.\s+/.test(line)) {
+            if (!inList) { html += '<ul class="space-y-1.5 text-sm text-gray-700 leading-relaxed pl-5 list-disc my-2">'; inList = true; }
+            const trimmed = line.trimStart();
+            const content = trimmed.startsWith('- ') ? trimmed.slice(2) : trimmed.replace(/^\d+\.\s+/, '');
+            html += `<li>${inline(content)}</li>`;
+        } else if (line.trim() === '') {
+            flushList();
+        } else {
+            flushList();
+            html += `<p class="text-sm text-gray-700 leading-relaxed my-1.5">${inline(line)}</p>`;
+        }
+    }
+    flushList();
+    flushTable();
+    return html;
+}
+
+function renderBriefingMetricPills(metrics) {
+    if (!metrics || typeof metrics !== 'object') return '';
+    const entries = Object.entries(metrics).filter(([, v]) => v !== null && v !== undefined && v !== '');
+    if (!entries.length) return '';
+    return `<div class="flex flex-wrap gap-1.5 mt-2">${entries.slice(0, 6).map(([k, v]) =>
+        `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] bg-gray-100 text-gray-600">${escRev(k)}: <strong class="ml-0.5 text-gray-800">${escRev(v)}</strong></span>`
+    ).join('')}</div>`;
+}
+
+async function renderBriefingsPage() {
+    revDisposeCharts();
+    const view = $('#view');
+    const q = __briefingState.kind && __briefingState.kind !== 'all'
+        ? `?kind=${encodeURIComponent(__briefingState.kind)}`
+        : '';
+    const res = await api('GET', `/api/review/briefings${q}`).catch(() => ({ briefings: [] }));
+    const list = res?.briefings || [];
+
+    if (!__briefingState.selectedId || !list.some(x => x.id === __briefingState.selectedId)) {
+        __briefingState.selectedId = list.length ? list[0].id : null;
+    }
+    const active = list.find(x => x.id === __briefingState.selectedId) || null;
+
+    const tabs = [
+        { k: 'all', label: '全部' },
+        { k: 'weekly', label: '📅 周报' },
+        { k: 'monthly', label: '🗓️ 月报' },
+    ];
+
+    view.innerHTML = `
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">📰 周期简报</h1>
+            <p class="text-gray-400 text-sm mt-1">由 Antigravity 通过 life-system MCP 定期生成并自动归档的人生周报 / 月报</p>
+        </div>
+        <div class="flex items-center gap-2">
+            <div class="inline-flex bg-gray-100 p-1 rounded-xl gap-1">
+                ${tabs.map(t => `
+                    <button data-bkind="${t.k}" class="px-3 py-1.5 rounded-lg text-xs font-medium transition ${__briefingState.kind === t.k ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}">${t.label}</button>
+                `).join('')}
+            </div>
+            <button id="briefingNewBtn" class="px-3.5 py-2 text-xs font-medium bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition">＋ 手动新建</button>
+        </div>
+    </div>
+
+    ${list.length === 0 ? `
+    <div class="bg-white rounded-2xl border border-gray-100 p-14 text-center">
+        <div class="text-4xl mb-3">📰</div>
+        <div class="text-gray-700 font-medium">还没有周期简报</div>
+        <div class="text-xs text-gray-400 mt-1.5">在 Antigravity 中运行定时任务或直接说「帮我生成本周简报并保存到人生系统」即可自动归档到这里</div>
+    </div>` : `
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div class="lg:col-span-4 space-y-2.5">
+            ${list.map(it => {
+                const km = briefingKindMeta(it.kind);
+                const isSel = active && active.id === it.id;
+                return `
+                <div data-bid="${it.id}" class="briefing-card p-4 rounded-2xl border cursor-pointer transition ${isSel ? 'bg-emerald-50/50 border-emerald-300 shadow-sm' : 'bg-white border-gray-100 hover:border-gray-200 hover:shadow-sm'}">
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-[11px] px-2 py-0.5 rounded-full border font-medium ${km.cls}">${km.label}</span>
+                            <span class="text-xs font-mono text-gray-400">${escRev(it.period_key)}</span>
+                        </div>
+                        <span class="text-[11px] text-gray-400">${escRev(it.start_date)} ~ ${escRev(it.end_date)}</span>
+                    </div>
+                    <div class="text-sm font-semibold text-gray-800 line-clamp-1">${escRev(it.title)}</div>
+                    ${it.summary ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">${escRev(it.summary)}</div>` : ''}
+                    ${renderBriefingMetricPills(it.metrics)}
+                </div>`;
+            }).join('')}
+        </div>
+
+        <div class="lg:col-span-8">
+            ${active ? (() => {
+                const km = briefingKindMeta(active.kind);
+                return `
+                <div class="bg-white rounded-2xl border border-gray-100 p-6 shadow-sm">
+                    <div class="flex flex-wrap items-start justify-between gap-3 pb-4 mb-4 border-b border-gray-100">
+                        <div>
+                            <div class="flex items-center gap-2 mb-1.5">
+                                <span class="text-xs px-2.5 py-0.5 rounded-full border font-medium ${km.cls}">${km.label}</span>
+                                <span class="text-xs font-mono text-gray-400">${escRev(active.period_key)}</span>
+                                <span class="text-xs text-gray-400">· ${escRev(active.start_date)} 至 ${escRev(active.end_date)}</span>
+                            </div>
+                            <h2 class="text-xl font-bold text-gray-900">${escRev(active.title)}</h2>
+                            <div class="text-[11px] text-gray-400 mt-1">来源：${escRev(active.source || 'antigravity')} · 更新于 ${revFmtDateTime(active.updated_at)}</div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button id="briefingCopyBtn" class="px-3 py-1.5 text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition">📋 复制 MD</button>
+                            <button id="briefingExportBtn" class="px-3 py-1.5 text-xs bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition">⬇️ 导出</button>
+                            <button id="briefingDelBtn" class="px-3 py-1.5 text-xs bg-rose-50 hover:bg-rose-100 text-rose-600 rounded-lg transition">🗑️ 删除</button>
+                        </div>
+                    </div>
+                    ${active.summary ? `<div class="mb-4 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-100 text-sm text-emerald-900">${escRev(active.summary)}</div>` : ''}
+                    ${renderBriefingMetricPills(active.metrics)}
+                    <div class="mt-4">${renderBriefingMarkdown(active.content_md)}</div>
+                </div>`;
+            })() : ''}
+        </div>
+    </div>`}`;
+
+    $$('[data-bkind]').forEach(btn => {
+        btn.onclick = () => {
+            __briefingState.kind = btn.dataset.bkind;
+            renderBriefingsPage();
+        };
+    });
+    $$('.briefing-card').forEach(card => {
+        card.onclick = () => {
+            __briefingState.selectedId = Number(card.dataset.bid);
+            renderBriefingsPage();
+        };
+    });
+    if (active) {
+        $('#briefingCopyBtn')?.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(active.content_md || '');
+                revToast('已复制 Markdown 内容');
+            } catch (_) { revToast('复制失败', 'error'); }
+        });
+        $('#briefingExportBtn')?.addEventListener('click', () => {
+            const blob = new Blob([active.content_md || ''], { type: 'text/markdown;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `briefing-${active.period_key || active.id}.md`;
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+        $('#briefingDelBtn')?.addEventListener('click', async () => {
+            if (!confirm(`确定删除「${active.title}」吗？`)) return;
+            await api('DELETE', `/api/review/briefings/${active.id}`);
+            revToast('已删除');
+            __briefingState.selectedId = null;
+            renderBriefingsPage();
+        });
+    }
+    $('#briefingNewBtn')?.addEventListener('click', () => openBriefingModal());
+}
+
+function openBriefingModal() {
+    const root = $('#modalRoot');
+    const today = new Date().toISOString().slice(0, 10);
+    const weekAgo = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+    root.innerHTML = `
+    <div id="_bfm" class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-xl w-full max-w-xl p-6 max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="text-base font-bold text-gray-800">📰 新建周期简报</h3>
+                <button id="bfmClose" class="text-gray-400 hover:text-gray-600 text-lg">✕</button>
+            </div>
+            <div class="space-y-3 text-sm">
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">类型</label>
+                        <select id="bfmKind" class="w-full px-3 py-2 border border-gray-200 rounded-lg">
+                            <option value="weekly">周报</option>
+                            <option value="monthly">月报</option>
+                            <option value="custom">专题简报</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">周期标识（留空自动生成）</label>
+                        <input id="bfmKey" type="text" placeholder="如 2026-W52 或 2026-12" class="w-full px-3 py-2 border border-gray-200 rounded-lg">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">开始日期</label>
+                        <input id="bfmStart" type="date" value="${weekAgo}" class="w-full px-3 py-2 border border-gray-200 rounded-lg">
+                    </div>
+                    <div>
+                        <label class="block text-xs text-gray-500 mb-1">结束日期</label>
+                        <input id="bfmEnd" type="date" value="${today}" class="w-full px-3 py-2 border border-gray-200 rounded-lg">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">标题 *</label>
+                    <input id="bfmTitle" type="text" placeholder="如：2026 第 52 周人生简报" class="w-full px-3 py-2 border border-gray-200 rounded-lg">
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">一句话摘要（选填）</label>
+                    <input id="bfmSummary" type="text" placeholder="本周打球 4 场，高蛋白饮食稳定..." class="w-full px-3 py-2 border border-gray-200 rounded-lg">
+                </div>
+                <div>
+                    <label class="block text-xs text-gray-500 mb-1">正文（支持 Markdown）*</label>
+                    <textarea id="bfmContent" rows="8" placeholder="## 🎾 网球\n- ..." class="w-full px-3 py-2 border border-gray-200 rounded-lg font-mono text-xs"></textarea>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2 mt-5">
+                <button id="bfmCancel" class="px-4 py-2 text-xs text-gray-500 hover:bg-gray-100 rounded-lg">取消</button>
+                <button id="bfmSave" class="px-4 py-2 text-xs bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium">保存</button>
+            </div>
+        </div>
+    </div>`;
+    const close = () => { root.innerHTML = ''; };
+    $('#bfmClose').onclick = close;
+    $('#bfmCancel').onclick = close;
+    $('#_bfm').onclick = (e) => { if (e.target.id === '_bfm') close(); };
+    $('#bfmSave').onclick = async () => {
+        const title = $('#bfmTitle').value.trim();
+        const content_md = $('#bfmContent').value.trim();
+        if (!title || !content_md) { revToast('请填写标题和正文', 'error'); return; }
+        try {
+            const res = await api('POST', '/api/review/briefings', {
+                kind: $('#bfmKind').value,
+                period_key: $('#bfmKey').value.trim(),
+                start_date: $('#bfmStart').value,
+                end_date: $('#bfmEnd').value,
+                title,
+                summary: $('#bfmSummary').value.trim(),
+                content_md,
+                source: 'manual',
+            });
+            close();
+            __briefingState.selectedId = res?.briefing?.id || null;
+            revToast('简报已保存');
+            renderBriefingsPage();
+        } catch (err) {
+            revToast('保存失败：' + (err.message || err), 'error');
+        }
+    };
+}
