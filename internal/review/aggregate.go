@@ -519,12 +519,14 @@ func aggTennis(db *sql.DB, year string, start, end time.Time, pulse []MonthlyPul
 	return st
 }
 
+// splitMultiNames 按顿号/逗号/分号拆分多名球友；保留名字内部空格，
+// 避免将 "Hui Liu"、"Perry Ho" 等含空格的球友名误拆为多人。
 func splitMultiNames(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
-	repl := strings.NewReplacer("、", ",", "，", ",", " ", ",", "\t", ",")
+	repl := strings.NewReplacer("、", ",", "，", ",", ";", ",", "；", ",")
 	parts := strings.Split(repl.Replace(raw), ",")
 	out := make([]string, 0, len(parts))
 	seen := map[string]bool{}

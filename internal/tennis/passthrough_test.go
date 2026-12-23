@@ -192,3 +192,95 @@ func TestGearCRUDArchiveAndExportParity(t *testing.T) {
 		t.Fatalf("expected archiveReason removed when unarchived: %#v", unarchived)
 	}
 }
+
+func TestPartnerAvatarImportSyncFixAndExport(t *testing.T) {
+	tmp := t.TempDir()
+	sqlDB, err := db.Open(filepath.Join(tmp, "tennis.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	InitSchema(sqlDB)
+	initTables(sqlDB)
+
+	mediaRoot := filepath.Join(tmp, "tennislog")
+
+	// 1. 快照导入：images/partners/partner_8.jpg 应直接落盘到 tennis/partners/partner_8.jpg
+	zipPath := filepath.Join(tmp, "snap_avatar.zip")
+	writeTestZip(t, zipPath, `{
+		"partners": [
+			{"id": 8, "name": "吴当当", "partnerType": "约球", "avatar": "partners/partner_8.jpg"}
+		]
+	}`, map[string][]byte{
+		"partners/partner_8.jpg": []byte("AVATAR8BYTES"),
+	})
+	if _, err := ImportSnapshotZip(sqlDB, zipPath, mediaRoot); err != nil {
+		t.Fatalf("ImportSnapshotZip: %v", err)
+	}
+
+	var av8 string
+	if err := sqlDB.QueryRow(`SELECT avatar FROM partners WHERE id = 8`).Scan(&av8); err != nil {
+		t.Fatal(err)
+	}
+	if av8 != "tennislog/tennis/partners/partner_8.jpg" {
+		t.Fatalf("unexpected db avatar: %q", av8)
+	}
+	disk8 := filepath.Join(mediaRoot, "tennis", "partners", "partner_8.jpg")
+	if b, err := os.ReadFile(disk8); err != nil || string(b) != "AVATAR8BYTES" {
+		t.Fatalf("expected imported avatar at %s, err=%v data=%q", disk8, err, string(b))
+	}
+
+	// 2. 启动修复：模拟 DB 已是标准路径但文件仅在旧目录 media/partners/（历史上导致裂图的场景）
+	legacyDir := filepath.Join(mediaRoot, "media", "partners")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "partner_16.jpg"), []byte("AVATAR16BYTES"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "partner_26.jpg"), []byte("AVATAR26BYTES"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = sqlDB.Exec(`INSERT INTO partners (id, name, avatar) VALUES (16, 'hérmy', 'tennislog/tennis/partners/partner_16.jpg'), (26, '张颖', 'partners/partner_26.jpg')`)
+
+	fixPartnerAvatarPaths(sqlDB, mediaRoot)
+
+	for _, tc := range []struct {
+		id   int
+		file string
+		want string
+	}{
+		{16, "partner_16.jpg", "AVATAR16BYTES"},
+		{26, "partner_26.jpg", "AVATAR26BYTES"},
+	} {
+		var av string
+		_ = sqlDB.QueryRow(`SELECT avatar FROM partners WHERE id = ?`, tc.id).Scan(&av)
+		if av != "tennislog/tennis/partners/"+tc.file {
+			t.Fatalf("partner %d avatar = %q", tc.id, av)
+		}
+		p := filepath.Join(mediaRoot, "tennis", "partners", tc.file)
+		if b, err := os.ReadFile(p); err != nil || string(b) != tc.want {
+			t.Fatalf("expected synced file at %s, err=%v", p, err)
+		}
+	}
+
+	// 3. 导出 zip 应包含全部 3 张头像
+	exportZip := filepath.Join(tmp, "export_avatar.zip")
+	if err := ExportZipFromDB(sqlDB, mediaRoot, exportZip); err != nil {
+		t.Fatalf("ExportZipFromDB: %v", err)
+	}
+	zr, err := zip.OpenReader(exportZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	gotZip := map[string]bool{}
+	for _, f := range zr.File {
+		gotZip[f.Name] = true
+	}
+	for _, want := range []string{"images/partners/partner_8.jpg", "images/partners/partner_16.jpg", "images/partners/partner_26.jpg"} {
+		if !gotZip[want] {
+			t.Fatalf("missing %s in exported zip", want)
+		}
+	}
+}

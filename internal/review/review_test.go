@@ -151,3 +151,30 @@ func TestAnnualReviewFullLifecycleAndUpdate(t *testing.T) {
 		t.Fatalf("export markdown missing expected content: code=%d", w.Code)
 	}
 }
+
+func TestSplitMultiNamesKeepsSpacesInsideName(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want []string
+	}{
+		{"Hui Liu", []string{"Hui Liu"}},
+		{"Perry Ho", []string{"Perry Ho"}},
+		{"hérmy '", []string{"hérmy '"}},
+		{"王伟成、星星、cherry", []string{"王伟成", "星星", "cherry"}},
+		{"黄冈老乡，白桦林，兵人", []string{"黄冈老乡", "白桦林", "兵人"}},
+		{"Hui Liu, Perry Ho", []string{"Hui Liu", "Perry Ho"}},
+		{"我身边有风、Annie.", []string{"我身边有风", "Annie."}},
+		{"  Hui Liu 、 Hui Liu  ", []string{"Hui Liu"}},
+	}
+	for _, tc := range cases {
+		got := splitMultiNames(tc.raw)
+		if len(got) != len(tc.want) {
+			t.Fatalf("splitMultiNames(%q) = %#v, want %#v", tc.raw, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("splitMultiNames(%q)[%d] = %q, want %q", tc.raw, i, got[i], tc.want[i])
+			}
+		}
+	}
+}
