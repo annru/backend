@@ -17,7 +17,9 @@ type Quote struct {
 	Code      string  `json:"code"`
 	Name      string  `json:"name"`
 	Price     float64 `json:"price"`
+	PrevClose float64 `json:"prev_close"`
 	ChangePct float64 `json:"change_pct"`
+	QuoteTime string  `json:"quote_time"`
 }
 
 func (s *service) fetchQuotes(codes []string) map[string]Quote {
@@ -27,7 +29,7 @@ func (s *service) fetchQuotes(codes []string) map[string]Quote {
 
 	s.qMu.Lock()
 	for _, c := range codes {
-		if item, ok := s.qCache[c]; ok && now.Sub(item.fetchedAt) < 30*time.Second {
+		if item, ok := s.qCache[c]; ok && now.Sub(item.fetchedAt) < 5*time.Second {
 			out[c] = item.q
 		} else {
 			missing = append(missing, c)
@@ -90,12 +92,19 @@ func (s *service) fetchQuotes(codes []string) map[string]Quote {
 			continue
 		}
 		price, _ := strconv.ParseFloat(parts[3], 64)
+		prevClose, _ := strconv.ParseFloat(parts[4], 64)
 		pct, _ := strconv.ParseFloat(parts[32], 64)
+		qt := strings.TrimSpace(parts[30])
+		if len(qt) == 14 {
+			qt = qt[8:10] + ":" + qt[10:12] + ":" + qt[12:14]
+		}
 		q := Quote{
 			Code:      code,
 			Name:      strings.TrimSpace(parts[1]),
 			Price:     price,
+			PrevClose: prevClose,
 			ChangePct: pct,
+			QuoteTime: qt,
 		}
 		if q.Price > 0 {
 			out[code] = q

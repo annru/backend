@@ -53,6 +53,9 @@
         <div id="sidebar-scroll" class="flex-1 overflow-y-auto overflow-x-hidden pb-3">
         <div class="px-3 pt-3 pb-1 text-xs font-semibold text-gray-400 uppercase tracking-wider">📊 概览</div>
         <nav class="px-3 pb-1 space-y-1">
+            <a href="#/radar" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="radar">
+                <span>🌐</span><span>全网调研</span>
+            </a>
             <a href="#/home" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="home">
                 <span>🏠</span><span>仪表盘</span>
             </a>
@@ -199,7 +202,8 @@
                 <span class="chevron transition-transform">▾</span>
             </button>
             <nav class="group-items px-3 space-y-1 mt-1" data-group-items="invest">
-                <a href="#/invest" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="invest"><span>📈</span><span>持仓与盈亏</span></a>
+                <a href="#/invest" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="invest"><span>📡</span><span>实时行情</span></a>
+                <a href="#/invest/portfolio" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="invest-portfolio"><span>📈</span><span>持仓与盈亏</span></a>
                 <a href="#/invest/trades" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="invest-trades"><span>📋</span><span>买卖流水</span></a>
                 <a href="#/invest/import" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="invest-import"><span>📥</span><span>导入交割单</span></a>
                 <a href="#/invest/advice" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="invest-advice"><span>💡</span><span>诊断与建议</span></a>
@@ -266,7 +270,8 @@
 <script src="/vpssync.js?v=20261223c"></script>
 <script src="/transfer.js?v=20261224a"></script>
 <script src="/wechat.js?v=20261224b"></script>
-<script src="/invest.js?v=20261224a"></script>
-<script src="/app.js?v=20261224d"></script>
+<script src="/invest.js?v=20261224c"></script>
+<script src="/radar.js?v=20261224a"></script>
+<script src="/app.js?v=20261224e"></script>
 </body>
 </html>

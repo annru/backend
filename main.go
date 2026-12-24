@@ -26,6 +26,7 @@ import (
 	"homeserver/internal/library"
 	"homeserver/internal/media"
 	"homeserver/internal/mumu"
+	"homeserver/internal/radar"
 	"homeserver/internal/relation"
 	"homeserver/internal/review"
 	"homeserver/internal/tennis"
@@ -112,6 +113,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open invest db: %v", err)
 	}
+	// 全网调研模块：多平台热点聚合、感兴趣话题订阅与实时搜索
+	radarDB, err := db.Open(filepath.Join(cfg.StorageRoot, "radar.db"))
+	if err != nil {
+		log.Fatalf("open radar db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -125,6 +131,7 @@ func main() {
 	defer aaaDB.Close()
 	defer wechatDB.Close()
 	defer investDB.Close()
+	defer radarDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -253,6 +260,12 @@ func main() {
 	wechat.Register(mux, wechatDB, cfg.Port)
 	finance.Register(mux, financeDB, tennisDB)
 	invest.Register(mux, investDB, invest.AIConfig{
+		BaseURL:        cfg.OpenAIBaseURL,
+		APIKey:         cfg.OpenAIAPIKey,
+		Model:          cfg.OpenAIModel,
+		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
+	})
+	radar.Register(mux, radarDB, radar.AIConfig{
 		BaseURL:        cfg.OpenAIBaseURL,
 		APIKey:         cfg.OpenAIAPIKey,
 		Model:          cfg.OpenAIModel,
@@ -724,6 +737,8 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"other-aaa":     {"/api/aaa/"},
 		"微信消息":          {"/api/wechat/"},
 		"wechat":        {"/api/wechat/"},
+		"全网调研":          {"/api/radar/"},
+		"radar":         {"/api/radar/"},
 		"文件中转":          {"/api/transfer/"},
 		"transfer":      {"/api/transfer/"},
 	}

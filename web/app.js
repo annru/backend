@@ -291,13 +291,15 @@ async function route() {
         }
         if (page === 'transfer') return await renderTransferPage();
         if (page === 'invest') {
+            if (sub === 'portfolio') return await renderInvestPortfolioPage();
             if (sub === 'trades') return await renderInvestTradesPage();
             if (sub === 'import') return await renderInvestImportPage();
             if (sub === 'advice') return await renderInvestAdvicePage();
-            return await renderInvestPortfolioPage();
+            return await renderInvestLivePage();
         }
         if (page === 'vpssync') return await renderVpsSyncPage();
         if (page === 'wechat') return await renderWeChatPage();
+        if (page === 'radar') return await renderRadarPage();
         if (page === 'changelog') return await renderChangelogPage();
         view.innerHTML = '<div class="text-gray-400 py-20 text-center">页面不存在</div>';
     } catch(e) {

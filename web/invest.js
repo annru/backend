@@ -21,7 +21,8 @@ const invSign = (n) => (Number(n || 0) > 0 ? '+' : '') + invFmt(n);
 
 function renderInvestTabs(active) {
     const tabs = [
-        { key: 'portfolio', href: '#/invest', label: '📈 持仓与盈亏' },
+        { key: 'live', href: '#/invest', label: '📡 实时行情' },
+        { key: 'portfolio', href: '#/invest/portfolio', label: '📈 持仓与盈亏' },
         { key: 'trades', href: '#/invest/trades', label: '📋 买卖流水' },
         { key: 'import', href: '#/invest/import', label: '📥 导入交割单' },
         { key: 'advice', href: '#/invest/advice', label: '💡 诊断与建议' },
@@ -38,8 +39,315 @@ function renderInvestTabs(active) {
     </div>`;
 }
 
+let invAutoTimer = null;
+let invNewsTimer = null;
+let invAutoEnabled = localStorage.getItem('inv_auto_quote') !== '0';
+
+function stopInvestAutoRefresh() {
+    if (invAutoTimer) { clearInterval(invAutoTimer); invAutoTimer = null; }
+    if (invNewsTimer) { clearInterval(invNewsTimer); invNewsTimer = null; }
+}
+
+// 0. 实时行情 + 自选关注 + 行业资讯推送
+async function renderInvestLivePage() {
+    stopInvestAutoRefresh();
+    const view = document.getElementById('view');
+    view.innerHTML = `${renderInvestTabs('live')}<div class="text-gray-400 py-16 text-center">加载实时行情与行业资讯中...</div>`;
+
+    let watchItems = [];
+    try {
+        const res = await fetch('/api/invest/watchlist');
+        const d = await res.json();
+        watchItems = d.items || [];
+    } catch (e) {
+        view.innerHTML = `${renderInvestTabs('live')}<div class="bg-red-50 text-red-600 p-6 rounded-xl">加载失败: ${invEsc(e.message)}</div>`;
+        return;
+    }
+
+    let selectedKw = '';
+
+    view.innerHTML = `
+    <div class="space-y-5">
+        ${renderInvestTabs('live')}
+
+        <!-- 添加自选 & 控制条 -->
+        <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+                <input id="invWatchCode" type="text" placeholder="股票/ETF代码（如 600519）" class="px-3 py-1.5 border border-gray-200 rounded-lg text-xs w-44">
+                <input id="invWatchSector" type="text" placeholder="行业/关注词（可选，如 半导体）" class="px-3 py-1.5 border border-gray-200 rounded-lg text-xs w-48">
+                <button id="invWatchAddBtn" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer">+ 添加关注</button>
+            </div>
+            <div class="flex items-center gap-2">
+                <span id="invLiveUpdateLbl" class="text-[11px] text-gray-400"></span>
+                <button id="invLiveAutoBtn" class="px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition"></button>
+                <button id="invLiveRefreshBtn" class="px-3 py-1.5 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">🔄 刷新</button>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <!-- 左侧：实时行情列表 -->
+            <div class="lg:col-span-7 bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
+                <div class="px-5 py-3 border-b border-gray-100 flex items-center justify-between">
+                    <span class="font-semibold text-gray-800 text-sm">📡 持仓与自选实时行情</span>
+                    <span class="text-[11px] text-gray-400">点击任意行可筛选右侧相关资讯</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-xs text-left">
+                        <thead class="bg-gray-50 text-gray-500">
+                            <tr>
+                                <th class="px-4 py-2.5">标的 / 行业</th>
+                                <th class="px-4 py-2.5 text-right">实时价</th>
+                                <th class="px-4 py-2.5 text-right">涨跌幅</th>
+                                <th class="px-4 py-2.5 text-right">今日盈亏</th>
+                                <th class="px-4 py-2.5 text-right">时间 / 操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="invLiveTableBody" class="divide-y divide-gray-100"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- 右侧：实时行业与个股资讯 -->
+            <div class="lg:col-span-5 bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden flex flex-col">
+                <div class="px-5 py-3 border-b border-gray-100 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="font-semibold text-gray-800 text-sm">📰 实时行业与个股资讯</span>
+                        <button id="invNewsRefreshBtn" class="text-xs text-sky-600 hover:underline cursor-pointer">刷新资讯</button>
+                    </div>
+                    <div id="invNewsChips" class="flex flex-wrap gap-1.5"></div>
+                </div>
+                <div id="invNewsList" class="divide-y divide-gray-100 max-h-[560px] overflow-y-auto flex-1">
+                    <div class="p-6 text-center text-xs text-gray-400">正在拉取相关行业资讯...</div>
+                </div>
+            </div>
+        </div>
+    </div>`;
+
+    function renderWatchTable(items) {
+        const tbody = document.getElementById('invLiveTableBody');
+        if (!tbody) return;
+        if (items.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-10 text-center text-gray-400">暂无持仓或自选股票，请在上方输入代码添加关注，或先导入交割单。</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = items.map(it => `
+        <tr data-watch-kw="${invEsc(it.sector && it.sector !== 'ETF基金' ? it.sector : (it.name || it.code))}" class="hover:bg-gray-50/80 cursor-pointer">
+            <td class="px-4 py-3">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="font-semibold text-gray-800">${invEsc(it.name || it.code)}</span>
+                    <span class="text-[11px] text-gray-400 font-mono">${invEsc(it.code)}</span>
+                    ${it.is_holding ? '<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-medium">持仓</span>' : '<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px]">自选</span>'}
+                </div>
+                <div class="text-[11px] text-gray-400 mt-0.5">
+                    ${it.sector ? `<span class="px-1.5 py-0.2 rounded bg-gray-100 text-gray-600">${invEsc(it.sector)}</span>` : '<span>未标行业</span>'}
+                    ${it.is_holding ? `<span class="ml-2">持 ${invFmt(it.holding_shares, 0)} 股 · 成本 ${invFmt(it.avg_cost, 3)}</span>` : ''}
+                </div>
+            </td>
+            <td class="px-4 py-3 text-right font-mono font-bold text-sm ${invPnLCls(it.change_pct)}">${it.current_price > 0 ? invFmt(it.current_price, 3) : '--'}</td>
+            <td class="px-4 py-3 text-right font-mono font-semibold ${invPnLCls(it.change_pct)}">${it.quote_live ? invSign(it.change_pct) + '%' : '--'}</td>
+            <td class="px-4 py-3 text-right font-mono ${it.is_holding ? invPnLCls(it.today_pnl) : 'text-gray-300'}">${it.is_holding ? invSign(it.today_pnl) : '-'}</td>
+            <td class="px-4 py-3 text-right">
+                <div class="text-[11px] text-gray-400 font-mono">${invEsc(it.quote_time || '')}</div>
+                ${it.is_watched ? `<button data-rm-watch="${invEsc(it.code)}" class="text-[11px] text-red-500 hover:underline cursor-pointer">移除</button>` : ''}
+            </td>
+        </tr>`).join('');
+
+        tbody.querySelectorAll('tr[data-watch-kw]').forEach(tr => {
+            tr.onclick = (e) => {
+                if (e.target.closest('[data-rm-watch]')) return;
+                selectedKw = tr.dataset.watchKw || '';
+                loadNews();
+            };
+        });
+        tbody.querySelectorAll('[data-rm-watch]').forEach(btn => {
+            btn.onclick = async (e) => {
+                e.stopPropagation();
+                await fetch(`/api/invest/watchlist/${encodeURIComponent(btn.dataset.rmWatch)}`, { method: 'DELETE' });
+                await refreshWatchOnly();
+            };
+        });
+    }
+
+    function renderChips(items) {
+        const box = document.getElementById('invNewsChips');
+        if (!box) return;
+        const kws = [];
+        items.forEach(it => {
+            if (it.sector && it.sector !== 'ETF基金' && !kws.includes(it.sector)) kws.push(it.sector);
+            const nm = it.name || it.code;
+            if (nm && !kws.includes(nm)) kws.push(nm);
+        });
+        box.innerHTML = `<button data-news-kw="" class="chip text-[11px] ${selectedKw === '' ? 'chip-active' : 'chip-normal'}">全部相关</button>` +
+            kws.slice(0, 8).map(k => `<button data-news-kw="${invEsc(k)}" class="chip text-[11px] ${selectedKw === k ? 'chip-active' : 'chip-normal'}">${invEsc(k)}</button>`).join('');
+        box.querySelectorAll('[data-news-kw]').forEach(b => {
+            b.onclick = () => {
+                selectedKw = b.dataset.newsKw;
+                renderChips(watchItems);
+                loadNews();
+            };
+        });
+    }
+
+    async function loadNews() {
+        const listEl = document.getElementById('invNewsList');
+        if (!listEl) return;
+        try {
+            const url = selectedKw ? `/api/invest/news?q=${encodeURIComponent(selectedKw)}` : '/api/invest/news';
+            const r = await fetch(url);
+            const d = await r.json();
+            const news = d.items || [];
+            renderChips(watchItems);
+            if (news.length === 0) {
+                listEl.innerHTML = `<div class="p-8 text-center text-xs text-gray-400">暂无相关行业资讯</div>`;
+                return;
+            }
+            listEl.innerHTML = news.map(n => `
+            <a href="${invEsc(n.url)}" target="_blank" rel="noopener" class="block p-4 hover:bg-gray-50 transition space-y-1">
+                <div class="text-xs font-semibold text-gray-800 leading-snug hover:text-sky-700">${invEsc(n.title)}</div>
+                ${n.summary ? `<div class="text-[11px] text-gray-500 line-clamp-2">${invEsc(n.summary)}</div>` : ''}
+                <div class="flex items-center gap-2 text-[10px] text-gray-400 pt-0.5">
+                    <span class="px-1.5 py-0.2 rounded bg-sky-50 text-sky-700">${invEsc(n.keyword)}</span>
+                    <span>${invEsc(n.date)}</span>
+                </div>
+            </a>`).join('');
+        } catch (_) {
+            listEl.innerHTML = `<div class="p-6 text-center text-xs text-red-400">拉取资讯失败</div>`;
+        }
+    }
+
+    async function refreshWatchOnly() {
+        const hash = location.hash.replace(/^#/, '');
+        if (hash && hash !== '/invest' && !hash.startsWith('/invest?')) {
+            stopInvestAutoRefresh();
+            return;
+        }
+        if (document.hidden) return;
+        try {
+            const r = await fetch('/api/invest/watchlist', { cache: 'no-store' });
+            if (!r.ok) return;
+            const d = await r.json();
+            watchItems = d.items || [];
+            renderWatchTable(watchItems);
+            const lbl = document.getElementById('invLiveUpdateLbl');
+            if (lbl) lbl.textContent = '更新于 ' + new Date().toLocaleTimeString();
+        } catch (_) {}
+    }
+
+    renderWatchTable(watchItems);
+    renderChips(watchItems);
+    loadNews();
+
+    const autoBtn = document.getElementById('invLiveAutoBtn');
+    const syncAuto = () => {
+        if (!autoBtn) return;
+        autoBtn.textContent = invAutoEnabled ? '⚡ 自动刷新：开 (5s)' : '⏸ 自动刷新：关';
+        autoBtn.className = `px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition ${invAutoEnabled ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-white border-gray-200 text-gray-500'}`;
+    };
+    syncAuto();
+    if (invAutoEnabled) {
+        invAutoTimer = setInterval(refreshWatchOnly, 5000);
+        invNewsTimer = setInterval(() => { if (!document.hidden) loadNews(); }, 60000);
+    }
+    autoBtn.onclick = () => {
+        invAutoEnabled = !invAutoEnabled;
+        localStorage.setItem('inv_auto_quote', invAutoEnabled ? '1' : '0');
+        syncAuto();
+        stopInvestAutoRefresh();
+        if (invAutoEnabled) {
+            refreshWatchOnly();
+            invAutoTimer = setInterval(refreshWatchOnly, 5000);
+            invNewsTimer = setInterval(() => { if (!document.hidden) loadNews(); }, 60000);
+        }
+    };
+    document.getElementById('invLiveRefreshBtn').onclick = () => { refreshWatchOnly(); loadNews(); };
+    document.getElementById('invNewsRefreshBtn').onclick = loadNews;
+
+    const addWatch = async () => {
+        const codeEl = document.getElementById('invWatchCode');
+        const secEl = document.getElementById('invWatchSector');
+        const code = codeEl.value.trim();
+        const sector = secEl.value.trim();
+        if (!code) return alert('请输入股票或 ETF 代码');
+        const r = await fetch('/api/invest/watchlist', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, sector }),
+        });
+        const d = await r.json();
+        if (!r.ok || d.error) return alert(d.error || '添加失败');
+        codeEl.value = '';
+        secEl.value = '';
+        await refreshWatchOnly();
+        await loadNews();
+    };
+    document.getElementById('invWatchAddBtn').onclick = addWatch;
+    document.getElementById('invWatchCode').onkeydown = (e) => { if (e.key === 'Enter') addWatch(); };
+}
+
+function renderInvestSummaryCards(sum) {
+    return `
+    <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+        <div class="text-xs text-gray-400">当前持仓市值</div>
+        <div class="text-xl font-bold text-gray-800 mt-1">¥${invFmt(sum.total_market_value)}</div>
+        <div class="text-[11px] text-gray-400 mt-1">持仓成本 ¥${invFmt(sum.total_cost_basis)} · ${sum.holding_count || 0} 只</div>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+        <div class="text-xs text-gray-400">今日盈亏（实时）</div>
+        <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_today_pnl)}">${invSign(sum.total_today_pnl)}</div>
+        <div class="text-[11px] text-gray-400 mt-1">按昨收价实时估算</div>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+        <div class="text-xs text-gray-400">当前浮动盈亏</div>
+        <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_unrealized_pnl)}">${invSign(sum.total_unrealized_pnl)}</div>
+        <div class="text-[11px] text-gray-400 mt-1">${sum.total_cost_basis > 0 ? invSign(sum.total_unrealized_pnl * 100 / sum.total_cost_basis) + '%' : '暂无持仓'}</div>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+        <div class="text-xs text-gray-400">已实现盈亏</div>
+        <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_realized_pnl)}">${invSign(sum.total_realized_pnl)}</div>
+        <div class="text-[11px] text-gray-400 mt-1">卖出胜率 ${invFmt(sum.win_rate_pct, 1)}% (${sum.win_sells || 0}/${sum.total_sells || 0})</div>
+    </div>
+    <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
+        <div class="text-xs text-gray-400">累计总盈亏 / 税费</div>
+        <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_pnl)}">${invSign(sum.total_pnl)}</div>
+        <div class="text-[11px] text-gray-400 mt-1">税费 ¥${invFmt(sum.total_fees)} · ${sum.trade_count || 0} 笔</div>
+    </div>`;
+}
+
+function renderInvestHoldingsRows(holdings) {
+    if (holdings.length === 0) {
+        return `<tr><td colspan="9" class="px-4 py-6 text-center text-gray-400">当前无持仓</td></tr>`;
+    }
+    return holdings.map(p => `
+    <tr class="hover:bg-gray-50/70">
+        <td class="px-4 py-2.5">
+            <div class="font-semibold text-gray-800">${invEsc(p.name || p.code)}</div>
+            <div class="text-[11px] text-gray-400 font-mono">${invEsc(p.market)}.${invEsc(p.code)}</div>
+        </td>
+        <td class="px-4 py-2.5 text-right font-mono">${invFmt(p.holding_shares, 0)}</td>
+        <td class="px-4 py-2.5 text-right font-mono">${invFmt(p.avg_cost, 3)}</td>
+        <td class="px-4 py-2.5 text-right font-mono">
+            <div class="font-semibold text-gray-800">${invFmt(p.current_price, 3)} ${p.quote_live ? '<span class="text-[10px] text-emerald-500" title="实时行情">●</span>' : ''}</div>
+            <div class="text-[11px] ${invPnLCls(p.change_pct)}">${p.quote_live ? invSign(p.change_pct) + '%' : '参考价'} ${p.quote_time ? '<span class="text-gray-300">' + invEsc(p.quote_time) + '</span>' : ''}</div>
+        </td>
+        <td class="px-4 py-2.5 text-right font-mono ${invPnLCls(p.today_pnl)}">${invSign(p.today_pnl)}</td>
+        <td class="px-4 py-2.5 text-right font-mono">
+            <div>¥${invFmt(p.market_value)}</div>
+            <div class="text-[11px] text-gray-400">${invFmt(p.weight_pct, 1)}%</div>
+        </td>
+        <td class="px-4 py-2.5 text-right font-mono font-semibold ${invPnLCls(p.unrealized_pnl)}">
+            <div>${invSign(p.unrealized_pnl)}</div>
+            <div class="text-[11px]">${invSign(p.unrealized_pct)}%</div>
+        </td>
+        <td class="px-4 py-2.5 text-right font-mono ${invPnLCls(p.total_pnl)}">${invSign(p.total_pnl)}</td>
+        <td class="px-4 py-2.5 text-right">
+            <a href="#/invest/trades?code=${encodeURIComponent(p.code)}" class="text-sky-600 hover:underline">流水 (${p.trade_count})</a>
+        </td>
+    </tr>`).join('');
+}
+
 // 1. 持仓与盈亏首页
 async function renderInvestPortfolioPage() {
+    stopInvestAutoRefresh();
     const view = document.getElementById('view');
     view.innerHTML = `${renderInvestTabs('portfolio')}<div class="text-gray-400 py-16 text-center">加载持仓与实时行情中...</div>`;
 
@@ -63,32 +371,8 @@ async function renderInvestPortfolioPage() {
         ${renderInvestTabs('portfolio')}
 
         <!-- 汇总卡片 -->
-        <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
-            <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
-                <div class="text-xs text-gray-400">当前持仓市值</div>
-                <div class="text-xl font-bold text-gray-800 mt-1">¥${invFmt(sum.total_market_value)}</div>
-                <div class="text-[11px] text-gray-400 mt-1">持仓成本 ¥${invFmt(sum.total_cost_basis)} · ${sum.holding_count || 0} 只</div>
-            </div>
-            <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
-                <div class="text-xs text-gray-400">当前浮动盈亏</div>
-                <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_unrealized_pnl)}">${invSign(sum.total_unrealized_pnl)}</div>
-                <div class="text-[11px] text-gray-400 mt-1">${sum.total_cost_basis > 0 ? invSign(sum.total_unrealized_pnl * 100 / sum.total_cost_basis) + '%' : '暂无持仓'}</div>
-            </div>
-            <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
-                <div class="text-xs text-gray-400">已实现盈亏</div>
-                <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_realized_pnl)}">${invSign(sum.total_realized_pnl)}</div>
-                <div class="text-[11px] text-gray-400 mt-1">卖出胜率 ${invFmt(sum.win_rate_pct, 1)}% (${sum.win_sells || 0}/${sum.total_sells || 0})</div>
-            </div>
-            <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
-                <div class="text-xs text-gray-400">累计总盈亏</div>
-                <div class="text-xl font-bold mt-1 ${invPnLCls(sum.total_pnl)}">${invSign(sum.total_pnl)}</div>
-                <div class="text-[11px] text-gray-400 mt-1">已实现 + 浮动盈亏</div>
-            </div>
-            <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm">
-                <div class="text-xs text-gray-400">累计手续费/税</div>
-                <div class="text-xl font-bold text-gray-700 mt-1">¥${invFmt(sum.total_fees)}</div>
-                <div class="text-[11px] text-gray-400 mt-1">共 ${sum.trade_count || 0} 笔成交</div>
-            </div>
+        <div id="invSummaryCards" class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+            ${renderInvestSummaryCards(sum)}
         </div>
 
         ${positions.length === 0 ? `
@@ -112,50 +396,33 @@ async function renderInvestPortfolioPage() {
 
         <!-- 当前持仓明细 -->
         <div class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
-            <div class="px-5 py-3 border-b border-gray-100 flex items-center justify-between">
-                <span class="font-semibold text-gray-800 text-sm">📌 当前持仓 (${holdings.length})</span>
-                <button id="invRefreshQuoteBtn" class="px-3 py-1 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">🔄 刷新行情</button>
+            <div class="px-5 py-3 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <span class="font-semibold text-gray-800 text-sm">📌 当前持仓 (${holdings.length})</span>
+                    <span id="invQuoteTimeLabel" class="text-[11px] text-gray-400"></span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button id="invAutoRefreshBtn" class="px-3 py-1 rounded-lg border text-xs cursor-pointer transition"></button>
+                    <button id="invRefreshQuoteBtn" class="px-3 py-1 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">🔄 刷新行情</button>
+                </div>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-xs text-left">
                     <thead class="bg-gray-50 text-gray-500">
                         <tr>
-                            <th class="px-4 py-2.5">股票</th>
+                            <th class="px-4 py-2.5">股票 / ETF</th>
                             <th class="px-4 py-2.5 text-right">持仓股数</th>
                             <th class="px-4 py-2.5 text-right">摊薄成本</th>
-                            <th class="px-4 py-2.5 text-right">现价 / 涨跌</th>
+                            <th class="px-4 py-2.5 text-right">实时净值 / 涨跌</th>
+                            <th class="px-4 py-2.5 text-right">今日盈亏</th>
                             <th class="px-4 py-2.5 text-right">市值 (占比)</th>
                             <th class="px-4 py-2.5 text-right">浮动盈亏</th>
                             <th class="px-4 py-2.5 text-right">累计盈亏</th>
                             <th class="px-4 py-2.5 text-right">操作</th>
                         </tr>
                     </thead>
-                    <tbody class="divide-y divide-gray-100">
-                        ${holdings.length === 0 ? `<tr><td colspan="8" class="px-4 py-6 text-center text-gray-400">当前无持仓</td></tr>` : holdings.map(p => `
-                        <tr class="hover:bg-gray-50/70">
-                            <td class="px-4 py-2.5">
-                                <div class="font-semibold text-gray-800">${invEsc(p.name || p.code)}</div>
-                                <div class="text-[11px] text-gray-400 font-mono">${invEsc(p.market)}.${invEsc(p.code)}</div>
-                            </td>
-                            <td class="px-4 py-2.5 text-right font-mono">${invFmt(p.holding_shares, 0)}</td>
-                            <td class="px-4 py-2.5 text-right font-mono">${invFmt(p.avg_cost, 3)}</td>
-                            <td class="px-4 py-2.5 text-right font-mono">
-                                <div>${invFmt(p.current_price, 3)} ${p.quote_live ? '<span class="text-[10px] text-emerald-500">●</span>' : ''}</div>
-                                <div class="text-[11px] ${invPnLCls(p.change_pct)}">${p.quote_live ? invSign(p.change_pct) + '%' : '参考价'}</div>
-                            </td>
-                            <td class="px-4 py-2.5 text-right font-mono">
-                                <div>¥${invFmt(p.market_value)}</div>
-                                <div class="text-[11px] text-gray-400">${invFmt(p.weight_pct, 1)}%</div>
-                            </td>
-                            <td class="px-4 py-2.5 text-right font-mono font-semibold ${invPnLCls(p.unrealized_pnl)}">
-                                <div>${invSign(p.unrealized_pnl)}</div>
-                                <div class="text-[11px]">${invSign(p.unrealized_pct)}%</div>
-                            </td>
-                            <td class="px-4 py-2.5 text-right font-mono ${invPnLCls(p.total_pnl)}">${invSign(p.total_pnl)}</td>
-                            <td class="px-4 py-2.5 text-right">
-                                <a href="#/invest/trades?code=${encodeURIComponent(p.code)}" class="text-sky-600 hover:underline">流水 (${p.trade_count})</a>
-                            </td>
-                        </tr>`).join('')}
+                    <tbody id="invHoldingsBody" class="divide-y divide-gray-100">
+                        ${renderInvestHoldingsRows(holdings)}
                     </tbody>
                 </table>
             </div>
@@ -193,8 +460,54 @@ async function renderInvestPortfolioPage() {
         `}
     </div>`;
 
+    async function silentRefreshQuotes() {
+        const hash = location.hash.replace(/^#/, '');
+        if (!hash.startsWith('/invest/portfolio')) {
+            stopInvestAutoRefresh();
+            return;
+        }
+        if (document.hidden) return;
+        try {
+            const r = await fetch('/api/invest/portfolio', { cache: 'no-store' });
+            if (!r.ok) return;
+            const d = await r.json();
+            const cards = document.getElementById('invSummaryCards');
+            const tbody = document.getElementById('invHoldingsBody');
+            const lbl = document.getElementById('invQuoteTimeLabel');
+            if (!cards || !tbody) {
+                stopInvestAutoRefresh();
+                return;
+            }
+            cards.innerHTML = renderInvestSummaryCards(d.summary || {});
+            tbody.innerHTML = renderInvestHoldingsRows((d.positions || []).filter(p => p.holding_shares > 0));
+            if (lbl) lbl.textContent = '更新于 ' + new Date().toLocaleTimeString();
+        } catch (_) {}
+    }
+
+    const autoBtn = document.getElementById('invAutoRefreshBtn');
+    function syncAutoBtn() {
+        if (!autoBtn) return;
+        autoBtn.textContent = invAutoEnabled ? '⚡ 自动刷新：开 (5s)' : '⏸ 自动刷新：关';
+        autoBtn.className = `px-3 py-1 rounded-lg border text-xs cursor-pointer transition ${invAutoEnabled ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-white border-gray-200 text-gray-500'}`;
+    }
+    syncAutoBtn();
+    if (invAutoEnabled && holdings.length > 0) {
+        invAutoTimer = setInterval(silentRefreshQuotes, 5000);
+    }
+    if (autoBtn) {
+        autoBtn.onclick = () => {
+            invAutoEnabled = !invAutoEnabled;
+            localStorage.setItem('inv_auto_quote', invAutoEnabled ? '1' : '0');
+            syncAutoBtn();
+            stopInvestAutoRefresh();
+            if (invAutoEnabled && holdings.length > 0) {
+                silentRefreshQuotes();
+                invAutoTimer = setInterval(silentRefreshQuotes, 5000);
+            }
+        };
+    }
     const rb = document.getElementById('invRefreshQuoteBtn');
-    if (rb) rb.onclick = () => renderInvestPortfolioPage();
+    if (rb) rb.onclick = () => silentRefreshQuotes();
 
     if (typeof echarts !== 'undefined' && positions.length > 0) {
         const pieEl = document.getElementById('invChartPie');

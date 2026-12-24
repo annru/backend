@@ -56,9 +56,12 @@ type Position struct {
 	AvgCost         float64 `json:"avg_cost"`
 	CostBasis       float64 `json:"cost_basis"`
 	CurrentPrice    float64 `json:"current_price"`
+	PrevClose       float64 `json:"prev_close"`
 	ChangePct       float64 `json:"change_pct"`
+	QuoteTime       string  `json:"quote_time"`
 	QuoteLive       bool    `json:"quote_live"`
 	MarketValue     float64 `json:"market_value"`
+	TodayPnL        float64 `json:"today_pnl"`
 	UnrealizedPnL   float64 `json:"unrealized_pnl"`
 	UnrealizedPct   float64 `json:"unrealized_pct"`
 	RealizedPnL     float64 `json:"realized_pnl"`
@@ -74,6 +77,7 @@ type Position struct {
 type PortfolioSummary struct {
 	TotalMarketValue   float64 `json:"total_market_value"`
 	TotalCostBasis     float64 `json:"total_cost_basis"`
+	TotalTodayPnL      float64 `json:"total_today_pnl"`
 	TotalUnrealizedPnL float64 `json:"total_unrealized_pnl"`
 	TotalRealizedPnL   float64 `json:"total_realized_pnl"`
 	TotalPnL           float64 `json:"total_pnl"`
@@ -119,6 +123,9 @@ func Register(mux *http.ServeMux, db *sql.DB, ai AIConfig) {
 	}
 
 	mux.HandleFunc("/api/invest/portfolio", s.handlePortfolio)
+	mux.HandleFunc("/api/invest/watchlist", s.handleWatchlist)
+	mux.HandleFunc("/api/invest/watchlist/", s.handleWatchlistByCode)
+	mux.HandleFunc("/api/invest/news", s.handleNews)
 	mux.HandleFunc("/api/invest/trades", s.handleTrades)
 	mux.HandleFunc("/api/invest/trades/", s.handleTradeByID)
 	mux.HandleFunc("/api/invest/import", s.handleImport)
@@ -157,6 +164,13 @@ func (s *service) initSchema() error {
 			title TEXT NOT NULL,
 			scope TEXT NOT NULL DEFAULT 'portfolio',
 			content TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS invest_watchlist (
+			code TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			sector TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL
 		)`,
 	}
@@ -356,8 +370,13 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 			p.AvgCost = round3(p.CostBasis / p.HoldingShares)
 			if q, ok := quotes[p.Code]; ok && q.Price > 0 {
 				p.CurrentPrice = q.Price
+				p.PrevClose = q.PrevClose
 				p.ChangePct = q.ChangePct
+				p.QuoteTime = q.QuoteTime
 				p.QuoteLive = true
+				if q.PrevClose > 0 {
+					p.TodayPnL = round2(p.HoldingShares * (q.Price - q.PrevClose))
+				}
 				if p.Name == "" && q.Name != "" {
 					p.Name = q.Name
 				}
@@ -372,6 +391,7 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 			sum.HoldingCount++
 			sum.TotalMarketValue += p.MarketValue
 			sum.TotalCostBasis += p.CostBasis
+			sum.TotalTodayPnL += p.TodayPnL
 			sum.TotalUnrealizedPnL += p.UnrealizedPnL
 		} else {
 			p.HoldingShares = 0
@@ -406,6 +426,7 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 
 	sum.TotalMarketValue = round2(sum.TotalMarketValue)
 	sum.TotalCostBasis = round2(sum.TotalCostBasis)
+	sum.TotalTodayPnL = round2(sum.TotalTodayPnL)
 	sum.TotalUnrealizedPnL = round2(sum.TotalUnrealizedPnL)
 	sum.TotalRealizedPnL = round2(sum.TotalRealizedPnL)
 	sum.TotalPnL = round2(sum.TotalUnrealizedPnL + sum.TotalRealizedPnL)
