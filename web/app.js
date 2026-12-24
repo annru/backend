@@ -290,6 +290,12 @@ async function route() {
             if (sub === 'finance' || !sub) return await renderFinancePage();
         }
         if (page === 'transfer') return await renderTransferPage();
+        if (page === 'invest') {
+            if (sub === 'trades') return await renderInvestTradesPage();
+            if (sub === 'import') return await renderInvestImportPage();
+            if (sub === 'advice') return await renderInvestAdvicePage();
+            return await renderInvestPortfolioPage();
+        }
         if (page === 'vpssync') return await renderVpsSyncPage();
         if (page === 'wechat') return await renderWeChatPage();
         if (page === 'changelog') return await renderChangelogPage();
@@ -302,7 +308,7 @@ async function route() {
     }
 
     // 根据当前路由自动展开对应分组
-    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'library' ? 'library' : page === 'todo' ? 'todo' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : page === 'other' ? 'other' : null;
+    const activeGroup = page === 'diet' ? 'diet' : page === 'tennis' ? 'tennis' : page === 'trip' ? 'trip' : page === 'emr' ? 'emr' : page === 'diary' ? 'diary' : page === 'library' ? 'library' : page === 'todo' ? 'todo' : page === 'relation' ? 'relation' : page === 'topic' ? 'topic' : page === 'invest' ? 'invest' : page === 'other' ? 'other' : null;
     if (activeGroup) {
         const btn = document.querySelector(`[data-group="${activeGroup}"]`);
         if (btn) {
@@ -330,6 +336,25 @@ async function route() {
             localStorage.setItem('sb-collapsed', JSON.stringify(collapsed));
         });
     });
+
+    // 整条左侧菜单栏展开/收起
+    const aside = document.getElementById('appSidebar');
+    const collapseBtn = document.getElementById('sidebarCollapseBtn');
+    const expandBtn = document.getElementById('sidebarExpandBtn');
+    const setDrawer = (hide) => {
+        if (!aside || !expandBtn) return;
+        aside.classList.toggle('w-64', !hide);
+        aside.classList.toggle('w-0', hide);
+        aside.classList.toggle('border-r-0', hide);
+        expandBtn.classList.toggle('hidden', !hide);
+        localStorage.setItem('sb-drawer-collapsed', hide ? '1' : '0');
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 220);
+    };
+    if (localStorage.getItem('sb-drawer-collapsed') === '1') {
+        setDrawer(true);
+    }
+    collapseBtn?.addEventListener('click', () => setDrawer(true));
+    expandBtn?.addEventListener('click', () => setDrawer(false));
 })();
 
 // 从侧边栏进入时不显示“返回仪表盘”

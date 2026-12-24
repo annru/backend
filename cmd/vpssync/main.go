@@ -53,7 +53,8 @@ type SyncConfig struct {
 
 var defaultExcludes = []string{
 	"tennislog/videos/",    // 网球视频（GB 级，不走 VPS）
-	"tennislog/snapshots/", // 历史同步快照
+	"snapshots/",           // 各模块历史同步快照
+	"temp_backup_*.zip",    // 饮食临时备份压缩包
 	"models/",              // 模型文件
 	".thumbs/",             // 缩略图缓存（可重建）
 	"*_work/",              // analysis_work / highlights_work / smartcut_work 临时目录

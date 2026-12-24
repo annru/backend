@@ -402,8 +402,56 @@
         } catch (_) {}
     }
 
+    let wxFlashMode = localStorage.getItem('wx_flash_mode') || 'all'; // 'all' | 'important' | 'off'
+    let wxHasNewAlert = false;
+
+    function setRedFavicon(active) {
+        let link = document.getElementById('wxAlertFavicon');
+        if (!active) {
+            if (link) link.remove();
+            return;
+        }
+        if (!link) {
+            link = document.createElement('link');
+            link.id = 'wxAlertFavicon';
+            link.rel = 'icon';
+            document.head.appendChild(link);
+        }
+        link.href = 'data:image/svg+xml,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#ef4444"/><circle cx="32" cy="32" r="12" fill="#ffffff"/></svg>'
+        );
+    }
+
+    function shouldFlashForMsg(msg) {
+        if (!msg || wxFlashMode === 'off') return false;
+        if (msg.level === 'muted') return false;
+        if (wxFlashMode === 'important') return msg.level === 'important';
+        return true;
+    }
+
+    function triggerTaskbarFlash(msg) {
+        if (!shouldFlashForMsg(msg)) return;
+        if (!document.hidden && document.hasFocus()) return;
+        wxHasNewAlert = true;
+        setRedFavicon(true);
+        updateDocumentTitleBadge((wxState.summary && wxState.summary.important_unread) || 0);
+        fetch('/api/wechat/flash', { method: 'POST' }).catch(() => {});
+    }
+
+    function clearNewAlertIfVisible() {
+        if (!document.hidden) {
+            wxHasNewAlert = false;
+            setRedFavicon(false);
+            updateDocumentTitleBadge((wxState.summary && wxState.summary.important_unread) || 0);
+        }
+    }
+    document.addEventListener('visibilitychange', clearNewAlertIfVisible);
+    window.addEventListener('focus', clearNewAlertIfVisible);
+
     function updateDocumentTitleBadge(importantUnread) {
-        if (importantUnread > 0) {
+        if (wxHasNewAlert && document.hidden) {
+            document.title = importantUnread > 0 ? `🔴 [${importantUnread}条重点] 人生系统` : '🔴 [新微信] 人生系统';
+        } else if (importantUnread > 0) {
             document.title = `[${importantUnread}条重点] 人生系统`;
         } else {
             document.title = '人生系统';
@@ -459,6 +507,7 @@
                             if (msg.sound) playAlertBeep();
                             if (msg.desktop_notify) sendDesktopNotification(msg);
                         }
+                        triggerTaskbarFlash(msg);
                         maybeAutoSpeak(msg);
                         scheduleLiveRefresh();
                     } else if (parsed.type === 'refresh' || parsed.type === 'heartbeat') {
@@ -639,6 +688,7 @@
                         <button id="wxBtnDesktopNotif" class="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${notifPerm === 'granted' ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'}">
                             ${notifPerm === 'granted' ? '🔔 桌面提醒已开' : (notifPerm === 'denied' ? '🔕 浏览器已禁通知' : '🔔 开启桌面提醒')}
                         </button>
+                        <button id="wxBtnTaskbarFlash" class="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition"></button>
                         <button id="wxBtnMarkAllRead" class="px-3 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 cursor-pointer">✅ 全部已读</button>
                         <button id="wxBtnSettings" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer shadow-sm">⚙️ 规则 & 配置</button>
                     </div>
@@ -713,6 +763,12 @@
                 new Notification('✅ 微信重点提醒已开启', { body: '命中重点规则的消息将自动弹窗提醒' });
             }
         };
+        document.getElementById('wxBtnTaskbarFlash').onclick = () => {
+            const order = ['all', 'important', 'off'];
+            wxFlashMode = order[(order.indexOf(wxFlashMode) + 1) % order.length];
+            localStorage.setItem('wx_flash_mode', wxFlashMode);
+            syncToolbarButtons();
+        };
         document.getElementById('wxBtnMarkAllRead').onclick = async () => {
             await api('POST', '/api/wechat/messages/read', {
                 account_id: wxState.account === 'all' ? '' : wxState.account,
@@ -770,6 +826,19 @@
         if (sBtn) {
             sBtn.textContent = wxPref.sound ? '🔊 提示音：开' : '🔇 提示音：关';
             sBtn.className = `px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${wxPref.sound ? 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50' : 'bg-gray-100 border-gray-200 text-gray-400'}`;
+        }
+        const fBtn = document.getElementById('wxBtnTaskbarFlash');
+        if (fBtn) {
+            if (wxFlashMode === 'all') {
+                fBtn.textContent = '🔴 任务栏变红：全部消息';
+                fBtn.className = 'px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100';
+            } else if (wxFlashMode === 'important') {
+                fBtn.textContent = '🔴 任务栏变红：仅重点';
+                fBtn.className = 'px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100';
+            } else {
+                fBtn.textContent = '⚪ 任务栏变红：关';
+                fBtn.className = 'px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition bg-gray-100 border-gray-200 text-gray-400 hover:bg-gray-200';
+            }
         }
         document.querySelectorAll('#wxAccountTabs button').forEach(b => {
             const active = b.dataset.acc === wxState.account;
@@ -1151,6 +1220,29 @@
                     </div>`).join('')}
                 </div>
 
+                <!-- 群消息关键词推送快捷配置 -->
+                <div class="bg-sky-50/70 border border-sky-200 rounded-xl p-3.5 space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="text-sm font-bold text-sky-900">📢 群消息关键词推送（一键配置）</div>
+                        <span class="text-[11px] text-sky-700">指定群里出现自定义关键词才重点提醒/推送</span>
+                    </div>
+                    <datalist id="wxGroupChatList">
+                        ${(wxState.chats || []).filter(c => c.is_group).map(c => `<option value="${wxEsc(c.chat_title)}"></option>`).join('')}
+                    </datalist>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                        <input id="wxGrpKwChat" list="wxGroupChatList" type="text" placeholder="群名称（可选或手填，如：网球群）" class="px-3 py-2 border border-sky-200 bg-white rounded-lg">
+                        <input id="wxGrpKwWords" type="text" placeholder="关键词，逗号分隔（如：缺人, 通知, @我）" class="px-3 py-2 border border-sky-200 bg-white rounded-lg">
+                        <select id="wxGrpKwRest" class="px-3 py-2 border border-sky-200 bg-white rounded-lg">
+                            <option value="drop">其余消息：直接丢弃（只推送含关键词）</option>
+                            <option value="mute">其余消息：折叠进已过滤（不提醒）</option>
+                            <option value="keep">其余消息：正常接收（关键词重点提醒）</option>
+                        </select>
+                    </div>
+                    <div class="flex justify-end">
+                        <button id="wxGrpKwAddBtn" class="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer">一键生成群关键词规则</button>
+                    </div>
+                </div>
+
                 <!-- 新增规则 -->
                 <div class="border-t border-gray-100 pt-4 space-y-3">
                     <div class="text-sm font-bold text-gray-800">➕ 新增过滤 / 重点提醒规则</div>
@@ -1414,6 +1506,41 @@
                     const res = await api('POST', '/api/wechat/rules/reapply', {});
                     alert(`已按最新规则重新归类 ${res.updated || 0} 条消息`);
                     await refreshWeChatContentOnly();
+                };
+                overlay.querySelector('#wxGrpKwAddBtn').onclick = async () => {
+                    const chat = overlay.querySelector('#wxGrpKwChat').value.trim();
+                    const words = overlay.querySelector('#wxGrpKwWords').value.trim();
+                    const rest = overlay.querySelector('#wxGrpKwRest').value;
+                    if (!chat) return alert('请填写或选择一个群名称');
+                    if (!words) return alert('请填写至少一个关键词（多个用逗号分隔）');
+                    await api('POST', '/api/wechat/rules', {
+                        name: `群关键词推送: ${chat}`,
+                        enabled: true,
+                        action: 'important',
+                        priority: 10,
+                        account_id: '',
+                        chat_pattern: chat,
+                        sender_pattern: '',
+                        content_pattern: words,
+                        sound: true,
+                        desktop_notify: true,
+                    });
+                    if (rest === 'drop' || rest === 'mute') {
+                        await api('POST', '/api/wechat/rules', {
+                            name: `群其余消息${rest === 'drop' ? '丢弃' : '静音'}: ${chat}`,
+                            enabled: true,
+                            action: rest,
+                            priority: 60,
+                            account_id: '',
+                            chat_pattern: chat,
+                            sender_pattern: '',
+                            content_pattern: '',
+                            sound: false,
+                            desktop_notify: false,
+                        });
+                    }
+                    rules = (await api('GET', '/api/wechat/rules')).rules || [];
+                    await renderModal();
                 };
                 overlay.querySelector('#wxAddRuleBtn').onclick = async () => {
                     const name = overlay.querySelector('#wxRuleName').value.trim();

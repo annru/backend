@@ -22,6 +22,7 @@ import (
 	"homeserver/internal/diet"
 	"homeserver/internal/emr"
 	"homeserver/internal/finance"
+	"homeserver/internal/invest"
 	"homeserver/internal/library"
 	"homeserver/internal/media"
 	"homeserver/internal/mumu"
@@ -106,6 +107,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open wechat db: %v", err)
 	}
+	// 投资与建议模块：东方财富交割单导入、持仓盈亏统计与 AI 复盘建议
+	investDB, err := db.Open(filepath.Join(cfg.StorageRoot, "invest.db"))
+	if err != nil {
+		log.Fatalf("open invest db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -118,6 +124,7 @@ func main() {
 	defer mumuDB.Close()
 	defer aaaDB.Close()
 	defer wechatDB.Close()
+	defer investDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -245,6 +252,12 @@ func main() {
 	todo.Register(mux, todoDB)
 	wechat.Register(mux, wechatDB, cfg.Port)
 	finance.Register(mux, financeDB, tennisDB)
+	invest.Register(mux, investDB, invest.AIConfig{
+		BaseURL:        cfg.OpenAIBaseURL,
+		APIKey:         cfg.OpenAIAPIKey,
+		Model:          cfg.OpenAIModel,
+		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
+	})
 	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
 	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
 	// backend 同级目录（用于发现木木导出的 mumu* 文件）

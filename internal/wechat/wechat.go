@@ -142,6 +142,7 @@ func Register(mux *http.ServeMux, db *sql.DB, port string) {
 	mux.HandleFunc("/api/wechat/settings", s.handleSettings)
 	mux.HandleFunc("/api/wechat/settings/rotate-token", s.handleRotateToken)
 	mux.HandleFunc("/api/wechat/test-message", s.handleTestMessage)
+	mux.HandleFunc("/api/wechat/flash", s.handleFlashTaskbar)
 }
 
 func (s *service) initSchema() error {
@@ -1293,4 +1294,16 @@ func discoverLanURLs(port string) []string {
 		urls = append(urls, "http://localhost:"+port)
 	}
 	return urls
+}
+
+func (s *service) handleFlashTaskbar(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	flashed := flashBrowserTaskbarWindow()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"flashed": flashed,
+	})
 }
