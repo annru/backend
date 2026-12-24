@@ -5,6 +5,10 @@
 const AAA_PRIVACY_KEY = 'homeserver_aaa_privacy_masked';
 
 const __aaaState = {
+    viewMode: 'list', // 'list' | 'calendar'
+    calYear: null,
+    calMonth: null, // 1-12
+    calSelectedDate: '', // YYYY-MM-DD
     year: '',
     type: '',
     category: '',
@@ -21,6 +25,70 @@ const __aaaState = {
     // 编辑弹窗中临时上传但尚未保存的媒体 ID，取消弹窗时自动清理
     pendingUploads: [],
 };
+
+function aaaTodayStr() {
+    const now = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
+function aaaWeekdayText(ds) {
+    const m = String(ds || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dt.getDay()] || '';
+}
+
+function aaaEnsureCalendarMonth(records) {
+    const now = new Date();
+    const todayStr = aaaTodayStr();
+    if (__aaaState.calYear == null || __aaaState.calMonth == null) {
+        const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const hasCurMonth = (records || []).some(r => String(r.time || '').startsWith(curYm));
+        if (hasCurMonth || !(records && records.length)) {
+            __aaaState.calYear = now.getFullYear();
+            __aaaState.calMonth = now.getMonth() + 1;
+            __aaaState.calSelectedDate = todayStr;
+        } else {
+            // 默认跳到最近一条记录所在的月份，避免刚切月历看到空白页
+            const latestDate = String(records[0].time || '').slice(0, 10);
+            const m = latestDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (m) {
+                __aaaState.calYear = Number(m[1]);
+                __aaaState.calMonth = Number(m[2]);
+                __aaaState.calSelectedDate = latestDate;
+            } else {
+                __aaaState.calYear = now.getFullYear();
+                __aaaState.calMonth = now.getMonth() + 1;
+                __aaaState.calSelectedDate = todayStr;
+            }
+        }
+    }
+    if (!__aaaState.calSelectedDate) {
+        __aaaState.calSelectedDate = todayStr;
+    }
+}
+
+function aaaSyncCalendarToYearFilter(records) {
+    if (__aaaState.viewMode !== 'calendar' || !__aaaState.year) return;
+    const targetYear = Number(__aaaState.year);
+    if (!targetYear) return;
+    if (__aaaState.calYear === targetYear) return;
+    const firstInYear = (records || []).find(r => String(r.time || '').startsWith(__aaaState.year + '-'));
+    if (firstInYear) {
+        const ds = String(firstInYear.time || '').slice(0, 10);
+        const m = ds.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (m) {
+            __aaaState.calYear = Number(m[1]);
+            __aaaState.calMonth = Number(m[2]);
+            __aaaState.calSelectedDate = ds;
+            return;
+        }
+    }
+    __aaaState.calYear = targetYear;
+    __aaaState.calMonth = 1;
+    __aaaState.calSelectedDate = `${targetYear}-01-01`;
+}
 
 function escAaa(s) {
     return String(s == null ? '' : s)
@@ -135,6 +203,14 @@ function aaaRenderView() {
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+                <div class="inline-flex items-center p-0.5 rounded-xl bg-gray-100 border border-gray-200">
+                    <button type="button" id="aaaViewList" class="px-3 py-1.5 text-sm rounded-lg font-medium transition ${__aaaState.viewMode === 'list' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}">
+                        📋 列表
+                    </button>
+                    <button type="button" id="aaaViewCal" class="px-3 py-1.5 text-sm rounded-lg font-medium transition ${__aaaState.viewMode === 'calendar' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}">
+                        📅 月历
+                    </button>
+                </div>
                 <button id="aaaBtnMask" class="px-3 py-2 text-sm rounded-xl border ${__aaaState.masked ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'} transition">
                     ${__aaaState.masked ? '🙈 取消脱敏' : '👁️ 隐私脱敏'}
                 </button>
@@ -189,8 +265,8 @@ function aaaRenderView() {
             </div>
         </div>
 
-        <!-- 统计概览（年度趋势 + 分类/标签快捷筛选） -->
-        ${records.length > 0 ? `
+        <!-- 统计概览（仅列表视图展示，月历视图下直接突出日历） -->
+        ${(__aaaState.viewMode === 'list' && records.length > 0) ? `
         <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
             <div class="flex items-center justify-between mb-3">
                 <div class="font-semibold text-gray-700 text-sm">📊 账单统计概览</div>
@@ -261,6 +337,7 @@ function aaaRenderView() {
             </div>
         </div>
 
+        ${__aaaState.viewMode === 'calendar' ? aaaRenderCalendarSection(records, data) : `
         <!-- 账单列表 -->
         <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
             ${pageRecords.length === 0 ? `
@@ -295,10 +372,239 @@ function aaaRenderView() {
                     <button id="aaaPageNext" class="px-2.5 py-1 rounded-lg border bg-white hover:bg-gray-50 disabled:opacity-40" ${__aaaState.page >= totalPages ? 'disabled' : ''}>下一页</button>
                 </div>
             </div>`}
-        </div>
+        </div>`}
     </div>`;
 
     aaaBindEvents(byYear);
+}
+
+// ========== 月历视图渲染 ==========
+
+function aaaRenderCalendarSection(records, data) {
+    aaaEnsureCalendarMonth(records);
+    aaaSyncCalendarToYearFilter(records);
+
+    const y = __aaaState.calYear;
+    const m = __aaaState.calMonth; // 1-12
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    const todayStr = aaaTodayStr();
+
+    // 按日期 YYYY-MM-DD 分组
+    const byDate = {};
+    (records || []).forEach(r => {
+        const ds = String(r.time || '').slice(0, 10);
+        if (!ds) return;
+        if (!byDate[ds]) byDate[ds] = [];
+        byDate[ds].push(r);
+    });
+
+    const firstDay = new Date(y, m - 1, 1).getDay(); // 0=Sun..6=Sat
+    const startOffset = (firstDay + 6) % 7; // Mon=0..Sun=6
+    const daysInMonth = new Date(y, m, 0).getDate();
+
+    // 若当前选中日期不在本月，默认选本月有记录的最近一天（否则今天或 1 号）
+    if (!__aaaState.calSelectedDate.startsWith(ym + '-')) {
+        const monthDates = Object.keys(byDate).filter(d => d.startsWith(ym + '-')).sort().reverse();
+        if (monthDates.length) {
+            __aaaState.calSelectedDate = monthDates[0];
+        } else if (todayStr.startsWith(ym + '-')) {
+            __aaaState.calSelectedDate = todayStr;
+        } else {
+            __aaaState.calSelectedDate = `${ym}-01`;
+        }
+    }
+
+    const monthRecords = (records || []).filter(r => String(r.time || '').startsWith(ym + '-'));
+    let monthExpense = 0;
+    let monthIncome = 0;
+    const monthDaySet = new Set();
+    monthRecords.forEach(r => {
+        monthDaySet.add(String(r.time || '').slice(0, 10));
+        if (r.type === '收入') monthIncome += Number(r.amount || 0);
+        else monthExpense += Number(r.amount || 0);
+    });
+
+    // 最近一条有记录的年月（用于当月为空时的快捷跳转）
+    const latestRecDate = (records && records.length) ? String(records[0].time || '').slice(0, 10) : '';
+    const latestRecYm = latestRecDate.slice(0, 7);
+
+    const cells = [];
+    for (let i = 0; i < startOffset; i++) {
+        cells.push(`<div class="min-h-[82px] rounded-xl bg-gray-50/40"></div>`);
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+        const ds = `${ym}-${String(d).padStart(2, '0')}`;
+        const list = byDate[ds] || [];
+        let dayExp = 0;
+        let dayInc = 0;
+        let hasMedia = false;
+        list.forEach(r => {
+            if (r.type === '收入') dayInc += Number(r.amount || 0);
+            else dayExp += Number(r.amount || 0);
+            if (r.media && r.media.length) hasMedia = true;
+        });
+
+        const isToday = ds === todayStr;
+        const isSelected = ds === __aaaState.calSelectedDate;
+        const hasRec = list.length > 0;
+
+        let cellTone = 'border-gray-100 bg-white hover:bg-gray-50';
+        if (isSelected) {
+            cellTone = 'border-emerald-400 bg-emerald-50/70 ring-2 ring-emerald-200';
+        } else if (hasRec) {
+            cellTone = dayExp > 0
+                ? 'border-rose-100 bg-rose-50/25 hover:border-rose-300'
+                : 'border-emerald-100 bg-emerald-50/25 hover:border-emerald-300';
+        }
+
+        cells.push(`
+        <button type="button" data-aaa-cal-date="${ds}"
+            class="min-h-[82px] p-2 rounded-xl border text-left flex flex-col justify-between transition ${cellTone}">
+            <div class="flex items-center justify-between w-full gap-1">
+                <span class="text-xs font-semibold ${isToday ? 'px-1.5 py-0.5 rounded-full bg-emerald-500 text-white' : 'text-gray-700'}">${d}</span>
+                <div class="flex items-center gap-0.5 shrink-0">
+                    ${hasMedia ? '<span class="text-[10px]" title="含加密图片/视频">📎</span>' : ''}
+                    ${hasRec ? `<span class="text-[10px] px-1.5 py-0.5 rounded-full ${dayExp > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'} font-medium">${list.length}</span>` : ''}
+                </div>
+            </div>
+            <div class="w-full space-y-0.5 mt-1">
+                ${dayExp > 0 ? `<div class="text-[11px] font-semibold text-rose-600 truncate">${aaaFmtMoney(dayExp, '-')}</div>` : ''}
+                ${dayInc > 0 ? `<div class="text-[11px] font-semibold text-emerald-600 truncate">${aaaFmtMoney(dayInc, '+')}</div>` : ''}
+                ${(hasRec && dayExp === 0 && dayInc === 0) ? `<div class="text-[10px] text-gray-400 truncate">¥0</div>` : ''}
+            </div>
+        </button>`);
+    }
+
+    const selDate = __aaaState.calSelectedDate;
+    const selList = byDate[selDate] || [];
+    let selExp = 0;
+    let selInc = 0;
+    selList.forEach(r => {
+        if (r.type === '收入') selInc += Number(r.amount || 0);
+        else selExp += Number(r.amount || 0);
+    });
+
+    return `
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <!-- 左侧月历网格 -->
+        <div class="lg:col-span-2 bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h2 class="text-lg font-bold text-gray-800">📅 ${y}年${m}月</h2>
+                        <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600">${monthDaySet.size} 天 · ${monthRecords.length} 笔</span>
+                    </div>
+                    <div class="text-xs text-gray-500 mt-1 flex flex-wrap items-center gap-3">
+                        <span>本月支出 <b class="text-rose-600">${aaaFmtMoney(monthExpense, '-')}</b></span>
+                        ${monthIncome > 0 ? `<span>本月收入 <b class="text-emerald-600">${aaaFmtMoney(monthIncome, '+')}</b></span>` : ''}
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <input type="month" id="aaaCalMonthPicker" value="${ym}" class="px-2.5 py-1.5 text-xs border border-gray-200 rounded-lg bg-white text-gray-700">
+                    <button type="button" id="aaaCalPrev" class="px-2.5 py-1.5 text-xs bg-white border border-gray-200 rounded-lg hover:bg-gray-50">‹ 上月</button>
+                    <button type="button" id="aaaCalToday" class="px-2.5 py-1.5 text-xs bg-white border border-gray-200 rounded-lg hover:bg-gray-50">本月</button>
+                    <button type="button" id="aaaCalNext" class="px-2.5 py-1.5 text-xs bg-white border border-gray-200 rounded-lg hover:bg-gray-50">下月 ›</button>
+                </div>
+            </div>
+
+            ${(monthRecords.length === 0 && latestRecYm && latestRecYm !== ym) ? `
+            <div class="mb-3 px-3 py-2 rounded-xl bg-gray-50 border border-gray-100 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
+                <span>${y}年${m}月暂无符合当前筛选条件的账单</span>
+                <button type="button" id="aaaCalJumpLatest" data-date="${escAaa(latestRecDate)}" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-medium transition">
+                    跳到最近记录 (${escAaa(latestRecYm)}) →
+                </button>
+            </div>` : ''}
+
+            <div class="grid grid-cols-7 gap-2 mb-2 text-center text-xs font-medium text-gray-400">
+                <div>周一</div><div>周二</div><div>周三</div><div>周四</div><div>周五</div><div class="text-amber-500">周六</div><div class="text-amber-500">周日</div>
+            </div>
+            <div class="grid grid-cols-7 gap-2">
+                ${cells.join('')}
+            </div>
+        </div>
+
+        <!-- 右侧当日明细 -->
+        <div class="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm flex flex-col">
+            <div class="flex items-center justify-between pb-3 border-b border-gray-100 mb-3 gap-2">
+                <div>
+                    <div class="font-bold text-gray-800">${escAaa(selDate)} <span class="text-xs font-normal text-gray-400">${escAaa(aaaWeekdayText(selDate))}</span></div>
+                    <div class="text-xs text-gray-400 mt-0.5">
+                        ${selList.length} 笔${selExp > 0 ? ` · 支出 <span class="text-rose-600 font-medium">${aaaFmtMoney(selExp, '-')}</span>` : ''}${selInc > 0 ? ` · 收入 <span class="text-emerald-600 font-medium">${aaaFmtMoney(selInc, '+')}</span>` : ''}
+                    </div>
+                </div>
+                <button type="button" id="aaaCalAddDay" data-date="${escAaa(selDate)}" class="px-3 py-1.5 text-xs bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-lg font-medium shrink-0 transition">
+                    + 记这一天
+                </button>
+            </div>
+
+            ${selList.length === 0 ? `
+            <div class="flex-1 flex flex-col items-center justify-center py-12 text-center">
+                <div class="text-4xl mb-2">🗓️</div>
+                <div class="text-sm text-gray-500 mb-3">${data.total_count === 0 ? '还没有任何账单记录' : '这一天没有账单记录'}</div>
+                <button type="button" id="aaaCalAddDayEmpty" data-date="${escAaa(selDate)}" class="px-4 py-2 text-xs bg-emerald-500 text-white rounded-lg hover:bg-emerald-600 transition">
+                    + 补记这一天
+                </button>
+            </div>` : `
+            <div class="space-y-3 overflow-y-auto max-h-[540px] pr-0.5">
+                ${selList.map(r => aaaRenderCalendarDayItem(r)).join('')}
+            </div>`}
+        </div>
+    </div>`;
+}
+
+function aaaRenderCalendarDayItem(r) {
+    const isIncome = r.type === '收入';
+    const amtClass = isIncome ? 'text-emerald-600' : (r.amount > 0 ? 'text-rose-600' : 'text-gray-400');
+    const prefix = isIncome ? '+' : (r.amount > 0 ? '-' : '');
+    const catText = [r.category, r.sub_category].filter(Boolean).join(' / ') || '未分类';
+    const timePart = String(r.time || '').slice(11, 16) || '';
+    const tags = r.tags || [];
+    const media = r.media || [];
+
+    return `
+    <div class="p-3 rounded-xl border border-gray-100 hover:border-emerald-200 bg-gray-50/40 hover:bg-white transition space-y-2">
+        <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    ${timePart ? `<span class="font-mono text-[11px] text-gray-400">${escAaa(timePart)}</span>` : ''}
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs ${isIncome ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-700'}">${escAaa(catText)}</span>
+                </div>
+            </div>
+            <div class="text-right shrink-0">
+                <div class="font-semibold text-sm ${amtClass}">${aaaFmtMoney(r.amount, prefix)}</div>
+                ${r.discount > 0 ? `<div class="text-[10px] text-amber-600">优惠 ${aaaFmtMoney(r.discount)}</div>` : ''}
+            </div>
+        </div>
+        ${r.note ? `<div class="text-xs text-gray-700 break-words leading-relaxed">${escAaa(aaaFmtNote(r.note))}</div>` : ''}
+        ${tags.length ? `
+        <div class="flex flex-wrap gap-1">
+            ${tags.map(t => `<button type="button" data-aaa-tag="${escAaa(t)}" class="px-2 py-0.5 text-[11px] rounded-full bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition">#${escAaa(t)}</button>`).join('')}
+        </div>` : ''}
+        ${media.length ? `
+        <div class="flex items-center gap-1.5 flex-wrap pt-0.5">
+            ${media.slice(0, 5).map((m, idx) => {
+                if (m.kind === 'video') {
+                    return `<button type="button" data-aaa-preview-rec="${r.id}" data-aaa-preview-idx="${idx}" title="${escAaa(m.name || '加密视频')}" class="relative w-11 h-11 rounded-lg bg-gray-900 text-white flex items-center justify-center text-xs hover:ring-2 hover:ring-emerald-400 transition overflow-hidden shrink-0">
+                        <span>🎬</span>
+                        <span class="absolute bottom-0 inset-x-0 bg-black/60 text-[8px] text-center leading-tight">视频</span>
+                    </button>`;
+                }
+                return `<button type="button" data-aaa-preview-rec="${r.id}" data-aaa-preview-idx="${idx}" title="${escAaa(m.name || '加密图片')}" class="w-11 h-11 rounded-lg overflow-hidden border border-gray-200 hover:ring-2 hover:ring-emerald-400 transition shrink-0 bg-gray-50">
+                    <img src="${aaaMediaUrl(m.id)}" loading="lazy" class="w-full h-full object-cover ${__aaaState.masked ? 'blur-sm' : ''}">
+                </button>`;
+            }).join('')}
+            ${media.length > 5 ? `<span class="text-[11px] text-gray-400">+${media.length - 5}</span>` : ''}
+        </div>` : ''}
+        <div class="pt-1.5 border-t border-gray-100 flex items-center justify-between text-[11px]">
+            <div class="text-gray-400 truncate">
+                ${[r.account_out && ('转出:' + r.account_out), r.account_in && ('转入:' + r.account_in), r.member && ('成员:' + r.member)].filter(Boolean).map(escAaa).join(' · ')}
+            </div>
+            <div class="shrink-0 flex items-center gap-1">
+                <button type="button" data-aaa-edit="${r.id}" class="px-2 py-0.5 rounded text-blue-600 hover:bg-blue-50 transition">编辑</button>
+                <button type="button" data-aaa-del="${r.id}" class="px-2 py-0.5 rounded text-rose-500 hover:bg-rose-50 transition">删除</button>
+            </div>
+        </div>
+    </div>`;
 }
 
 function aaaRenderRow(r) {
@@ -359,6 +665,78 @@ function aaaRenderRow(r) {
 }
 
 function aaaBindEvents(byYear) {
+    const viewListBtn = $('#aaaViewList');
+    if (viewListBtn) {
+        viewListBtn.onclick = () => {
+            if (__aaaState.viewMode === 'list') return;
+            __aaaState.viewMode = 'list';
+            aaaRenderView();
+        };
+    }
+    const viewCalBtn = $('#aaaViewCal');
+    if (viewCalBtn) {
+        viewCalBtn.onclick = () => {
+            if (__aaaState.viewMode === 'calendar') return;
+            __aaaState.viewMode = 'calendar';
+            aaaRenderView();
+        };
+    }
+
+    // 月历交互事件
+    const navigateCalMonth = (targetY, targetM, targetDate = '') => {
+        const dt = new Date(targetY, targetM - 1, 1);
+        __aaaState.calYear = dt.getFullYear();
+        __aaaState.calMonth = dt.getMonth() + 1;
+        __aaaState.calSelectedDate = targetDate || '';
+        // 如果当前开启了年份筛选且切到了其他年份，自动取消年份筛选并重新拉取数据，避免看到空月历
+        if (__aaaState.year && String(__aaaState.calYear) !== String(__aaaState.year)) {
+            __aaaState.year = '';
+            __aaaState.page = 1;
+            renderAaaPage();
+            return;
+        }
+        aaaRenderView();
+    };
+
+    const calPrev = $('#aaaCalPrev');
+    if (calPrev) calPrev.onclick = () => navigateCalMonth(__aaaState.calYear, __aaaState.calMonth - 1);
+    const calNext = $('#aaaCalNext');
+    if (calNext) calNext.onclick = () => navigateCalMonth(__aaaState.calYear, __aaaState.calMonth + 1);
+    const calToday = $('#aaaCalToday');
+    if (calToday) {
+        calToday.onclick = () => {
+            const now = new Date();
+            navigateCalMonth(now.getFullYear(), now.getMonth() + 1, aaaTodayStr());
+        };
+    }
+    const calPicker = $('#aaaCalMonthPicker');
+    if (calPicker) {
+        calPicker.onchange = () => {
+            const m = String(calPicker.value || '').match(/^(\d{4})-(\d{2})$/);
+            if (m) navigateCalMonth(Number(m[1]), Number(m[2]));
+        };
+    }
+    const calJumpLatest = $('#aaaCalJumpLatest');
+    if (calJumpLatest) {
+        calJumpLatest.onclick = () => {
+            const ds = calJumpLatest.dataset.date || '';
+            const m = ds.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (m) navigateCalMonth(Number(m[1]), Number(m[2]), ds);
+        };
+    }
+    $$('[data-aaa-cal-date]').forEach(btn => {
+        btn.onclick = () => {
+            __aaaState.calSelectedDate = btn.dataset.aaaCalDate;
+            aaaRenderView();
+        };
+    });
+    const bindAddDay = id => {
+        const btn = $(id);
+        if (btn) btn.onclick = () => openAaaEditorModal(null, btn.dataset.date || '');
+    };
+    bindAddDay('#aaaCalAddDay');
+    bindAddDay('#aaaCalAddDayEmpty');
+
     const maskBtn = $('#aaaBtnMask');
     if (maskBtn) {
         maskBtn.onclick = () => {
@@ -548,11 +926,14 @@ function aaaBindEvents(byYear) {
 
 // ========== 新增 / 编辑账单弹窗（含加密图片/视频上传） ==========
 
-function aaaToDatetimeLocal(str) {
+function aaaToDatetimeLocal(str, defaultDate = '') {
     if (!str) {
         const now = new Date();
         const p = n => String(n).padStart(2, '0');
-        return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}T${p(now.getHours())}:${p(now.getMinutes())}`;
+        const datePart = /^\d{4}-\d{2}-\d{2}$/.test(defaultDate)
+            ? defaultDate
+            : `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+        return `${datePart}T${p(now.getHours())}:${p(now.getMinutes())}`;
     }
     const m = String(str).match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
     if (m) return `${m[1]}T${m[2]}`;
@@ -563,7 +944,7 @@ function aaaFromDatetimeLocal(val) {
     return String(val || '').replace('T', ' ').slice(0, 16);
 }
 
-function openAaaEditorModal(rec) {
+function openAaaEditorModal(rec, defaultDate = '') {
     const isEdit = Boolean(rec && rec.id);
     const filters = (__aaaState.data && __aaaState.data.filters) || { categories: [], sub_categories: [], tags: [] };
     const mediaList = rec && Array.isArray(rec.media) ? rec.media.map(m => ({ ...m })) : [];
@@ -584,7 +965,7 @@ function openAaaEditorModal(rec) {
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">时间</label>
-                        <input id="aaaEdTime" type="datetime-local" value="${escAaa(aaaToDatetimeLocal(rec && rec.time))}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
+                        <input id="aaaEdTime" type="datetime-local" value="${escAaa(aaaToDatetimeLocal(rec && rec.time, defaultDate))}" class="w-full px-3 py-2 border border-gray-200 rounded-xl">
                     </div>
                     <div>
                         <label class="block text-xs text-gray-500 mb-1">收支类型</label>
