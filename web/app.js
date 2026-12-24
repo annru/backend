@@ -10093,6 +10093,30 @@ async function renderEmrStats() {
 
 // ========== 版本更新记录 ==========
 const CHANGELOG = [
+    { date: '2026-12-24', title: '📤 人生系统 v0.5.0：VPS 文件中转站', items: [
+        '📤 侧边栏新增「文件中转」菜单，直接复用 sync.json 的 SSH 免密连接，在 VPS 独立使用 homeserver-transfer 目录，与日常数据同步完全隔离',
+        '📂 支持拖拽文件、弹框多选与 Ctrl+V 粘贴上传，可填写可选备注并自动标记来源电脑；后端流式直传并校验字节完整性，同名自动编号防覆盖',
+        '📥 内置上传队列、实时进度条与速率显示（支持中途取消），支持搜索排序、一键下载（完整支持中文文件名）、批量删除、一键清空与 VPS 剩余空间查看',
+    ]},
+    { date: '2026-12-23', title: '☁️ VPS 跨端同步 + 微信消息汇总 + 木木记账 + 周期简报', items: [
+        '☁️ 新增「VPS 同步」模块（vpssync.exe + 网页端可视化操作）：基于 SSH 免密通道在公司与家里电脑之间增量同步，SQLite 采用 VACUUM INTO 安全快照，具备版本号防覆盖与自动备份，支持网页一键检查 / Push / 自动重启 Pull',
+        '💬 概览区新增「微信消息」中心：双微信局域网只读通知汇总（独立 wechat.db），支持关键词过滤、重点提醒与侧边栏未读角标',
+        '📒 「其他」分组新增「木木记账」深度分析模块：只读同步「日常生活」账本到独立 mumu.db，支持跨年对比、一二级分类下钻、标签榜、全年日历热力图、大额 Top 榜、物品日均成本与会员到期管理，并打通收支统计联动',
+        '📰 「其他」分组新增「周期简报」模块（周报 / 月报存档与指标徽标），配套新增只读 MCP 服务 lifemcp 与简报保存工具 briefing-save（严格白名单隔离私密数据）',
+        '🛠️ 修复网球记录字段透传与年度复盘聚合问题，优化标题展示与多项界面细节',
+    ]},
+    { date: '2026-12-21', title: '🎬 网球视频高光分析与智能剪辑升级', items: [
+        '🎬 「专题管理 → 网球视频」升级音频与画面节奏分析，支持自动识别高光回合与一键智能剪辑导出',
+        '🤖 支持调用多模态 AI 模型对网球高光回合进行动作拆解与教练点评，生成可复查的问答与分析报告',
+        '🚀 start.bat 升级自动编译逻辑：检测到 Go 源码或前端更新时自动重新编译 homeserver.exe 再启动',
+    ]},
+    { date: '2026-12-20', title: '📚 阅读与影音 + 计划与待办 + 加密账单 + 本机模块显隐', items: [
+        '📚 侧边栏新增「阅读与影音」分组（阅读 / 影音双子模块，独立 library.db），支持豆瓣 CSV/JSON 导入、RSS 同步与封面本地缓存',
+        '✅ 侧边栏新增「计划与待办」分组（待办清单 / 待办日历 / 完成统计，独立 todo.db），支持 Todo 清单 .xls / CSV / JSON 导入',
+        '🔐 「其他」分组新增「啊啊啊」私密加密账单模块：记录字段与图片/视频全部以 AES-256-GCM 加密落盘至 storage/aaa/，支持 Excel 导入与一键隐私脱敏',
+        '🙈 新增 config.json 的 hidden_modules 本机模块显隐热更新：按电脑定制隐藏指定模块（改配置刷新网页即生效，前后端同步屏蔽）',
+        '🖼️ 新增服务端通用图片缩略图缓存与饮食/网球图片旋转等体验优化',
+    ]},
     { date: '2026-12-18', title: '🧩 人生系统 v0.4.0：收支统计 + 年度复盘', items: [
         '🧩 侧边栏新增「其他」分组，下设「💰 收支统计」与「✨ 年度复盘」两大网页端模块（独立 finance.db / review.db，不影响手机端同步）',
         '💰 收支统计支持月度/年度双维度与 ECharts 可视化：工资支持多笔入账、对应工资年月、发放日展示及公司标签；投资按「天天基金 / 东方财富」分列并支持负收益；贷款利息按「浦发银行 / 招商银行」支持逐笔记录余额、还本金、利息、还款日与提前还款',
@@ -10101,12 +10125,13 @@ const CHANGELOG = [
         '📦 收支统计支持独立 JSON（合并/覆盖 + 预览）与 CSV 导入导出，方便公司与家里电脑跨端手动同步',
         '✨ 全站「年度复盘」自动聚合 8 大模块实时数据，支持随数据更新持续迭代复盘（版本差异追踪）、手写年度感悟与关键词、Markdown 导出及可选 AI 总结',
     ]},
-    { date: '2026-12-16', title: '📔 新增「我的日记」功能模块', items: [
+    { date: '2026-12-16', title: '📔 新增「我的日记」与「🤝 人际关系」模块', items: [
         '📔 侧边栏新增「我的日记」一级分组，与健康饮食日志、网球日志等并列，含日记列表 / 日记日历 / 标签管理 / 日记统计',
         '✍️ 支持写日记与编辑：日期、心情、天气（一键获取当前天气）、地点、自定义标签、多图上传/粘贴/拖拽、置顶与收藏、实时字数统计与 Ctrl+S 快捷保存',
         '📅 新增日记日历视图：按月展示每日心情与记录数量，点击任意日期可查看当日日记或一键补写',
         '📊 新增日记统计与导出：累计篇数/字数/连续写作天数、ECharts 月度写作趋势与心情分布图、往年今日回忆，支持一键导出 Markdown / JSON',
-        '💾 后端独立 SQLite 库 diary.db 与图片存储 storage/diary/media/，不影响手机端同步数据',
+        '🤝 侧边栏新增「人际关系」一级分组（独立 relations.db），含人物档案、亲密度分级、圈层分类、来往记录与关系洞察图表',
+        '💾 后端独立 SQLite 库 diary.db / relations.db 与媒体存储目录，不影响手机端同步数据',
     ]},
     { date: '2026-12-13', title: '🧭 人生系统 v0.3.0', items: [
         '🧭 网页正式更名「人生系统」：浏览器标题、侧边栏、页脚同步更新',
@@ -10179,7 +10204,7 @@ function renderChangelogPage() {
     view.innerHTML = `
     <div class="mb-6">
         <h1 class="text-2xl font-bold text-gray-800">📦 更新记录</h1>
-        <p class="text-gray-400 text-sm mt-1">人生系统 v0.4.0 · 个人数据中心 · 持续迭代中</p>
+        <p class="text-gray-400 text-sm mt-1">人生系统 v0.5.0 · 个人数据中心 · 持续迭代中</p>
     </div>
     <div class="space-y-5">
         ${CHANGELOG.map((v, idx) => `
@@ -10187,7 +10212,7 @@ function renderChangelogPage() {
             <div class="flex items-center gap-3 mb-3">
                 <span class="w-2 h-2 rounded-full ${idx === 0 ? 'bg-green-500 animate-pulse' : 'bg-gray-300'}"></span>
                 <span class="text-xs text-gray-400">${v.date}</span>
-                ${idx === 0 ? '<span class="bg-green-100 text-green-700 text-[10px] px-2 py-0.5 rounded-full font-medium">今日</span>' : ''}
+                ${idx === 0 ? '<span class="bg-green-100 text-green-700 text-[10px] px-2 py-0.5 rounded-full font-medium">最新</span>' : ''}
                 <span class="text-base font-semibold text-gray-800 ml-auto">${v.title}</span>
             </div>
             <ul class="space-y-1.5 pl-5 border-l-2 border-gray-100">

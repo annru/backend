@@ -137,7 +137,7 @@ func main() {
 		hidden, _ := hiddenStore.get()
 		writeJSON(w, 200, map[string]any{
 			"status":         "ok",
-			"version":        "0.4.0",
+			"version":        "0.5.0",
 			"tennisRoot":     cfg.TennisVideoRoot,
 			"hidden_modules": hidden,
 		})
@@ -303,7 +303,7 @@ func main() {
 
 	addr := ":" + cfg.Port
 	url := "http://localhost:" + cfg.Port
-	log.Printf("HomeServer v0.4.0 listening on %s", addr)
+	log.Printf("HomeServer v0.5.0 listening on %s", addr)
 	log.Printf("  网页端  → %s", url)
 	log.Printf("  STORAGE_ROOT      = %s", cfg.StorageRoot)
 	log.Printf("  TENNIS_VIDEO_ROOT = %s", cfg.TennisVideoRoot)
