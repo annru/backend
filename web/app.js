@@ -289,6 +289,7 @@ async function route() {
             if (sub === 'aaa') return await renderAaaPage();
             if (sub === 'finance' || !sub) return await renderFinancePage();
         }
+        if (page === 'transfer') return await renderTransferPage();
         if (page === 'vpssync') return await renderVpsSyncPage();
         if (page === 'wechat') return await renderWeChatPage();
         if (page === 'changelog') return await renderChangelogPage();

@@ -221,6 +221,7 @@ func main() {
 
 	// 各项目 API
 	registerVPSSyncRoutes(mux, cfg)
+	registerTransferRoutes(mux, cfg)
 	diet.Register(mux, dietDB, filepath.Join(cfg.StorageRoot, "healthydietlog"))
 	tennis.SetAIConfig(tennis.AIConfig{
 		BaseURL:        cfg.OpenAIBaseURL,
@@ -710,6 +711,8 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"other-aaa":     {"/api/aaa/"},
 		"微信消息":          {"/api/wechat/"},
 		"wechat":        {"/api/wechat/"},
+		"文件中转":          {"/api/transfer/"},
+		"transfer":      {"/api/transfer/"},
 	}
 	seen := map[string]bool{}
 	var out []string
