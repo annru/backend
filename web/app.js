@@ -2682,30 +2682,47 @@ async function renderShops() {
     const shops = await api('GET','/api/diet/shops');
     const view = $('#view');
     view.innerHTML = `
-    <div class="flex items-center justify-between mb-6">
-        <h1 class="text-2xl font-bold">🏪 商家管理</h1>
-        <button id="_addShop" class="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90">+ 新增商家</button>
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div class="flex items-center gap-3">
+            <h1 class="text-2xl font-bold">🏪 商家管理</h1>
+            <span class="text-xs px-2.5 py-1 rounded-full bg-gray-100 text-gray-500">共 ${shops.length} 家</span>
+        </div>
+        <button id="_addShop" class="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90 cursor-pointer">+ 新增商家</button>
     </div>
-    <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        ${shops.length === 0 ? '<div class="text-center text-gray-400 py-10">暂无商家</div>' : `
-        <div class="space-y-3">
-            ${shops.map(s => `
-            <div class="shop-card flex items-center gap-3 p-3 border border-gray-100 rounded-xl hover:border-emerald-300 hover:bg-gray-50 transition cursor-pointer" data-id="${s.id}" title="查看该商家的饮食记录">
-                ${imageThumbHtml(s.imageUris||'', 'shrink-0', 56)}
-                <div class="flex-1 min-w-0">
-                    <div class="font-medium text-gray-800">${s.name}${s.branch ? ` · <span class="text-gray-400 text-sm">${s.branch}</span>` : ''}</div>
-                    <div class="text-xs text-gray-500 mt-0.5 flex items-center gap-2">
-                        <span class="badge bg-primary/10 text-primary">去过 ${s.visitCount} 次</span>
-                        ${s.address ? `<span class="text-gray-400 truncate">📍 ${s.address}</span>` : ''}
+    ${shops.length === 0 ? '<div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-12 text-center text-gray-400">暂无商家</div>' : `
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        ${shops.map(s => {
+            const coverUrl = primaryImage(s.imageUris || '');
+            return `
+            <div class="shop-card group bg-white rounded-2xl shadow-sm border border-gray-100 hover:border-emerald-300 hover:shadow-md transition overflow-hidden cursor-pointer flex flex-col" data-id="${s.id}" title="查看该商家的饮食记录">
+                <div class="relative h-36 bg-gradient-to-br from-emerald-50 via-teal-50 to-gray-50 overflow-hidden shrink-0">
+                    ${coverUrl
+                        ? `<img src="${coverUrl}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">`
+                        : `<div class="w-full h-full flex items-center justify-center text-4xl text-emerald-300/80">🏪</div>`
+                    }
+                    <div class="absolute top-2.5 left-2.5">
+                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-white/90 backdrop-blur text-emerald-700 shadow-sm">去过 ${s.visitCount} 次</span>
+                    </div>
+                    <div class="absolute top-2.5 right-2.5 flex gap-1 opacity-0 group-hover:opacity-100 transition">
+                        <button data-sedit="${s.id}" class="w-7 h-7 rounded-full bg-white/90 backdrop-blur text-gray-600 hover:text-emerald-600 shadow-sm flex items-center justify-center text-xs cursor-pointer" title="编辑">✏️</button>
+                        <button data-sdel="${s.id}" class="w-7 h-7 rounded-full bg-white/90 backdrop-blur text-gray-600 hover:text-red-500 shadow-sm flex items-center justify-center text-xs cursor-pointer" title="删除">🗑️</button>
                     </div>
                 </div>
-                <div class="flex gap-1 opacity-0 hover:opacity-100 transition">
-                    <button data-sedit="${s.id}" class="text-gray-400 hover:text-emerald-500 p-1" title="编辑">✏️</button>
-                    <button data-sdel="${s.id}" class="text-gray-400 hover:text-red-500 p-1" title="删除">🗑️</button>
+                <div class="p-4 flex-1 flex flex-col justify-between gap-2">
+                    <div>
+                        <div class="font-semibold text-gray-800 text-base truncate">${s.name}</div>
+                        ${s.branch ? `<div class="text-xs text-emerald-600 mt-0.5 truncate">🏬 ${s.branch}</div>` : ''}
+                        ${s.address ? `<div class="text-xs text-gray-400 mt-1.5 line-clamp-1">📍 ${s.address}</div>` : ''}
+                        ${s.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">📝 ${s.note}</div>` : ''}
+                    </div>
+                    <div class="pt-2 border-t border-gray-50 flex items-center justify-between text-[11px] text-gray-400">
+                        <span>点击查看饮食记录</span>
+                        <span class="group-hover:text-emerald-600 group-hover:translate-x-0.5 transition">→</span>
+                    </div>
                 </div>
-            </div>`).join('')}
-        </div>`}
-    </div>`;
+            </div>`;
+        }).join('')}
+    </div>`}`;
     $('#_addShop').onclick = () => openShopForm(null, renderShops);
     // 点击商家 → 该商家的饮食记录
     $$('.shop-card').forEach(el => {
