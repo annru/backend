@@ -2763,34 +2763,33 @@ async function renderShops() {
         <button id="_addShop" class="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90 cursor-pointer">+ 新增商家</button>
     </div>
     ${shops.length === 0 ? '<div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-12 text-center text-gray-400">暂无商家</div>' : `
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
         ${shops.map(s => {
             const coverUrl = primaryImage(s.imageUris || '');
             return `
-            <div class="shop-card group bg-white rounded-2xl shadow-sm border border-gray-100 hover:border-emerald-300 hover:shadow-md transition overflow-hidden cursor-pointer flex flex-col" data-id="${s.id}" title="查看该商家的饮食记录">
-                <div class="relative h-36 bg-gradient-to-br from-emerald-50 via-teal-50 to-gray-50 overflow-hidden shrink-0">
+            <div class="shop-card group bg-white rounded-xl shadow-sm border border-gray-100 hover:border-emerald-300 hover:shadow-md transition overflow-hidden cursor-pointer flex flex-col" data-id="${s.id}" title="查看该商家的饮食记录">
+                <div class="relative h-24 bg-gradient-to-br from-emerald-50 via-teal-50 to-gray-50 overflow-hidden shrink-0">
                     ${coverUrl
                         ? `<img src="${coverUrl}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">`
-                        : `<div class="w-full h-full flex items-center justify-center text-4xl text-emerald-300/80">🏪</div>`
+                        : `<div class="w-full h-full flex items-center justify-center text-2xl text-emerald-300/80">🏪</div>`
                     }
-                    <div class="absolute top-2.5 left-2.5">
-                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-white/90 backdrop-blur text-emerald-700 shadow-sm">去过 ${s.visitCount} 次</span>
+                    <div class="absolute top-1.5 left-1.5">
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/90 backdrop-blur text-emerald-700 shadow-sm">去过 ${s.visitCount} 次</span>
                     </div>
-                    <div class="absolute top-2.5 right-2.5 flex gap-1 opacity-0 group-hover:opacity-100 transition">
-                        <button data-sedit="${s.id}" class="w-7 h-7 rounded-full bg-white/90 backdrop-blur text-gray-600 hover:text-emerald-600 shadow-sm flex items-center justify-center text-xs cursor-pointer" title="编辑">✏️</button>
-                        <button data-sdel="${s.id}" class="w-7 h-7 rounded-full bg-white/90 backdrop-blur text-gray-600 hover:text-red-500 shadow-sm flex items-center justify-center text-xs cursor-pointer" title="删除">🗑️</button>
+                    <div class="absolute top-1.5 right-1.5 flex gap-1 opacity-0 group-hover:opacity-100 transition">
+                        <button data-sedit="${s.id}" class="w-6 h-6 rounded-full bg-white/90 backdrop-blur text-gray-600 hover:text-emerald-600 shadow-sm flex items-center justify-center text-[11px] cursor-pointer" title="编辑">✏️</button>
+                        <button data-sdel="${s.id}" class="w-6 h-6 rounded-full bg-white/90 backdrop-blur text-gray-600 hover:text-red-500 shadow-sm flex items-center justify-center text-[11px] cursor-pointer" title="删除">🗑️</button>
                     </div>
                 </div>
-                <div class="p-4 flex-1 flex flex-col justify-between gap-2">
+                <div class="px-3 py-2 flex-1 flex flex-col justify-between">
                     <div>
-                        <div class="font-semibold text-gray-800 text-base truncate">${s.name}</div>
-                        ${s.branch ? `<div class="text-xs text-emerald-600 mt-0.5 truncate">🏬 ${s.branch}</div>` : ''}
-                        ${s.address ? `<div class="text-xs text-gray-400 mt-1.5 line-clamp-1">📍 ${s.address}</div>` : ''}
-                        ${s.note ? `<div class="text-xs text-gray-500 mt-1 line-clamp-2">📝 ${s.note}</div>` : ''}
-                    </div>
-                    <div class="pt-2 border-t border-gray-50 flex items-center justify-between text-[11px] text-gray-400">
-                        <span>点击查看饮食记录</span>
-                        <span class="group-hover:text-emerald-600 group-hover:translate-x-0.5 transition">→</span>
+                        <div class="flex items-center justify-between gap-1">
+                            <div class="font-semibold text-gray-800 text-sm truncate">${s.name}</div>
+                            <span class="text-xs text-gray-300 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition shrink-0">→</span>
+                        </div>
+                        ${s.branch ? `<div class="text-[11px] text-emerald-600 mt-0.5 truncate">🏬 ${s.branch}</div>` : ''}
+                        ${s.address ? `<div class="text-[11px] text-gray-400 mt-0.5 line-clamp-1">📍 ${s.address}</div>` : ''}
+                        ${s.note ? `<div class="text-[11px] text-gray-500 mt-0.5 line-clamp-1">📝 ${s.note}</div>` : ''}
                     </div>
                 </div>
             </div>`;
