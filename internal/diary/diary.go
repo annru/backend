@@ -96,6 +96,7 @@ func Register(mux *http.ServeMux, db *sql.DB, storageRoot string) {
 
 	mux.HandleFunc("/api/diary/entries", entriesHandler(db))
 	mux.HandleFunc("/api/diary/entries/", entryOneHandler(db, storageRoot))
+	registerIdeaRoutes(mux, db)
 	mux.HandleFunc("/api/diary/tags", tagsHandler(db))
 	mux.HandleFunc("/api/diary/tags/", tagOneHandler(db))
 	mux.HandleFunc("/api/diary/media/upload", mediaUploadHandler(storageRoot))
@@ -148,6 +149,7 @@ func InitSchema(db *sql.DB) {
 	}
 
 	ensureDiaryColumns(db)
+	initIdeasSchema(db)
 	seedDefaultTags(db)
 }
 

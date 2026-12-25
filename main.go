@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"homeserver/internal/aaa"
+	"homeserver/internal/bus"
 	"homeserver/internal/db"
 	"homeserver/internal/diary"
 	"homeserver/internal/diet"
@@ -118,6 +119,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open radar db: %v", err)
 	}
+	// 公交实时提醒模块：仪表盘早高峰班车倒计时与强提醒
+	busDB, err := db.Open(filepath.Join(cfg.StorageRoot, "bus.db"))
+	if err != nil {
+		log.Fatalf("open bus db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -132,6 +138,7 @@ func main() {
 	defer wechatDB.Close()
 	defer investDB.Close()
 	defer radarDB.Close()
+	defer busDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -271,6 +278,7 @@ func main() {
 		Model:          cfg.OpenAIModel,
 		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
 	})
+	bus.Register(mux, busDB)
 	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
 	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
 	// backend 同级目录（用于发现木木导出的 mumu* 文件）

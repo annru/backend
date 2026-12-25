@@ -1708,3 +1708,269 @@ async function renderDiaryStats() {
         });
     }
 }
+
+// ========== 💡 零碎想法（快速捕捉灵感与碎片念头） ==========
+const _ideaState = {
+    q: '',
+    tag: '',
+    pinnedOnly: false,
+    archived: false,
+    ideas: [],
+    tags: [],
+};
+
+function fmtIdeaTime(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function parseIdeaTagsInput(str) {
+    return String(str || '')
+        .split(/[\s,，;；]+/)
+        .map(s => s.replace(/^#+/, '').trim())
+        .filter(Boolean);
+}
+
+async function renderDiaryIdeas() {
+    cleanupDiaryEditorShortcuts();
+    const view = $('#view');
+
+    async function fetchIdeas() {
+        const params = new URLSearchParams();
+        if (_ideaState.q.trim()) params.set('q', _ideaState.q.trim());
+        if (_ideaState.tag) params.set('tag', _ideaState.tag);
+        if (_ideaState.pinnedOnly) params.set('pinned', '1');
+        if (_ideaState.archived) params.set('archived', '1');
+        const res = await api('GET', '/api/diary/ideas?' + params.toString());
+        _ideaState.ideas = res.ideas || [];
+        _ideaState.tags = res.tags || [];
+    }
+
+    function openEditIdeaModal(idea) {
+        const root = $('#modalRoot');
+        root.innerHTML = `
+        <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" id="ideaModalBg">
+            <div class="bg-white rounded-2xl shadow-xl max-w-lg w-full p-5 border border-gray-100">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-base font-bold text-gray-800">✏️ 编辑想法</h3>
+                    <button type="button" id="ideaModalClose" class="text-gray-400 hover:text-gray-600 text-xl leading-none cursor-pointer">&times;</button>
+                </div>
+                <textarea id="ideaEditContent" rows="5" class="w-full px-3 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500">${escDiary(idea.content)}</textarea>
+                <div class="mt-3">
+                    <label class="block text-xs text-gray-500 mb-1">标签（空格或逗号分隔）</label>
+                    <input id="ideaEditTags" type="text" value="${escDiary((idea.tags || []).join(' '))}" placeholder="如：灵感 产品 生活" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:border-emerald-500">
+                </div>
+                <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-gray-100">
+                    <button type="button" id="ideaEditCancel" class="px-4 py-1.5 text-sm text-gray-600 hover:bg-gray-100 rounded-lg cursor-pointer">取消</button>
+                    <button type="button" id="ideaEditSave" class="px-4 py-1.5 text-sm bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium cursor-pointer">保存</button>
+                </div>
+            </div>
+        </div>`;
+        const close = () => { root.innerHTML = ''; };
+        $('#ideaModalClose').onclick = close;
+        $('#ideaEditCancel').onclick = close;
+        $('#ideaModalBg').onclick = (e) => { if (e.target.id === 'ideaModalBg') close(); };
+        $('#ideaEditSave').onclick = async () => {
+            const content = ($('#ideaEditContent').value || '').trim();
+            if (!content) return alert('内容不能为空');
+            const tags = parseIdeaTagsInput($('#ideaEditTags').value);
+            await api('PUT', '/api/diary/ideas/' + idea.id, { content, tags, has_tags: true });
+            close();
+            await fetchIdeas();
+            draw();
+        };
+    }
+
+    function draw() {
+        const presetTags = ['灵感', '产品', '工作', '阅读', '生活', '待探索'];
+        view.innerHTML = `
+        <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h1 class="text-2xl font-bold text-gray-800 flex items-center gap-2"><span>💡</span><span>零碎想法</span></h1>
+                    <p class="text-xs text-gray-400 mt-1">随时记下突发灵感与碎片念头，无需标题与格式（Ctrl + Enter 快速发送）</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button type="button" id="ideaArchiveToggle" class="px-3 py-1.5 rounded-xl text-xs border ${_ideaState.archived ? 'bg-amber-50 border-amber-200 text-amber-700 font-medium' : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'} cursor-pointer">
+                        ${_ideaState.archived ? '📦 查看进行中' : '📦 查看已归档'}
+                    </button>
+                    <a href="#/diary" class="px-3 py-1.5 rounded-xl text-xs border border-gray-200 bg-white text-gray-600 hover:bg-gray-50">📝 返回日记列表</a>
+                </div>
+            </div>
+
+            <!-- 快速记录区 -->
+            <div class="bg-white rounded-2xl shadow-sm border border-emerald-100 p-4 space-y-3">
+                <textarea id="ideaQuickInput" rows="3" placeholder="此刻想到了什么？写下你的灵感、金句或点子..." class="w-full px-3.5 py-2.5 bg-gray-50 focus:bg-white border border-gray-200 rounded-xl text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500 resize-y"></textarea>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+                        <input id="ideaQuickTags" type="text" placeholder="#标签（空格分隔，可选）" class="px-3 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs w-48 focus:bg-white focus:outline-none focus:border-emerald-500">
+                        <div class="flex flex-wrap items-center gap-1">
+                            ${presetTags.map(t => `<button type="button" data-preset-tag="${t}" class="idea-preset-tag px-2 py-0.5 rounded-full text-[11px] bg-gray-100 hover:bg-emerald-50 text-gray-600 hover:text-emerald-700 cursor-pointer">#${t}</button>`).join('')}
+                        </div>
+                    </div>
+                    <button type="button" id="ideaSubmitBtn" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium shadow-sm cursor-pointer">
+                        💡 记录想法
+                    </button>
+                </div>
+            </div>
+
+            <!-- 搜索与标签筛选 -->
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-2.5">
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="relative flex-1 min-w-[200px]">
+                        <input id="ideaSearchInput" type="text" value="${escDiary(_ideaState.q)}" placeholder="搜索想法内容或标签..." class="w-full pl-8 pr-3 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:bg-white focus:outline-none focus:border-emerald-500">
+                        <span class="absolute left-2.5 top-1.5 text-gray-400 text-sm">🔍</span>
+                    </div>
+                    <button type="button" id="ideaPinFilter" class="chip ${_ideaState.pinnedOnly ? 'chip-active' : 'chip-normal'}">📌 只看置顶</button>
+                    ${_ideaState.tag || _ideaState.q || _ideaState.pinnedOnly ? `<button type="button" id="ideaClearFilter" class="text-xs text-gray-400 hover:text-gray-600 px-2 cursor-pointer">重置筛选</button>` : ''}
+                </div>
+                ${_ideaState.tags.length ? `
+                <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-50">
+                    <span class="text-xs text-gray-400 mr-1">标签：</span>
+                    <button type="button" data-filter-tag="" class="idea-tag-chip chip ${!_ideaState.tag ? 'chip-active' : 'chip-normal'}">全部</button>
+                    ${_ideaState.tags.map(t => `
+                        <button type="button" data-filter-tag="${escDiary(t.name)}" class="idea-tag-chip chip ${_ideaState.tag === t.name ? 'chip-active' : 'chip-normal'}">#${escDiary(t.name)} <span class="ml-1 opacity-60">${t.count}</span></button>
+                    `).join('')}
+                </div>` : ''}
+            </div>
+
+            <!-- 想法卡片列表 -->
+            ${_ideaState.ideas.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400 text-sm">
+                    ${_ideaState.archived ? '暂无已归档的想法' : '还没有零碎想法，在上方输入框记下第一条灵感吧 💡'}
+                </div>
+            ` : `
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    ${_ideaState.ideas.map(it => `
+                        <div class="bg-white rounded-2xl border ${it.is_pinned ? 'border-amber-300 bg-amber-50/20' : 'border-gray-100'} p-4 shadow-sm hover:shadow-md transition flex flex-col justify-between gap-3">
+                            <div>
+                                <div class="flex items-center justify-between gap-2 mb-2 text-[11px] text-gray-400">
+                                    <span class="flex items-center gap-1.5">
+                                        ${it.is_pinned ? '<span class="text-amber-500 font-medium">📌 置顶</span>' : ''}
+                                        <span>${fmtIdeaTime(it.created_at)}</span>
+                                    </span>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" data-idea-pin="${it.id}" title="${it.is_pinned ? '取消置顶' : '置顶'}" class="p-1 rounded hover:bg-gray-100 cursor-pointer ${it.is_pinned ? 'text-amber-500' : 'text-gray-400'}">📌</button>
+                                        <button type="button" data-idea-edit="${it.id}" title="编辑" class="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-emerald-600 cursor-pointer">✏️</button>
+                                        <button type="button" data-idea-arch="${it.id}" title="${it.is_archived ? '恢复' : '归档'}" class="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-amber-600 cursor-pointer">${it.is_archived ? '♻️' : '📦'}</button>
+                                        <button type="button" data-idea-del="${it.id}" title="删除" class="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-rose-600 cursor-pointer">🗑️</button>
+                                    </div>
+                                </div>
+                                <div class="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed break-words">${escDiary(it.content)}</div>
+                            </div>
+                            ${(it.tags && it.tags.length) ? `
+                            <div class="flex flex-wrap gap-1.5 pt-2 border-t border-gray-50">
+                                ${it.tags.map(tg => `<button type="button" data-filter-tag="${escDiary(tg)}" class="idea-tag-chip px-2 py-0.5 rounded-full text-[11px] bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer">#${escDiary(tg)}</button>`).join('')}
+                            </div>` : ''}
+                        </div>
+                    `).join('')}
+                </div>
+            `}
+        </div>`;
+
+        const submitIdea = async () => {
+            const input = $('#ideaQuickInput');
+            const content = (input?.value || '').trim();
+            if (!content) return input?.focus();
+            const tags = parseIdeaTagsInput($('#ideaQuickTags')?.value);
+            await api('POST', '/api/diary/ideas', { content, tags });
+            await fetchIdeas();
+            draw();
+            $('#ideaQuickInput')?.focus();
+        };
+
+        $('#ideaSubmitBtn')?.addEventListener('click', submitIdea);
+        $('#ideaQuickInput')?.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                submitIdea();
+            }
+        });
+
+        $$('.idea-preset-tag').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const inp = $('#ideaQuickTags');
+                const cur = parseIdeaTagsInput(inp.value);
+                const t = btn.dataset.presetTag;
+                if (!cur.includes(t)) cur.push(t);
+                inp.value = cur.join(' ');
+            });
+        });
+
+        let searchTimer = null;
+        $('#ideaSearchInput')?.addEventListener('input', (e) => {
+            _ideaState.q = e.target.value;
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(async () => { await fetchIdeas(); draw(); }, 250);
+        });
+        $('#ideaPinFilter')?.addEventListener('click', async () => {
+            _ideaState.pinnedOnly = !_ideaState.pinnedOnly;
+            await fetchIdeas();
+            draw();
+        });
+        $('#ideaArchiveToggle')?.addEventListener('click', async () => {
+            _ideaState.archived = !_ideaState.archived;
+            await fetchIdeas();
+            draw();
+        });
+        $('#ideaClearFilter')?.addEventListener('click', async () => {
+            _ideaState.q = '';
+            _ideaState.tag = '';
+            _ideaState.pinnedOnly = false;
+            await fetchIdeas();
+            draw();
+        });
+
+        $$('.idea-tag-chip').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                _ideaState.tag = btn.dataset.filterTag || '';
+                await fetchIdeas();
+                draw();
+            });
+        });
+
+        $$('[data-idea-pin]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const id = Number(btn.dataset.ideaPin);
+                const it = _ideaState.ideas.find(x => x.id === id);
+                if (!it) return;
+                await api('PUT', '/api/diary/ideas/' + id, { is_pinned: !it.is_pinned });
+                await fetchIdeas();
+                draw();
+            });
+        });
+
+        $$('[data-idea-edit]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const id = Number(btn.dataset.ideaEdit);
+                const it = _ideaState.ideas.find(x => x.id === id);
+                if (it) openEditIdeaModal(it);
+            });
+        });
+
+        $$('[data-idea-arch]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const id = Number(btn.dataset.ideaArch);
+                const it = _ideaState.ideas.find(x => x.id === id);
+                if (!it) return;
+                await api('PUT', '/api/diary/ideas/' + id, { is_archived: !it.is_archived });
+                await fetchIdeas();
+                draw();
+            });
+        });
+
+        $$('[data-idea-del]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                if (!(await confirmDialog('确定删除这条想法吗？', '删除', true))) return;
+                await api('DELETE', '/api/diary/ideas/' + btn.dataset.ideaDel);
+                await fetchIdeas();
+                draw();
+            });
+        });
+    }
+
+    await fetchIdeas();
+    draw();
+}

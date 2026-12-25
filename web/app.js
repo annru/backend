@@ -178,12 +178,12 @@ async function route() {
     let key = parts[0] || 'diet';          // 默认只取第一级
     if (parts.length >= 2) key = parts.slice(0, 2).join('-'); // 两级拼接
     if (key === 'tennis-coach-analysis') key = 'tennis-stats';
-    const active = $(`.sidebar-item[data-route="${key}"]`);
+    const active = $(`#sidebar-scroll .sidebar-item[data-route="${key}"]:not([data-recent-item])`);
     if (active) {
         active.classList.add('active');
     } else {
         // 子页面（detail/edit）没有对应菜单项，高亮父级
-        const parent = $(`.sidebar-item[data-route="${parts[0]}"]`);
+        const parent = $(`#sidebar-scroll .sidebar-item[data-route="${parts[0]}"]:not([data-recent-item])`);
         if (parent) parent.classList.add('active');
     }
 
@@ -193,6 +193,7 @@ async function route() {
         location.hash = '#/home';
         return;
     }
+    recordRecentNav(active || $(`#sidebar-scroll .sidebar-item[data-route="${parts[0]}"]:not([data-recent-item])`), key);
     // 所有页面统一采用宽屏容器（max-w-[1760px]，定义在 index.html #view 上）
     // 离开来源模块后清除仪表盘来源标记
     if (window.__dashboardFrom && window.__dashboardFrom !== page) window.__dashboardFrom = '';
@@ -248,6 +249,7 @@ async function route() {
             return await renderEmrPatients();
         }
         if (page === 'diary') {
+            if (sub === 'ideas') return await renderDiaryIdeas();
             if (sub === 'calendar') return await renderDiaryCalendar();
             if (sub === 'tags') return await renderDiaryTags();
             if (sub === 'stats') return await renderDiaryStats();
@@ -358,6 +360,67 @@ async function route() {
     collapseBtn?.addEventListener('click', () => setDrawer(true));
     expandBtn?.addEventListener('click', () => setDrawer(false));
 })();
+
+// ========== 🕒 最近浏览（最多保留 6 个子标题） ==========
+const RECENT_NAV_KEY = 'homeserver_recent_routes_v1';
+const RECENT_NAV_MAX = 6;
+
+function loadRecentNav() {
+    try {
+        const arr = JSON.parse(localStorage.getItem(RECENT_NAV_KEY) || '[]');
+        return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+function renderRecentNav(activeRoute) {
+    const box = document.getElementById('recent-nav-items');
+    if (!box) return;
+    const list = loadRecentNav().filter(it => {
+        if (!it || !it.route) return false;
+        const orig = document.querySelector(`#sidebar-scroll .sidebar-item[data-route="${it.route}"]:not([data-recent-item])`);
+        return !orig || !orig.closest('.hidden');
+    }).slice(0, RECENT_NAV_MAX);
+
+    if (list.length === 0) {
+        box.innerHTML = '<div class="px-3 py-1.5 text-xs text-gray-400">暂无浏览记录</div>';
+        return;
+    }
+    const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    box.innerHTML = list.map(it => {
+        const isActive = activeRoute && it.route === activeRoute;
+        return `<a href="${escHtml(it.href)}" data-recent-item="1" data-route="${escHtml(it.route)}" class="sidebar-item ${isActive ? 'active' : ''} flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm"><span>${escHtml(it.icon || '📄')}</span><span class="truncate">${escHtml(it.label)}</span></a>`;
+    }).join('');
+}
+
+function recordRecentNav(el, activeKey) {
+    if (!el) {
+        renderRecentNav(activeKey);
+        return;
+    }
+    const routeKey = el.dataset.route || '';
+    const href = el.getAttribute('href') || '';
+    const spans = el.querySelectorAll('span');
+    const icon = spans[0] ? spans[0].textContent.trim() : '📄';
+    const label = spans[1] ? spans[1].textContent.trim() : el.textContent.trim();
+    if (!routeKey || !href || !label) {
+        renderRecentNav(activeKey);
+        return;
+    }
+    const next = [
+        { route: routeKey, href, icon, label },
+        ...loadRecentNav().filter(it => it && it.route !== routeKey),
+    ].slice(0, RECENT_NAV_MAX);
+    try { localStorage.setItem(RECENT_NAV_KEY, JSON.stringify(next)); } catch (_) {}
+    renderRecentNav(routeKey);
+}
+
+renderRecentNav('');
+
+document.getElementById('recent-nav-items')?.addEventListener('click', (e) => {
+    if (e.target.closest('.sidebar-item')) window.__dashboardFrom = '';
+});
 
 // 从侧边栏进入时不显示“返回仪表盘”
 $$('.sidebar-item').forEach(a => a.addEventListener('click', () => {
@@ -1208,7 +1271,7 @@ async function refreshDashboardInBg() {
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
     const hideWechat = isRouteHidden('wechat', '');
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary] = await Promise.all([
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/records').catch(() => []),
@@ -1219,11 +1282,12 @@ async function refreshDashboardInBg() {
         hideDiary ? Promise.resolve([]) : api('GET','/api/diary/entries').catch(() => []),
         hideDiet ? Promise.resolve([]) : api('GET','/api/diet/ingredients').catch(() => []),
         hideWechat ? Promise.resolve(null) : api('GET','/api/wechat/summary').catch(() => null),
+        api('GET','/api/bus/status').catch(() => null),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus }) {
     const hideTennis = isModuleGroupHidden('tennis');
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
@@ -1268,6 +1332,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         ? `<div id="dashboard-wechat-slot">${window.renderWeChatDashboardCard(wechatSummary)}</div>`
         : '';
 
+    const busHtml = (typeof window.renderBusDashboardCard === 'function')
+        ? `<div id="dashboard-bus-slot">${window.renderBusDashboardCard(busStatus)}</div>`
+        : '';
+
     view.innerHTML = `
     <!-- 顶部欢迎 -->
     <div class="mb-6">
@@ -1278,6 +1346,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <!-- 左列 2 个 -->
         <div class="space-y-5 lg:col-span-2">
+            ${busHtml}
             ${weatherHtml}
             <div>${tennisCards}${memoriesHtml}</div>
         </div>
@@ -1294,6 +1363,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const wxDashSlot = document.getElementById('dashboard-wechat-slot');
     if (wxDashSlot && typeof window.bindDashboardWeChatEvents === 'function') {
         window.bindDashboardWeChatEvents(wxDashSlot);
+    }
+    const busDashSlot = document.getElementById('dashboard-bus-slot');
+    if (busDashSlot && typeof window.bindDashboardBusEvents === 'function') {
+        window.bindDashboardBusEvents(busDashSlot);
     }
 
     // 仪表盘库存提醒快捷按钮（-1 / 更新日期）
@@ -11497,6 +11570,7 @@ api('GET','/api/health').then(d => {
     }
     try { route(); } catch(e) { console.error('route init error:', e); }
     try { if (typeof window.startWeChatLive === 'function') window.startWeChatLive(); } catch(e) {}
+try { if (typeof window.startBusLive === 'function') window.startBusLive(); } catch(e) {}
 }).catch(() => {
     $('#statusBar').innerHTML = '❌ 服务器未连接';
     try { route(); } catch(e) { console.error('route init error:', e); }
