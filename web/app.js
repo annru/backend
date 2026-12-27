@@ -260,6 +260,7 @@ async function route() {
         }
         if (page === 'library') {
             if (sub === 'reading') return await renderLibraryPage('reading');
+            if (sub === 'cinema') return await renderCinemaPage();
             return await renderLibraryPage('watching');
         }
         if (page === 'todo') {
@@ -1249,6 +1250,7 @@ async function renderDashboard() {
                 (newData.tennis?.length ?? 0) !== (oldD.tennis?.length ?? 0) ||
                 (newData.diet?.length ?? 0) !== (oldD.diet?.length ?? 0) ||
                 (newData.diary?.length ?? 0) !== (oldD.diary?.length ?? 0) ||
+                (newData.todoData?.tasks?.length ?? 0) !== (oldD.todoData?.tasks?.length ?? 0) ||
                 JSON.stringify(newData.partners || []) !== JSON.stringify(oldD.partners || [])) {
                 cache.data = newData; cache.at = Date.now();
                 renderDashboardInner(newData);
@@ -1270,8 +1272,9 @@ async function refreshDashboardInBg() {
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
+    const hideTodo = isModuleGroupHidden('todo');
     const hideWechat = isRouteHidden('wechat', '');
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus] = await Promise.all([
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus, todoData] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/records').catch(() => []),
@@ -1283,15 +1286,17 @@ async function refreshDashboardInBg() {
         hideDiet ? Promise.resolve([]) : api('GET','/api/diet/ingredients').catch(() => []),
         hideWechat ? Promise.resolve(null) : api('GET','/api/wechat/summary').catch(() => null),
         api('GET','/api/bus/status').catch(() => null),
+        hideTodo ? Promise.resolve(null) : api('GET','/api/todo/tasks?status=open').catch(() => null),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData }) {
     const hideTennis = isModuleGroupHidden('tennis');
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
+    const hideTodo = isModuleGroupHidden('todo');
     const hideWechat = isRouteHidden('wechat', '');
     if (hideTennis) { tennisAll = []; courts = []; partners = []; }
     if (hideDiet) { dietAll = []; ingredientsAll = []; }
@@ -1336,11 +1341,21 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         ? `<div id="dashboard-bus-slot">${window.renderBusDashboardCard(busStatus)}</div>`
         : '';
 
+    const todoHtml = (!hideTodo && typeof window.renderTodoDashboardCard === 'function')
+        ? `<div id="dashboard-todo-slot">${window.renderTodoDashboardCard(todoData)}</div>`
+        : '';
+
     view.innerHTML = `
     <!-- 顶部欢迎 -->
-    <div class="mb-6">
-        <h1 class="text-2xl font-bold text-gray-800">🏠 仪表盘</h1>
-        <p class="text-gray-400 text-sm mt-1">${new Date().toLocaleDateString('zh-CN', {weekday:'long', year:'numeric', month:'long', day:'numeric'})}</p>
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🏠 仪表盘</h1>
+            <p class="text-gray-400 text-sm mt-1">${new Date().toLocaleDateString('zh-CN', {weekday:'long', year:'numeric', month:'long', day:'numeric'})}</p>
+        </div>
+        <button type="button" id="dashboardGlobalSearchBtn" class="inline-flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-white hover:bg-gray-50 border border-gray-200 hover:border-emerald-300 shadow-sm text-sm text-gray-500 hover:text-gray-800 transition cursor-pointer min-w-[240px] sm:min-w-[290px]">
+            <span class="inline-flex items-center gap-2"><span>🔍</span><span>搜索子菜单或任意内容...</span></span>
+            <kbd class="hidden sm:inline-block px-1.5 py-0.5 text-[11px] font-mono bg-gray-100 text-gray-400 rounded-md border border-gray-200">Ctrl K</kbd>
+        </button>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
@@ -1348,6 +1363,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         <div class="space-y-5 lg:col-span-2">
             ${busHtml}
             ${weatherHtml}
+            ${todoHtml}
             <div>${tennisCards}${memoriesHtml}</div>
         </div>
         <!-- 右列 -->
@@ -1360,6 +1376,11 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         </div>
     </div>`;
 
+    const dashSearchBtn = document.getElementById('dashboardGlobalSearchBtn');
+    if (dashSearchBtn && typeof window.openGlobalSearch === 'function') {
+        dashSearchBtn.onclick = () => window.openGlobalSearch();
+    }
+
     const wxDashSlot = document.getElementById('dashboard-wechat-slot');
     if (wxDashSlot && typeof window.bindDashboardWeChatEvents === 'function') {
         window.bindDashboardWeChatEvents(wxDashSlot);
@@ -1367,6 +1388,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const busDashSlot = document.getElementById('dashboard-bus-slot');
     if (busDashSlot && typeof window.bindDashboardBusEvents === 'function') {
         window.bindDashboardBusEvents(busDashSlot);
+    }
+    const todoDashSlot = document.getElementById('dashboard-todo-slot');
+    if (todoDashSlot && typeof window.bindDashboardTodoEvents === 'function') {
+        window.bindDashboardTodoEvents(todoDashSlot);
     }
 
     // 仪表盘库存提醒快捷按钮（-1 / 更新日期）
@@ -1393,7 +1418,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         a.onclick = () => { window.__dashboardFrom = a.dataset.fromDashboard; };
     });
 
-    // 月历点击 → 直接更新下方约球记录（不跳转）
+    // 月历点击 → 直接更新右侧约球记录（不跳转）
     $$('[data-day]').forEach(el => {
         el.onclick = () => {
             const d = el.dataset.day;
@@ -1418,7 +1443,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
 
             if (dayRecords.length === 0) {
                 container.innerHTML = `
-                    <div class="flex items-center justify-between mb-2">
+                    <div class="flex items-center justify-between py-1 mb-1">
                         <div class="text-xs text-gray-400">📅 ${dateStr}</div>
                         ${isHistoryDate ? '' : `<button id="back-to-upcoming" class="text-[11px] text-blue-500 hover:underline">← 即将开始</button>`}
                     </div>
@@ -1440,7 +1465,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
                             ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-400 shrink-0">已完成</span>'
                             : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 shrink-0">即将开始</span>');
                     const rowCls = isPast ? 'opacity-50' : '';
-                    return `<div class="flex items-start gap-2 text-sm py-1 ${rowCls}">
+                    return `<div class="flex items-center gap-2 text-sm py-1 ${rowCls}">
                         <span class="text-base font-bold text-gray-800 w-14 shrink-0 tabular-nums">${rhhmm}</span>
                         <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
                         <span class="flex items-center gap-1 flex-1 min-w-0"><span class="truncate text-gray-700">${r.partner || '自由活动'}</span>${tennisGenderIcon(r.partner, partnerGender)}</span>
@@ -1449,7 +1474,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
                     </div>`;
                 }).join('');
                 container.innerHTML = `
-                    <div class="flex items-center justify-between mb-2">
+                    <div class="flex items-center justify-between py-1 mb-1">
                         <div class="text-xs text-gray-400">📅 ${dateStr} · ${dayRecords.length} 场</div>
                         ${isHistoryDate ? '' : `<button id="back-to-upcoming" class="text-[11px] text-blue-500 hover:underline">← 即将开始</button>`}
                     </div>
@@ -1710,12 +1735,12 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
         const maxDots = 5;
         const eventsHtml = list.slice(0, maxDots).map(r => {
             const atCls = r.appoint_type === '陪练' ? 'bg-amber-400' : 'bg-emerald-400';
-            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block mx-[2px]"></span>`;
+            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block shrink-0"></span>`;
         }).join('');
         cells += `
         <div data-day="${d}" class="h-11 rounded-md ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
             <span class="text-xs ${isToday?'text-blue-600 font-bold':'text-gray-600'}">${d}</span>
-            ${list.length ? `<div class="mt-1 flex items-center">${eventsHtml}${list.length>maxDots?`<span class="text-[9px] text-gray-400 ml-0.5">+${list.length-maxDots}</span>`:''}</div>` : ''}
+            ${list.length ? `<div class="mt-1 flex items-center justify-center gap-[2px]">${eventsHtml}${list.length>maxDots?`<span class="text-[9px] text-gray-400 leading-none">+${list.length-maxDots}</span>`:''}</div>` : ''}
         </div>`;
     }
 
@@ -1770,7 +1795,7 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
                 <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
                 <span class="flex items-center gap-1 min-w-0 flex-1">
                     <span class="truncate text-gray-700 font-medium">${r.partner || '自由活动'}</span>${tennisGenderIcon(r.partner, partnerGender)}
-                    <span class="text-gray-300 mx-1">·</span>
+                    <span class="text-gray-300 mx-0.5 shrink-0">·</span>
                     <span class="truncate text-xs text-gray-400">📍 ${venue.split(' · ')[0]}</span>
                 </span>
             </div>`;
@@ -1779,7 +1804,7 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
     }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
 
     return `
-    <div class="bg-white ${hasAttachedCard ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'} border border-gray-100 p-5">
+    <div class="tennis-month-card bg-white ${hasAttachedCard ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'} border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-1">
                 <button data-cal-prev class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="上个月">‹</button>
@@ -1789,13 +1814,17 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
             </div>
             <a href="#/tennis" data-from-dashboard="tennis" class="text-xs text-blue-500 hover:underline">全部记录 →</a>
         </div>
-        <div class="grid grid-cols-7 gap-1 mb-2">
-            ${dayNames.map((n,i) => `<div class="text-center text-xs ${(i===0||i===6)?'text-rose-400 font-semibold':'text-gray-400'} py-1">${n}</div>`).join('')}
-            ${cells}
-        </div>
-        <div class="mt-4 pt-3 border-t border-gray-100" id="tennis-schedule-list">
-            <div class="text-xs text-gray-400 mb-2">📍 即将开始</div>
-            ${upcomingHtml}
+        <div class="tennis-month-body">
+            <div class="tennis-month-cal">
+                <div class="grid grid-cols-7 gap-1">
+                    ${dayNames.map((n,i) => `<div class="text-center text-xs ${(i===0||i===6)?'text-rose-400 font-semibold':'text-gray-400'} py-1">${n}</div>`).join('')}
+                    ${cells}
+                </div>
+            </div>
+            <div class="tennis-month-schedule" id="tennis-schedule-list">
+                <div class="text-xs text-gray-400 py-1 mb-1">📍 即将开始</div>
+                ${upcomingHtml}
+            </div>
         </div>
     </div>`;
 }

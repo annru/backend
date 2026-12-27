@@ -12,10 +12,146 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+// FeedMaxAge is the freshness window for pushed radar feed items (~1 week).
+const FeedMaxAge = 7 * 24 * time.Hour
+
+// YouTube search filter parameter (sp) for "This week" upload date.
+const youtubeThisWeekSP = "EgIIAw%3D%3D"
+
+var (
+	reRelCN = regexp.MustCompile(`(\d+)\s*(秒|分钟|小时|天|日|周|星期|个月|月|年)\s*前`)
+	reRelEN = regexp.MustCompile(`(?i)(\d+)\s*(second|sec|minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\s*ago`)
+)
+
+func maxAgeDays(maxAge time.Duration) int {
+	days := int(maxAge / (24 * time.Hour))
+	if days < 1 {
+		days = 1
+	}
+	return days
+}
+
+// parsePublishedTime parses absolute timestamps ("2006-01-02 15:04", RFC3339, RFC1123...)
+// as well as relative timestamps (e.g. "4天前", "2周前", "1个月前", "3 days ago", "Streamed 2 days ago").
+// Relative timestamps are resolved against refTime.
+func parsePublishedTime(publishedAt string, refTime time.Time) (time.Time, bool) {
+	s := strings.TrimSpace(publishedAt)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if refTime.IsZero() {
+		refTime = time.Now()
+	}
+
+	localLayouts := []string{
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	}
+	for _, layout := range localLayouts {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, true
+		}
+	}
+	tzLayouts := []string{
+		time.RFC3339,
+		time.RFC1123Z,
+		time.RFC1123,
+	}
+	for _, layout := range tzLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+
+	lower := strings.ToLower(s)
+	if strings.Contains(s, "刚刚") || strings.Contains(s, "正在直播") || strings.Contains(lower, "just now") || strings.Contains(lower, "live now") {
+		return refTime, true
+	}
+	if strings.Contains(s, "昨天") || strings.Contains(lower, "yesterday") {
+		return refTime.Add(-24 * time.Hour), true
+	}
+	if strings.Contains(s, "前天") {
+		return refTime.Add(-48 * time.Hour), true
+	}
+
+	if m := reRelCN.FindStringSubmatch(s); len(m) == 3 {
+		n, err := strconv.Atoi(m[1])
+		if err == nil && n >= 0 {
+			switch m[2] {
+			case "秒":
+				return refTime.Add(-time.Duration(n) * time.Second), true
+			case "分钟":
+				return refTime.Add(-time.Duration(n) * time.Minute), true
+			case "小时":
+				return refTime.Add(-time.Duration(n) * time.Hour), true
+			case "天", "日":
+				return refTime.Add(-time.Duration(n) * 24 * time.Hour), true
+			case "周", "星期":
+				return refTime.Add(-time.Duration(n) * 7 * 24 * time.Hour), true
+			case "个月", "月":
+				return refTime.Add(-time.Duration(n) * 30 * 24 * time.Hour), true
+			case "年":
+				return refTime.Add(-time.Duration(n) * 365 * 24 * time.Hour), true
+			}
+		}
+	}
+
+	if m := reRelEN.FindStringSubmatch(lower); len(m) == 3 {
+		n, err := strconv.Atoi(m[1])
+		if err == nil && n >= 0 {
+			switch m[2] {
+			case "second", "sec":
+				return refTime.Add(-time.Duration(n) * time.Second), true
+			case "minute", "min":
+				return refTime.Add(-time.Duration(n) * time.Minute), true
+			case "hour", "hr":
+				return refTime.Add(-time.Duration(n) * time.Hour), true
+			case "day":
+				return refTime.Add(-time.Duration(n) * 24 * time.Hour), true
+			case "week", "wk":
+				return refTime.Add(-time.Duration(n) * 7 * 24 * time.Hour), true
+			case "month", "mo":
+				return refTime.Add(-time.Duration(n) * 30 * 24 * time.Hour), true
+			case "year", "yr":
+				return refTime.Add(-time.Duration(n) * 365 * 24 * time.Hour), true
+			}
+		}
+	}
+
+	return time.Time{}, false
+}
+
+// isItemRecent checks whether an item falls within maxAge of now.
+// For relative published_at strings, fetchedAtMs is used as the reference timestamp so stored items age out accurately.
+func isItemRecent(publishedAt string, fetchedAtMs int64, now time.Time, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		return true
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	refTime := now
+	if fetchedAtMs > 0 {
+		ft := time.UnixMilli(fetchedAtMs)
+		if now.Sub(ft) >= time.Minute {
+			refTime = ft
+		}
+	}
+	if t, ok := parsePublishedTime(publishedAt, refTime); ok {
+		return now.Sub(t) <= maxAge
+	}
+	if fetchedAtMs > 0 {
+		return now.Sub(time.UnixMilli(fetchedAtMs)) <= maxAge
+	}
+	return true
+}
 
 // Platform constants
 const (
@@ -93,6 +229,11 @@ func hasCJK(s string) bool {
 
 // FetchAcrossPlatforms concurrently fetches trending or query-specific items across the selected platforms.
 func FetchAcrossPlatforms(ctx context.Context, query string, platforms []string, limitPerPlatform int) ([]FetchItem, map[string]PlatformResult) {
+	return FetchAcrossPlatformsWithMaxAge(ctx, query, platforms, limitPerPlatform, 0)
+}
+
+// FetchAcrossPlatformsWithMaxAge fetches items across platforms, optionally restricting results to maxAge (e.g. FeedMaxAge).
+func FetchAcrossPlatformsWithMaxAge(ctx context.Context, query string, platforms []string, limitPerPlatform int, maxAge time.Duration) ([]FetchItem, map[string]PlatformResult) {
 	if len(platforms) == 0 {
 		platforms = AllPlatforms
 	}
@@ -121,15 +262,15 @@ func FetchAcrossPlatforms(ctx context.Context, query string, platforms []string,
 			var err error
 			switch platform {
 			case PlatformGoogle:
-				items, err = fetchGoogleNews(pCtx, client, query, limitPerPlatform)
+				items, err = fetchGoogleNews(pCtx, client, query, limitPerPlatform, maxAge)
 			case PlatformYouTube:
-				items, err = fetchYouTube(pCtx, client, query, limitPerPlatform)
+				items, err = fetchYouTube(pCtx, client, query, limitPerPlatform, maxAge)
 			case PlatformReddit:
-				items, err = fetchReddit(pCtx, client, query, limitPerPlatform)
+				items, err = fetchReddit(pCtx, client, query, limitPerPlatform, maxAge)
 			case PlatformX:
-				items, err = fetchX(pCtx, client, query, limitPerPlatform)
+				items, err = fetchX(pCtx, client, query, limitPerPlatform, maxAge)
 			case PlatformGitHub:
-				items, err = fetchGitHub(pCtx, client, query, limitPerPlatform)
+				items, err = fetchGitHub(pCtx, client, query, limitPerPlatform, maxAge)
 			default:
 				err = fmt.Errorf("unknown platform: %s", platform)
 			}
@@ -189,8 +330,11 @@ type rssItem struct {
 	Source      string `xml:"source"`
 }
 
-func fetchGoogleNews(ctx context.Context, client *http.Client, query string, limit int) ([]FetchItem, error) {
+func fetchGoogleNews(ctx context.Context, client *http.Client, query string, limit int, maxAge time.Duration) ([]FetchItem, error) {
 	q := strings.TrimSpace(query)
+	if q != "" && maxAge > 0 && !strings.Contains(strings.ToLower(q), "when:") {
+		q = fmt.Sprintf("%s when:%dd", q, maxAgeDays(maxAge))
+	}
 	var targetURL string
 	if q == "" {
 		targetURL = "https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
@@ -204,10 +348,14 @@ func fetchGoogleNews(ctx context.Context, client *http.Client, query string, lim
 	if err != nil {
 		return nil, err
 	}
-	return parseGoogleRSS(body, PlatformGoogle, limit)
+	return parseGoogleRSSWithMaxAge(body, PlatformGoogle, limit, time.Now(), maxAge)
 }
 
 func parseGoogleRSS(body []byte, platform string, limit int) ([]FetchItem, error) {
+	return parseGoogleRSSWithMaxAge(body, platform, limit, time.Now(), 0)
+}
+
+func parseGoogleRSSWithMaxAge(body []byte, platform string, limit int, now time.Time, maxAge time.Duration) ([]FetchItem, error) {
 	var doc rssDocument
 	if err := xml.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("parse rss: %w", err)
@@ -228,9 +376,17 @@ func parseGoogleRSS(body []byte, platform string, limit int) ([]FetchItem, error
 		}
 		pub := strings.TrimSpace(it.PubDate)
 		if t, err := time.Parse(time.RFC1123Z, pub); err == nil {
+			if maxAge > 0 && now.Sub(t) > maxAge {
+				continue
+			}
 			pub = t.Local().Format("2006-01-02 15:04")
 		} else if t, err := time.Parse(time.RFC1123, pub); err == nil {
+			if maxAge > 0 && now.Sub(t) > maxAge {
+				continue
+			}
 			pub = t.Local().Format("2006-01-02 15:04")
+		} else if maxAge > 0 && !isItemRecent(pub, 0, now, maxAge) {
+			continue
 		}
 		author := strings.TrimSpace(it.Source)
 		if author == "" {
@@ -251,7 +407,7 @@ func parseGoogleRSS(body []byte, platform string, limit int) ([]FetchItem, error
 
 // --- X (Twitter) via Google News site:x.com / twitter discussion ---
 
-func fetchX(ctx context.Context, client *http.Client, query string, limit int) ([]FetchItem, error) {
+func fetchX(ctx context.Context, client *http.Client, query string, limit int, maxAge time.Duration) ([]FetchItem, error) {
 	q := strings.TrimSpace(query)
 	var searchExpr string
 	if q == "" {
@@ -259,12 +415,15 @@ func fetchX(ctx context.Context, client *http.Client, query string, limit int) (
 	} else {
 		searchExpr = "(site:x.com OR site:twitter.com) " + q
 	}
+	if maxAge > 0 && !strings.Contains(strings.ToLower(searchExpr), "when:") {
+		searchExpr += fmt.Sprintf(" when:%dd", maxAgeDays(maxAge))
+	}
 	targetURL := "https://news.google.com/rss/search?q=" + url.QueryEscape(searchExpr) + "&hl=en-US&gl=US&ceid=US:en"
 	body, _, err := doGet(ctx, client, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	items, err := parseGoogleRSS(body, PlatformX, limit)
+	items, err := parseGoogleRSSWithMaxAge(body, PlatformX, limit, time.Now(), maxAge)
 	if err != nil {
 		return nil, err
 	}
@@ -286,29 +445,50 @@ type ghSearchResp struct {
 		Stars       int    `json:"stargazers_count"`
 		Language    string `json:"language"`
 		UpdatedAt   string `json:"updated_at"`
+		PushedAt    string `json:"pushed_at"`
 		Owner       struct {
 			Login string `json:"login"`
 		} `json:"owner"`
 	} `json:"items"`
 }
 
-func fetchGitHub(ctx context.Context, client *http.Client, query string, limit int) ([]FetchItem, error) {
+func fetchGitHub(ctx context.Context, client *http.Client, query string, limit int, maxAge time.Duration) ([]FetchItem, error) {
 	q := strings.TrimSpace(query)
-	if q == "" {
-		since := time.Now().AddDate(0, 0, -7).Format("2006-01-02")
-		q = "created:>" + since
+	days := 7
+	if maxAge > 0 {
+		days = maxAgeDays(maxAge)
 	}
-	targetURL := fmt.Sprintf("https://api.github.com/search/repositories?q=%s&sort=stars&order=desc&per_page=%d", url.QueryEscape(q), limit)
+	since := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	if q == "" {
+		q = "created:>" + since
+	} else if maxAge > 0 {
+		lq := strings.ToLower(q)
+		if !strings.Contains(lq, "pushed:") && !strings.Contains(lq, "created:") {
+			q += " pushed:>" + since
+		}
+	}
+	perPage := limit
+	if maxAge > 0 && perPage < 20 {
+		perPage = limit * 2
+		if perPage > 30 {
+			perPage = 30
+		}
+	}
+	targetURL := fmt.Sprintf("https://api.github.com/search/repositories?q=%s&sort=stars&order=desc&per_page=%d", url.QueryEscape(q), perPage)
 	body, _, err := doGet(ctx, client, targetURL, map[string]string{
 		"Accept": "application/vnd.github+json",
 	})
 	if err != nil {
 		return nil, err
 	}
-	return parseGitHubJSON(body, limit)
+	return parseGitHubJSONWithMaxAge(body, limit, time.Now(), maxAge)
 }
 
 func parseGitHubJSON(body []byte, limit int) ([]FetchItem, error) {
+	return parseGitHubJSONWithMaxAge(body, limit, time.Now(), 0)
+}
+
+func parseGitHubJSONWithMaxAge(body []byte, limit int, now time.Time, maxAge time.Duration) ([]FetchItem, error) {
 	var resp ghSearchResp
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("parse github: %w", err)
@@ -325,8 +505,15 @@ func parseGitHubJSON(body []byte, limit int) ([]FetchItem, error) {
 		if repo.Language != "" {
 			score += " · " + repo.Language
 		}
-		pub := repo.UpdatedAt
-		if t, err := time.Parse(time.RFC3339, repo.UpdatedAt); err == nil {
+		tsRaw := repo.PushedAt
+		if tsRaw == "" {
+			tsRaw = repo.UpdatedAt
+		}
+		pub := tsRaw
+		if t, err := time.Parse(time.RFC3339, tsRaw); err == nil {
+			if maxAge > 0 && now.Sub(t) > maxAge {
+				continue
+			}
 			pub = t.Local().Format("2006-01-02 15:04")
 		}
 		out = append(out, FetchItem{
@@ -362,20 +549,38 @@ type redditListing struct {
 	} `json:"data"`
 }
 
-func fetchReddit(ctx context.Context, client *http.Client, query string, limit int) ([]FetchItem, error) {
+func fetchReddit(ctx context.Context, client *http.Client, query string, limit int, maxAge time.Duration) ([]FetchItem, error) {
 	q := strings.TrimSpace(query)
+	reqLimit := limit
+	if maxAge > 0 {
+		reqLimit = limit * 2
+		if reqLimit > 30 {
+			reqLimit = 30
+		}
+	}
 	var targetURL string
 	if q == "" {
-		targetURL = fmt.Sprintf("https://www.reddit.com/r/popular/hot.json?limit=%d", limit)
+		targetURL = fmt.Sprintf("https://www.reddit.com/r/popular/hot.json?limit=%d", reqLimit)
 	} else {
-		targetURL = fmt.Sprintf("https://www.reddit.com/search.json?q=%s&sort=hot&limit=%d", url.QueryEscape(q), limit)
+		timeParam := ""
+		if maxAge > 0 {
+			days := maxAgeDays(maxAge)
+			if days <= 1 {
+				timeParam = "&t=day"
+			} else if days <= 7 {
+				timeParam = "&t=week"
+			} else {
+				timeParam = "&t=month"
+			}
+		}
+		targetURL = fmt.Sprintf("https://www.reddit.com/search.json?q=%s&sort=hot%s&limit=%d", url.QueryEscape(q), timeParam, reqLimit)
 	}
 	body, _, err := doGet(ctx, client, targetURL, map[string]string{
 		"User-Agent": "homeserver-radar/1.0 (personal research aggregator)",
 		"Accept":     "application/json",
 	})
 	if err == nil {
-		if items, perr := parseRedditJSON(body, limit); perr == nil && len(items) > 0 {
+		if items, perr := parseRedditJSONWithMaxAge(body, limit, time.Now(), maxAge); perr == nil && len(items) > 0 {
 			return items, nil
 		}
 	}
@@ -385,6 +590,9 @@ func fetchReddit(ctx context.Context, client *http.Client, query string, limit i
 	if q != "" {
 		searchExpr = "site:reddit.com " + q
 	}
+	if maxAge > 0 && !strings.Contains(strings.ToLower(searchExpr), "when:") {
+		searchExpr += fmt.Sprintf(" when:%dd", maxAgeDays(maxAge))
+	}
 	fbURL := "https://news.google.com/rss/search?q=" + url.QueryEscape(searchExpr) + "&hl=en-US&gl=US&ceid=US:en"
 	fbBody, _, fbErr := doGet(ctx, client, fbURL, nil)
 	if fbErr != nil {
@@ -393,7 +601,7 @@ func fetchReddit(ctx context.Context, client *http.Client, query string, limit i
 		}
 		return nil, fbErr
 	}
-	items, fbParseErr := parseGoogleRSS(fbBody, PlatformReddit, limit)
+	items, fbParseErr := parseGoogleRSSWithMaxAge(fbBody, PlatformReddit, limit, time.Now(), maxAge)
 	if fbParseErr != nil {
 		return nil, fbParseErr
 	}
@@ -406,6 +614,10 @@ func fetchReddit(ctx context.Context, client *http.Client, query string, limit i
 }
 
 func parseRedditJSON(body []byte, limit int) ([]FetchItem, error) {
+	return parseRedditJSONWithMaxAge(body, limit, time.Now(), 0)
+}
+
+func parseRedditJSONWithMaxAge(body []byte, limit int, now time.Time, maxAge time.Duration) ([]FetchItem, error) {
 	var listing redditListing
 	if err := json.Unmarshal(body, &listing); err != nil {
 		return nil, fmt.Errorf("parse reddit: %w", err)
@@ -427,7 +639,11 @@ func parseRedditJSON(body []byte, limit int) ([]FetchItem, error) {
 		score := fmt.Sprintf("▲ %d · 💬 %d", d.Score, d.NumComments)
 		pub := ""
 		if d.CreatedUTC > 0 {
-			pub = time.Unix(int64(d.CreatedUTC), 0).Local().Format("2006-01-02 15:04")
+			created := time.Unix(int64(d.CreatedUTC), 0)
+			if maxAge > 0 && now.Sub(created) > maxAge {
+				continue
+			}
+			pub = created.Local().Format("2006-01-02 15:04")
 		}
 		out = append(out, FetchItem{
 			ItemKey:     makeItemKey(PlatformReddit, fullURL),
@@ -445,22 +661,29 @@ func parseRedditJSON(body []byte, limit int) ([]FetchItem, error) {
 
 // --- YouTube (ytInitialData scraping) ---
 
-func fetchYouTube(ctx context.Context, client *http.Client, query string, limit int) ([]FetchItem, error) {
+func fetchYouTube(ctx context.Context, client *http.Client, query string, limit int, maxAge time.Duration) ([]FetchItem, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		q = "tech AI trending"
 	}
 	targetURL := "https://www.youtube.com/results?search_query=" + url.QueryEscape(q)
+	if maxAge > 0 {
+		targetURL += "&sp=" + youtubeThisWeekSP
+	}
 	body, _, err := doGet(ctx, client, targetURL, map[string]string{
 		"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 	})
 	if err != nil {
 		return nil, err
 	}
-	return parseYouTubeHTML(body, limit)
+	return parseYouTubeHTMLWithMaxAge(body, limit, time.Now(), maxAge)
 }
 
 func parseYouTubeHTML(body []byte, limit int) ([]FetchItem, error) {
+	return parseYouTubeHTMLWithMaxAge(body, limit, time.Now(), 0)
+}
+
+func parseYouTubeHTMLWithMaxAge(body []byte, limit int, now time.Time, maxAge time.Duration) ([]FetchItem, error) {
 	s := string(body)
 	marker := "var ytInitialData = "
 	idx := strings.Index(s, marker)
@@ -497,6 +720,9 @@ func parseYouTubeHTML(body []byte, limit int) ([]FetchItem, error) {
 		case map[string]any:
 			if vr, ok := node["videoRenderer"].(map[string]any); ok {
 				if item, ok := extractVideoRenderer(vr); ok && !seen[item.URL] {
+					if maxAge > 0 && !isItemRecent(item.PublishedAt, 0, now, maxAge) {
+						return
+					}
 					seen[item.URL] = true
 					out = append(out, item)
 					return

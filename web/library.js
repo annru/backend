@@ -232,6 +232,7 @@ async function renderLibraryPage(kind = 'watching') {
             <p class="text-sm text-gray-400 mt-1">${meta.subtitle}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+            ${meta.kind === 'watching' ? `<a href="#/library/cinema" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium shadow-sm transition">📺 本地影院</a>` : ''}
             <button id="libAddBtn" type="button" class="px-4 py-2 rounded-xl ${meta.accentBg} text-white text-sm font-medium shadow-sm transition">＋ ${meta.addLabel}</button>
             ${missingCoverCount > 0 ? `<button id="libFetchCoversBtn" type="button" class="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-sm font-medium transition">🖼️ 补全封面 (${missingCoverCount})</button>` : ''}
             <button id="libImportBtn" type="button" class="px-3.5 py-2 rounded-xl bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 text-sm font-medium transition">📥 豆瓣 / 文件导入</button>

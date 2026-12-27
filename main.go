@@ -18,6 +18,7 @@ import (
 
 	"homeserver/internal/aaa"
 	"homeserver/internal/bus"
+	"homeserver/internal/cinema"
 	"homeserver/internal/db"
 	"homeserver/internal/diary"
 	"homeserver/internal/diet"
@@ -124,6 +125,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open bus db: %v", err)
 	}
+	// 本地影院（电视墙）模块：独立数据库 cinema.db，支持 Jellyfin 只读迁移与本机影视海报墙播放
+	cinemaDB, err := db.Open(filepath.Join(cfg.StorageRoot, "cinema.db"))
+	if err != nil {
+		log.Fatalf("open cinema db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -139,6 +145,7 @@ func main() {
 	defer investDB.Close()
 	defer radarDB.Close()
 	defer busDB.Close()
+	defer cinemaDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -146,6 +153,7 @@ func main() {
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "diary", "attachments"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "relations", "avatars"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "library", "covers"), 0o755)
+	os.MkdirAll(filepath.Join(cfg.StorageRoot, "cinema", "art"), 0o755)
 
 	mux := http.NewServeMux()
 
@@ -263,7 +271,8 @@ func main() {
 	diary.Register(mux, diaryDB, cfg.StorageRoot)
 	relation.Register(mux, relationDB, cfg.StorageRoot)
 	library.Register(mux, libraryDB, cfg.StorageRoot)
-	todo.Register(mux, todoDB)
+	cinema.Register(mux, cinemaDB, cfg.StorageRoot, cfg.FfmpegPath, cfg.FfprobePath)
+	todo.RegisterWithTennis(mux, todoDB, tennisDB)
 	wechat.Register(mux, wechatDB, cfg.Port)
 	finance.Register(mux, financeDB, tennisDB)
 	invest.Register(mux, investDB, invest.AIConfig{

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"homeserver/internal/db"
 )
@@ -135,5 +136,88 @@ func TestRadarDBAndAPI(t *testing.T) {
 	json.Unmarshal(rec4.Body.Bytes(), &starredResp)
 	if len(starredResp.Items) != 1 || !starredResp.Items[0].IsStarred || starredResp.Items[0].Title != "example/repo updated" {
 		t.Fatalf("expected starred item preserved & updated, got %+v", starredResp.Items)
+	}
+}
+
+func TestRadarFreshnessFilterAndPrune(t *testing.T) {
+	now := time.Date(2026, 12, 25, 21, 0, 0, 0, time.Local)
+
+	// 1. Absolute & relative timestamp freshness checks
+	cases := []struct {
+		pub       string
+		fetchedAt int64
+		want      bool
+	}{
+		{"2026-12-24 12:00", now.UnixMilli(), true},
+		{"2026-12-19 00:00", now.UnixMilli(), true},
+		{"2026-12-10 12:00", now.UnixMilli(), false},
+		{"2014-01-31 05:47", now.UnixMilli(), false},
+		{"4天前", now.UnixMilli(), true},
+		{"1周前", now.UnixMilli(), true},
+		{"10天前", now.UnixMilli(), false},
+		{"2周前", now.UnixMilli(), false},
+		{"1个月前", now.UnixMilli(), false},
+		{"1年前", now.UnixMilli(), false},
+		{"3 days ago", now.UnixMilli(), true},
+		{"Streamed 2 days ago", now.UnixMilli(), true},
+		{"2 weeks ago", now.UnixMilli(), false},
+		{"4天前", now.AddDate(0, 0, -5).UnixMilli(), false}, // 4 days old when fetched 5 days ago => 9 days old now
+		{"", now.AddDate(0, 0, -10).UnixMilli(), false},   // empty pubDate falls back to fetched_at
+		{"", now.AddDate(0, 0, -2).UnixMilli(), true},
+	}
+	for _, tc := range cases {
+		got := isItemRecent(tc.pub, tc.fetchedAt, now, FeedMaxAge)
+		if got != tc.want {
+			t.Errorf("isItemRecent(%q, %d) = %v, want %v", tc.pub, tc.fetchedAt, got, tc.want)
+		}
+	}
+
+	// 2. Parser maxAge filtering: Google RSS
+	rss := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item><title>Old news</title><link>https://example.com/old</link><pubDate>Thu, 01 Oct 2026 05:00:00 GMT</pubDate></item>
+  <item><title>Fresh news</title><link>https://example.com/fresh</link><pubDate>Thu, 24 Dec 2026 05:00:00 GMT</pubDate></item>
+</channel></rss>`)
+	gItems, err := parseGoogleRSSWithMaxAge(rss, PlatformGoogle, 5, now, FeedMaxAge)
+	if err != nil || len(gItems) != 1 || gItems[0].Title != "Fresh news" {
+		t.Fatalf("parseGoogleRSSWithMaxAge got %+v err=%v", gItems, err)
+	}
+
+	// 3. Parser maxAge filtering: YouTube relative times
+	yt := []byte(`<html><script>var ytInitialData = {"a":[
+		{"videoRenderer":{"videoId":"old1","title":{"runs":[{"text":"Old Video"}]},"publishedTimeText":{"simpleText":"1年前"}}},
+		{"videoRenderer":{"videoId":"old2","title":{"runs":[{"text":"Two Weeks Video"}]},"publishedTimeText":{"simpleText":"2周前"}}},
+		{"videoRenderer":{"videoId":"new1","title":{"runs":[{"text":"Fresh Video"}]},"publishedTimeText":{"simpleText":"3天前"}}}
+	]};</script></html>`)
+	ytItems, err := parseYouTubeHTMLWithMaxAge(yt, 5, now, FeedMaxAge)
+	if err != nil || len(ytItems) != 1 || ytItems[0].Title != "Fresh Video" {
+		t.Fatalf("parseYouTubeHTMLWithMaxAge got %+v err=%v", ytItems, err)
+	}
+
+	// 4. DB pruneStaleItems removes old non-starred items but preserves starred & fresh items
+	d, err := db.Open(filepath.Join(t.TempDir(), "radar_prune.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer d.Close()
+	initSchema(d)
+
+	nowMs := now.UnixMilli()
+	_, _ = upsertItems(d, []FetchItem{
+		{ItemKey: "k_old_unstarred", Platform: PlatformX, Title: "Ancient", URL: "https://x.com/1", PublishedAt: "2014-01-31 05:47"},
+		{ItemKey: "k_old_yt", Platform: PlatformYouTube, Title: "Old YT", URL: "https://youtube.com/1", PublishedAt: "11个月前"},
+		{ItemKey: "k_fresh", Platform: PlatformGoogle, Title: "Fresh", URL: "https://news.google.com/1", PublishedAt: "2026-12-24 10:00"},
+		{ItemKey: "k_old_starred", Platform: PlatformReddit, Title: "Old Starred", URL: "https://reddit.com/1", PublishedAt: "2024-05-01 10:00"},
+	}, 0, "全网热点", true, nowMs)
+	_, _ = d.Exec(`UPDATE radar_items SET is_starred = 1 WHERE item_key = 'k_old_starred'`)
+
+	deleted := pruneStaleItems(d, now, FeedMaxAge)
+	if deleted != 2 {
+		t.Fatalf("expected 2 stale items pruned, got %d", deleted)
+	}
+	var remaining int
+	d.QueryRow(`SELECT COUNT(*) FROM radar_items`).Scan(&remaining)
+	if remaining != 2 {
+		t.Fatalf("expected 2 items remaining (fresh + old starred), got %d", remaining)
 	}
 }

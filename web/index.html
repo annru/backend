@@ -34,6 +34,37 @@
         .music-eq-bar:nth-child(2) { animation-delay: 0.25s; }
         .music-eq-bar:nth-child(3) { animation-delay: 0.5s; }
         .music-eq-paused .music-eq-bar { animation-play-state: paused; height: 35% !important; }
+        /* 仪表盘约球月视图：宽容器下日历与约球计划左右排布，窄容器下自动上下堆叠 */
+        .tennis-month-card { container-type: inline-size; }
+        .tennis-month-body { display: flex; flex-direction: column; gap: 1rem; }
+        .tennis-month-schedule { padding-top: 0.75rem; border-top: 1px solid #f3f4f6; min-width: 0; }
+        @container (min-width: 640px) {
+            .tennis-month-body { flex-direction: row; align-items: stretch; gap: 1.25rem; }
+            .tennis-month-cal { width: clamp(340px, 54%, 520px); flex-shrink: 0; }
+            .tennis-month-schedule { flex: 1; padding-top: 0; padding-left: 1.25rem; border-top: none; border-left: 1px solid #f3f4f6; }
+        }
+        /* 日记富文本编辑器与详情页统一样式 */
+        .diary-rich-content { font-size: 15px; line-height: 1.85; color: #374151; word-break: break-word; }
+        .diary-rich-content p, .diary-rich-content div { margin: 0.15em 0; min-height: 1.2em; }
+        .diary-rich-content b, .diary-rich-content strong { font-weight: 700; }
+        .diary-rich-content i, .diary-rich-content em { font-style: italic; }
+        .diary-rich-content u { text-decoration: underline; text-underline-offset: 2px; }
+        .diary-rich-content s, .diary-rich-content strike, .diary-rich-content del { text-decoration: line-through; }
+        .diary-rich-content ul { list-style-type: disc; padding-left: 1.5em; margin: 0.35em 0; }
+        .diary-rich-content ol { list-style-type: decimal; padding-left: 1.5em; margin: 0.35em 0; }
+        .diary-rich-content li { margin: 0.15em 0; }
+        .diary-rich-content blockquote { border-left: 3px solid #10b981; background: #f0fdf4; padding: 0.45em 0.85em; margin: 0.5em 0; border-radius: 0 0.5rem 0.5rem 0; color: #4b5563; }
+        .diary-rich-content hr { border: none; border-top: 1px solid #e5e7eb; margin: 0.9em 0; }
+        .diary-rich-content h1 { font-size: 26px; font-weight: 700; line-height: 1.4; margin: 0.5em 0 0.25em; }
+        .diary-rich-content h2 { font-size: 22px; font-weight: 700; line-height: 1.45; margin: 0.45em 0 0.2em; }
+        .diary-rich-content h3 { font-size: 18px; font-weight: 600; line-height: 1.5; margin: 0.4em 0 0.2em; }
+        .diary-rich-content a { color: #059669; text-decoration: underline; }
+        .diary-rich-editor { outline: none; min-height: 280px; }
+        .diary-rich-editor.is-empty::before { content: attr(data-placeholder); color: #9ca3af; pointer-events: none; position: absolute; top: 0.85rem; left: 1rem; right: 1rem; font-size: 14px; line-height: 1.75; }
+        .diary-tb-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 30px; padding: 0 6px; border-radius: 0.5rem; font-size: 13px; color: #4b5563; transition: all 0.12s; cursor: pointer; user-select: none; }
+        .diary-tb-btn:hover { background: #f3f4f6; color: #111827; }
+        .diary-tb-btn.active { background: #d1fae5; color: #047857; font-weight: 600; }
+        .diary-tb-sep { width: 1px; height: 18px; background: #e5e7eb; margin: 0 4px; flex-shrink: 0; }
     </style>
 </head>
 <body class="bg-gray-100 text-gray-800">
@@ -165,6 +196,7 @@
             <nav class="group-items px-3 space-y-1 mt-1" data-group-items="library">
                 <a href="#/library/reading" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="library-reading"><span>📖</span><span>阅读</span></a>
                 <a href="#/library/watching" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="library-watching"><span>🎬</span><span>影音</span></a>
+                <a href="#/library/cinema" class="sidebar-item flex items-center gap-2 px-3 py-2 rounded-lg text-gray-600 hover:bg-gray-50 text-sm" data-route="library-cinema"><span>📺</span><span>本地影院</span></a>
             </nav>
         </div>
 
@@ -270,21 +302,23 @@
 <!-- 通用弹窗容器 -->
 <div id="modalRoot"></div>
 
-<script src="/diary.js?v=20261225a"></script>
+<script src="/diary.js?v=20261226a"></script>
 <script src="/relation.js?v=20261216c"></script>
-<script src="/finance.js?v=20261222a"></script>
+<script src="/finance.js?v=20261227b"></script>
 <script src="/mumu.js?v=20261222a"></script>
 <script src="/review.js?v=20261223a"></script>
-<script src="/library.js?v=20261219b"></script>
-<script src="/todo.js?v=20261219c"></script>
-<script src="/aaa.js?v=20261224a"></script>
+<script src="/library.js?v=20261227a"></script>
+<script src="/cinema.js?v=20261227a"></script>
+<script src="/todo.js?v=20261227a"></script>
+<script src="/aaa.js?v=20261225d"></script>
 <script src="/tennis_video.js?v=20261221d"></script>
 <script src="/vpssync.js?v=20261223c"></script>
 <script src="/transfer.js?v=20261224a"></script>
 <script src="/wechat.js?v=20261224b"></script>
 <script src="/invest.js?v=20261224c"></script>
-<script src="/radar.js?v=20261224a"></script>
+<script src="/radar.js?v=20261225e"></script>
 <script src="/bus.js?v=20261225f"></script>
-<script src="/app.js?v=20261225b"></script>
+<script src="/search.js?v=20261225b"></script>
+<script src="/app.js?v=20261227a"></script>
 </body>
 </html>

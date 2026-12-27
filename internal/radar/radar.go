@@ -53,6 +53,7 @@ type Item struct {
 func Register(mux *http.ServeMux, db *sql.DB, aiCfg AIConfig) {
 	initSchema(db)
 	seedDefaultTopics(db)
+	pruneStaleItems(db, time.Now(), FeedMaxAge)
 
 	mux.HandleFunc("/api/radar/feed", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -269,8 +270,11 @@ func handleFeed(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	if len(where) > 0 {
 		sqlStr += " WHERE " + strings.Join(where, " AND ")
 	}
-	sqlStr += " ORDER BY fetched_at DESC, id DESC LIMIT ?"
-	args = append(args, limit)
+	sqlStr += " ORDER BY fetched_at DESC, id DESC"
+	if starredOnly {
+		sqlStr += " LIMIT ?"
+		args = append(args, limit)
+	}
 
 	rows, err := db.Query(sqlStr, args...)
 	if err != nil {
@@ -279,6 +283,7 @@ func handleFeed(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	}
 	defer rows.Close()
 
+	now := time.Now()
 	items := []Item{}
 	for rows.Next() {
 		var it Item
@@ -289,7 +294,13 @@ func handleFeed(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		}
 		it.IsStarred = starred != 0
 		it.IsHot = hot != 0
+		if !starredOnly && !isItemRecent(it.PublishedAt, it.FetchedAt, now, FeedMaxAge) {
+			continue
+		}
 		items = append(items, it)
+		if len(items) >= limit {
+			break
+		}
 	}
 
 	topics, _ := listTopics(db)
@@ -370,19 +381,19 @@ func handleRefresh(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		}
 	}
 
-	// 1. 全网热点
+	// 1. 全网热点（仅抓取近 7 天）
 	if body.Mode == "all" || body.Mode == "hot" {
 		plats := body.Platforms
 		if len(plats) == 0 {
 			plats = AllPlatforms
 		}
-		items, st := FetchAcrossPlatforms(r.Context(), "", plats, 8)
+		items, st := FetchAcrossPlatformsWithMaxAge(r.Context(), "", plats, 8, FeedMaxAge)
 		mergeStatus(st)
 		n, _ := upsertItems(db, items, 0, "全网热点", true, now)
 		totalSaved += n
 	}
 
-	// 2. 感兴趣的话题
+	// 2. 感兴趣的话题（仅抓取近 7 天）
 	if body.Mode == "all" || body.Mode == "topic" {
 		topics, _ := listTopics(db)
 		for _, t := range topics {
@@ -396,21 +407,72 @@ func handleRefresh(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 			if len(body.Platforms) > 0 {
 				plats = body.Platforms
 			}
-			items, st := FetchAcrossPlatforms(r.Context(), t.Query, plats, 6)
+			items, st := FetchAcrossPlatformsWithMaxAge(r.Context(), t.Query, plats, 6, FeedMaxAge)
 			mergeStatus(st)
 			n, _ := upsertItems(db, items, t.ID, t.Name, false, now)
 			totalSaved += n
 		}
 	}
 
+	pruned := pruneStaleItems(db, time.Now(), FeedMaxAge)
+
 	db.Exec(`INSERT INTO radar_meta (key, value) VALUES ('last_refresh_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		strconv.FormatInt(now, 10))
 
 	util.WriteJSON(w, 200, map[string]any{
 		"saved":           totalSaved,
+		"pruned":          pruned,
 		"last_refresh_at": strconv.FormatInt(now, 10),
 		"platform_status": allStatuses,
 	})
+}
+
+// pruneStaleItems deletes non-starred items older than maxAge so the feed stays fresh.
+func pruneStaleItems(db *sql.DB, now time.Time, maxAge time.Duration) int {
+	if maxAge <= 0 {
+		return 0
+	}
+	rows, err := db.Query(`SELECT id, published_at, fetched_at FROM radar_items WHERE is_starred = 0`)
+	if err != nil {
+		return 0
+	}
+	var staleIDs []int64
+	for rows.Next() {
+		var id, fetchedAt int64
+		var pub string
+		if err := rows.Scan(&id, &pub, &fetchedAt); err != nil {
+			continue
+		}
+		if !isItemRecent(pub, fetchedAt, now, maxAge) {
+			staleIDs = append(staleIDs, id)
+		}
+	}
+	rows.Close()
+	if len(staleIDs) == 0 {
+		return 0
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return 0
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`DELETE FROM radar_items WHERE id = ? AND is_starred = 0`)
+	if err != nil {
+		return 0
+	}
+	defer stmt.Close()
+	deleted := 0
+	for _, id := range staleIDs {
+		if res, err := stmt.Exec(id); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				deleted++
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0
+	}
+	return deleted
 }
 
 func upsertItems(db *sql.DB, items []FetchItem, topicID int64, topicName string, isHot bool, fetchedAt int64) (int, error) {

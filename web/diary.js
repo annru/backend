@@ -18,9 +18,45 @@ const DIARY_TAG_ICONS = ['🏷️', '🌿', '💡', '💼', '🏃', '📚', '✈
 
 const DIARY_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
+const DIARY_FONT_SIZES = [
+    { label: '小号', size: '13px' },
+    { label: '正文', size: '15px' },
+    { label: '中号', size: '18px' },
+    { label: '大号', size: '22px' },
+    { label: '特大', size: '28px' },
+];
+
+const DIARY_TEXT_COLORS = [
+    { name: '默认灰黑', value: '#374151' },
+    { name: '纯黑', value: '#111827' },
+    { name: '浅灰', value: '#6b7280' },
+    { name: '砖红', value: '#dc2626' },
+    { name: '珊瑚橙', value: '#ea580c' },
+    { name: '琥珀黄', value: '#d97706' },
+    { name: '翠绿', value: '#059669' },
+    { name: '湖青', value: '#0891b2' },
+    { name: '宝蓝', value: '#2563eb' },
+    { name: '靛蓝', value: '#4f46e5' },
+    { name: '紫罗兰', value: '#9333ea' },
+    { name: '玫红', value: '#db2777' },
+];
+
+const DIARY_BG_COLORS = [
+    { name: '无高亮', value: 'transparent' },
+    { name: '柠檬黄', value: '#fef08a' },
+    { name: '薄荷绿', value: '#bbf7d0' },
+    { name: '天空蓝', value: '#bfdbfe' },
+    { name: '樱花粉', value: '#fbcfe8' },
+    { name: '薰衣草紫', value: '#e9d5ff' },
+    { name: '杏子橙', value: '#fed7aa' },
+    { name: '浅灰', value: '#e5e7eb' },
+];
+
 let _diaryCalOffset = 0; // 日记日历相对当前月的偏移
 let _diarySelectedDate = ''; // 日记日历选中日期 YYYY-MM-DD
 let _diaryEditorKeyHandler = null;
+let _diaryEditorSelectionHandler = null;
+let _diaryEditorDocClickHandler = null;
 
 function escDiary(s) {
     return String(s == null ? '' : s)
@@ -70,6 +106,183 @@ function cleanupDiaryEditorShortcuts() {
         window.removeEventListener('keydown', _diaryEditorKeyHandler);
         _diaryEditorKeyHandler = null;
     }
+    if (_diaryEditorSelectionHandler) {
+        document.removeEventListener('selectionchange', _diaryEditorSelectionHandler);
+        _diaryEditorSelectionHandler = null;
+    }
+    if (_diaryEditorDocClickHandler) {
+        document.removeEventListener('click', _diaryEditorDocClickHandler);
+        _diaryEditorDocClickHandler = null;
+    }
+}
+
+// 富文本颜色字符串转 Hex（供色板高亮与 <input type="color"> 同步）
+function rgbToHexDiary(colorStr) {
+    if (!colorStr) return '';
+    const s = String(colorStr).trim();
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+    if (/^#[0-9a-f]{3}$/i.test(s)) {
+        return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+    }
+    const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    if (!m) return '';
+    if (m[4] !== undefined && parseFloat(m[4]) === 0) return 'transparent';
+    const hex = n => Math.max(0, Math.min(255, parseInt(n, 10) || 0)).toString(16).padStart(2, '0');
+    return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+}
+
+// 白名单清洗日记富文本 HTML，防止 XSS 与外部垃圾样式
+function sanitizeDiaryHtml(rawHtml) {
+    if (!rawHtml || !String(rawHtml).trim()) return '';
+    const doc = new DOMParser().parseFromString(String(rawHtml), 'text/html');
+    const DROP_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'noscript', 'link', 'meta', 'form', 'input', 'button', 'textarea', 'select']);
+    const ALLOWED_TAGS = new Set(['b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'sub', 'sup', 'span', 'mark', 'code', 'p', 'div', 'br', 'ul', 'ol', 'li', 'blockquote', 'hr', 'h1', 'h2', 'h3', 'h4', 'a']);
+    const FONT_SIZE_LEGACY = { '1': '12px', '2': '13px', '3': '15px', '4': '18px', '5': '22px', '6': '26px', '7': '30px' };
+
+    const isSafeColor = (v) => {
+        if (!v) return false;
+        const s = String(v).trim().toLowerCase();
+        if (!s || s === 'inherit' || s === 'initial' || s === 'unset' || s === 'transparent' || s === 'rgba(0, 0, 0, 0)') return false;
+        return /^#[0-9a-f]{3,8}$/i.test(s) || /^rgba?\(\s*[\d.,\s%]+\)$/i.test(s) || /^[a-z]{3,20}$/i.test(s);
+    };
+
+    const sanitizeStyle = (srcEl, extraStyles = {}) => {
+        const out = [];
+        const st = srcEl.style;
+        const color = extraStyles.color || (st && st.color);
+        if (isSafeColor(color)) out.push(`color:${color.trim()}`);
+
+        const bg = extraStyles.backgroundColor || (st && st.backgroundColor);
+        if (isSafeColor(bg)) out.push(`background-color:${bg.trim()}`);
+
+        const fs = extraStyles.fontSize || (st && st.fontSize);
+        if (fs) {
+            const mPx = String(fs).trim().match(/^(\d+(?:\.\d+)?)px$/i);
+            if (mPx) {
+                const px = Math.max(10, Math.min(48, Math.round(parseFloat(mPx[1]))));
+                out.push(`font-size:${px}px`);
+            } else if (/^\d+(?:\.\d+)?(em|rem)$/i.test(String(fs).trim())) {
+                out.push(`font-size:${String(fs).trim()}`);
+            }
+        }
+
+        const fw = st && st.fontWeight;
+        if (fw && /^(bold|bolder|normal|[4-9]00)$/i.test(String(fw).trim())) {
+            out.push(`font-weight:${String(fw).trim()}`);
+        }
+
+        const fst = st && st.fontStyle;
+        if (fst && /^(italic|normal)$/i.test(String(fst).trim())) {
+            out.push(`font-style:${String(fst).trim()}`);
+        }
+
+        const td = (st && (st.textDecorationLine || st.textDecoration)) || '';
+        if (td) {
+            const parts = String(td).toLowerCase().split(/\s+/).filter(p => p === 'underline' || p === 'line-through');
+            if (parts.length) out.push(`text-decoration:${[...new Set(parts)].join(' ')}`);
+        }
+
+        const ta = st && st.textAlign;
+        if (ta && /^(left|center|right|justify)$/i.test(String(ta).trim())) {
+            out.push(`text-align:${String(ta).trim().toLowerCase()}`);
+        }
+
+        return out.join(';');
+    };
+
+    const cleanNode = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            const txt = (node.nodeValue || '').replace(/\u200B/g, '');
+            return txt ? document.createTextNode(txt) : null;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return null;
+
+        let tag = node.tagName.toLowerCase();
+        if (DROP_TAGS.has(tag)) return null;
+
+        const extraStyles = {};
+        if (tag === 'font') {
+            tag = 'span';
+            const attrColor = node.getAttribute('color');
+            if (attrColor) extraStyles.color = attrColor;
+            const attrSize = node.getAttribute('size');
+            if (attrSize && FONT_SIZE_LEGACY[attrSize]) extraStyles.fontSize = FONT_SIZE_LEGACY[attrSize];
+        }
+
+        if (!ALLOWED_TAGS.has(tag)) {
+            const frag = document.createDocumentFragment();
+            Array.from(node.childNodes).forEach(ch => {
+                const c = cleanNode(ch);
+                if (c) frag.appendChild(c);
+            });
+            return frag;
+        }
+
+        const el = document.createElement(tag);
+        const safeStyle = sanitizeStyle(node, extraStyles);
+        if (safeStyle) el.setAttribute('style', safeStyle);
+
+        if (tag === 'a') {
+            const href = (node.getAttribute('href') || '').trim();
+            if (/^(https?:|mailto:)/i.test(href)) {
+                el.setAttribute('href', href);
+                el.setAttribute('target', '_blank');
+                el.setAttribute('rel', 'noopener noreferrer');
+            }
+        }
+
+        Array.from(node.childNodes).forEach(ch => {
+            const c = cleanNode(ch);
+            if (c) el.appendChild(c);
+        });
+
+        // 解包没有任何样式的冗余 span
+        if (tag === 'span' && !el.getAttribute('style')) {
+            const frag = document.createDocumentFragment();
+            while (el.firstChild) frag.appendChild(el.firstChild);
+            return frag;
+        }
+
+        return el;
+    };
+
+    const out = document.createElement('div');
+    Array.from(doc.body.childNodes).forEach(ch => {
+        const c = cleanNode(ch);
+        if (c) out.appendChild(c);
+    });
+    return out.innerHTML.trim();
+}
+
+// 判断清洗后的 HTML 是否真的包含富文本格式（若仅为纯文本换行则返回 false）
+function hasDiaryRichFormatting(sanitizedHtml) {
+    if (!sanitizedHtml || !String(sanitizedHtml).trim()) return false;
+    const doc = new DOMParser().parseFromString(String(sanitizedHtml), 'text/html');
+    if (doc.body.querySelector('b,strong,i,em,u,s,strike,del,sub,sup,span,mark,code,ul,ol,li,blockquote,hr,h1,h2,h3,h4,a')) {
+        return true;
+    }
+    if (doc.body.querySelector('[style]')) {
+        return true;
+    }
+    return false;
+}
+
+// 纯文本转初始富文本 HTML（兼容历史纯文本日记进入编辑器）
+function diaryPlainTextToHtml(text) {
+    const raw = String(text || '').replace(/\r\n/g, '\n');
+    if (!raw) return '';
+    return raw.split('\n').map(line => (line === '' ? '<div><br></div>' : `<div>${escDiary(line)}</div>`)).join('');
+}
+
+// 从富文本编辑器提取干净纯文本（用于字数统计、列表摘要、全文搜索、Markdown 导出）
+function extractDiaryPlainText(el) {
+    if (!el) return '';
+    const txt = (el.innerText || '')
+        .replace(/\u200B/g, '')
+        .replace(/\u00A0/g, ' ')
+        .replace(/\r\n/g, '\n')
+        .replace(/[ \t\r\n]+$/, '');
+    return txt;
 }
 
 function diaryWeatherFromApi(weatherData) {
@@ -712,6 +925,7 @@ async function renderDiaryEditor(id) {
         diary_date: entry?.diary_date || params.get('date') || diaryTodayStr(),
         title: entry?.title || '',
         content: entry?.content || '',
+        content_html: entry?.content_html || '',
         mood: entry?.mood || 'calm',
         weather: entry?.weather || '',
         location: entry?.location || '',
@@ -786,9 +1000,121 @@ async function renderDiaryEditor(id) {
             </div>
 
             <div>
-                <textarea id="diaryContentInput" rows="12"
-                    placeholder="记录今天发生的事、此刻的心情或想对自己说的话...（支持 Ctrl+S 快捷保存，直接粘贴 Ctrl+V 可上传配图）"
-                    class="w-full px-4 py-3 text-sm text-gray-700 leading-relaxed border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-200 focus:border-emerald-400 resize-y min-h-[240px]">${escDiary(state.content)}</textarea>
+                <div class="border border-gray-200 rounded-xl bg-white focus-within:ring-2 focus-within:ring-emerald-200 focus-within:border-emerald-400 transition">
+                    <!-- 富文本工具栏 -->
+                    <div id="diaryEditorToolbar" class="flex flex-wrap items-center gap-0.5 px-2.5 py-1.5 bg-gray-50/90 border-b border-gray-200 rounded-t-xl">
+                        <button type="button" data-cmd="undo" class="diary-tb-btn" title="撤销 (Ctrl+Z)">↩</button>
+                        <button type="button" data-cmd="redo" class="diary-tb-btn" title="重做 (Ctrl+Y)">↪</button>
+                        <span class="diary-tb-sep"></span>
+
+                        <!-- 字体大小下拉 -->
+                        <div class="relative" id="diaryFontSizeWrap">
+                            <button type="button" id="diaryFontSizeBtn" class="diary-tb-btn gap-1 px-2 text-xs font-medium" title="字体大小">
+                                <span id="diaryFontSizeLabel">正文</span>
+                                <span class="text-[10px] text-gray-400">▾</span>
+                            </button>
+                            <div id="diaryFontSizeMenu" class="hidden absolute left-0 top-full mt-1 z-30 bg-white border border-gray-200 rounded-xl shadow-lg py-1 min-w-[128px]">
+                                ${DIARY_FONT_SIZES.map(fs => `
+                                    <button type="button" data-font-size="${fs.size}" class="w-full px-3 py-1.5 text-left hover:bg-emerald-50 hover:text-emerald-700 flex items-center justify-between gap-3 transition">
+                                        <span style="font-size:${fs.size}; line-height:1.3;">${fs.label}</span>
+                                        <span class="text-[11px] text-gray-400">${fs.size}</span>
+                                    </button>
+                                `).join('')}
+                            </div>
+                        </div>
+                        <span class="diary-tb-sep"></span>
+
+                        <!-- 粗体 / 斜体 / 下划线 / 删除线 -->
+                        <button type="button" data-cmd="bold" class="diary-tb-btn font-bold" title="粗体 (Ctrl+B)">B</button>
+                        <button type="button" data-cmd="italic" class="diary-tb-btn italic font-serif" title="斜体 (Ctrl+I)">I</button>
+                        <button type="button" data-cmd="underline" class="diary-tb-btn underline" title="下划线 (Ctrl+U)">U</button>
+                        <button type="button" data-cmd="strikeThrough" class="diary-tb-btn line-through" title="删除线 (Ctrl+Shift+X)">S</button>
+                        <span class="diary-tb-sep"></span>
+
+                        <!-- 字体颜色 -->
+                        <div class="relative" id="diaryForeColorWrap">
+                            <button type="button" id="diaryForeColorBtn" class="diary-tb-btn flex-col !gap-0 px-1.5" title="字体颜色">
+                                <span class="text-xs font-bold leading-none">A</span>
+                                <span id="diaryForeColorBar" class="w-4 h-1 rounded-full mt-0.5" style="background:#374151"></span>
+                            </button>
+                            <div id="diaryForeColorMenu" class="hidden absolute left-0 top-full mt-1 z-30 bg-white border border-gray-200 rounded-xl shadow-lg p-2.5 w-52">
+                                <div class="text-[11px] text-gray-400 mb-1.5">字体颜色</div>
+                                <div class="grid grid-cols-6 gap-1.5 mb-2">
+                                    ${DIARY_TEXT_COLORS.map(c => `
+                                        <button type="button" data-fore-color="${c.value}" title="${c.name}"
+                                            class="w-6 h-6 rounded-md border border-gray-200 hover:scale-110 transition cursor-pointer" style="background:${c.value}"></button>
+                                    `).join('')}
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-gray-100 gap-2">
+                                    <label class="inline-flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer hover:text-emerald-700">
+                                        <input id="diaryForeColorCustom" type="color" value="#374151" class="w-5 h-5 p-0 border-0 rounded cursor-pointer bg-transparent">
+                                        <span>自定义</span>
+                                    </label>
+                                    <button type="button" data-fore-color="default" class="text-xs text-gray-500 hover:text-emerald-600 px-1.5 py-0.5 rounded hover:bg-gray-100">恢复默认</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 文字背景高亮 -->
+                        <div class="relative" id="diaryBgColorWrap">
+                            <button type="button" id="diaryBgColorBtn" class="diary-tb-btn flex-col !gap-0 px-1.5" title="文字高亮背景色">
+                                <span class="text-[11px] leading-none">🖍️</span>
+                                <span id="diaryBgColorBar" class="w-4 h-1 rounded-full mt-0.5 border border-gray-200" style="background:#fef08a"></span>
+                            </button>
+                            <div id="diaryBgColorMenu" class="hidden absolute left-0 top-full mt-1 z-30 bg-white border border-gray-200 rounded-xl shadow-lg p-2.5 w-52">
+                                <div class="text-[11px] text-gray-400 mb-1.5">文字高亮</div>
+                                <div class="grid grid-cols-4 gap-1.5 mb-2">
+                                    ${DIARY_BG_COLORS.map(c => `
+                                        <button type="button" data-bg-color="${c.value}" title="${c.name}"
+                                            class="h-6 rounded-md border border-gray-200 hover:scale-105 transition cursor-pointer flex items-center justify-center text-[10px] text-gray-500"
+                                            style="background:${c.value === 'transparent' ? '#ffffff' : c.value}">${c.value === 'transparent' ? '无' : ''}</button>
+                                    `).join('')}
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-gray-100 gap-2">
+                                    <label class="inline-flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer hover:text-emerald-700">
+                                        <input id="diaryBgColorCustom" type="color" value="#fef08a" class="w-5 h-5 p-0 border-0 rounded cursor-pointer bg-transparent">
+                                        <span>自定义</span>
+                                    </label>
+                                    <button type="button" data-bg-color="transparent" class="text-xs text-gray-500 hover:text-emerald-600 px-1.5 py-0.5 rounded hover:bg-gray-100">清除高亮</button>
+                                </div>
+                            </div>
+                        </div>
+                        <span class="diary-tb-sep"></span>
+
+                        <!-- 对齐 -->
+                        <button type="button" data-cmd="justifyLeft" class="diary-tb-btn" title="左对齐">
+                            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor"><rect x="1" y="2" width="14" height="1.6" rx="0.8"/><rect x="1" y="6" width="9" height="1.6" rx="0.8"/><rect x="1" y="10" width="12" height="1.6" rx="0.8"/><rect x="1" y="14" width="7" height="1.6" rx="0.8"/></svg>
+                        </button>
+                        <button type="button" data-cmd="justifyCenter" class="diary-tb-btn" title="居中对齐">
+                            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor"><rect x="1" y="2" width="14" height="1.6" rx="0.8"/><rect x="3.5" y="6" width="9" height="1.6" rx="0.8"/><rect x="2" y="10" width="12" height="1.6" rx="0.8"/><rect x="4.5" y="14" width="7" height="1.6" rx="0.8"/></svg>
+                        </button>
+                        <button type="button" data-cmd="justifyRight" class="diary-tb-btn" title="右对齐">
+                            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor"><rect x="1" y="2" width="14" height="1.6" rx="0.8"/><rect x="6" y="6" width="9" height="1.6" rx="0.8"/><rect x="3" y="10" width="12" height="1.6" rx="0.8"/><rect x="8" y="14" width="7" height="1.6" rx="0.8"/></svg>
+                        </button>
+                        <span class="diary-tb-sep"></span>
+
+                        <!-- 列表 / 引用 / 分割线 -->
+                        <button type="button" data-cmd="insertUnorderedList" class="diary-tb-btn" title="无序列表">
+                            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor"><circle cx="2.5" cy="3.5" r="1.2"/><rect x="5.5" y="2.7" width="9.5" height="1.6" rx="0.8"/><circle cx="2.5" cy="8" r="1.2"/><rect x="5.5" y="7.2" width="9.5" height="1.6" rx="0.8"/><circle cx="2.5" cy="12.5" r="1.2"/><rect x="5.5" y="11.7" width="9.5" height="1.6" rx="0.8"/></svg>
+                        </button>
+                        <button type="button" data-cmd="insertOrderedList" class="diary-tb-btn" title="有序列表">
+                            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor"><text x="1" y="5" font-size="5" font-weight="bold">1</text><rect x="5.5" y="2.7" width="9.5" height="1.6" rx="0.8"/><text x="1" y="9.5" font-size="5" font-weight="bold">2</text><rect x="5.5" y="7.2" width="9.5" height="1.6" rx="0.8"/><text x="1" y="14" font-size="5" font-weight="bold">3</text><rect x="5.5" y="11.7" width="9.5" height="1.6" rx="0.8"/></svg>
+                        </button>
+                        <button type="button" id="diaryQuoteBtn" class="diary-tb-btn text-sm" title="引用块">❝</button>
+                        <button type="button" data-cmd="insertHorizontalRule" class="diary-tb-btn text-xs" title="插入分割线">―</button>
+                        <span class="diary-tb-sep"></span>
+
+                        <!-- 清除格式 -->
+                        <button type="button" id="diaryClearFmtBtn" class="diary-tb-btn text-xs px-1.5" title="清除选中文字格式">T<span class="text-[10px] align-sub">×</span></button>
+                    </div>
+
+                    <!-- 可编辑富文本正文区 -->
+                    <div class="relative">
+                        <div id="diaryContentEditor" contenteditable="true" spellcheck="false"
+                            data-placeholder="记录今天发生的事、此刻的心情或想对自己说的话...（支持 Ctrl+S 快捷保存，Ctrl+B/I/U 快捷排版，Ctrl+V 可直接粘贴上传配图）"
+                            class="diary-rich-content diary-rich-editor px-4 py-3.5"></div>
+                    </div>
+                </div>
             </div>
 
             <!-- 标签选择 -->
@@ -997,12 +1323,337 @@ async function renderDiaryEditor(id) {
     renderImageGrid();
     renderAttachmentList();
 
+    // 初始化富文本编辑器内容与工具栏交互
+    const editorEl = $('#diaryContentEditor');
+    editorEl.innerHTML = state.content_html
+        ? sanitizeDiaryHtml(state.content_html)
+        : diaryPlainTextToHtml(state.content);
+
+    let savedRange = null;
+    const isRangeInsideEditor = (range) => {
+        if (!range) return false;
+        return editorEl === range.commonAncestorContainer || editorEl.contains(range.commonAncestorContainer);
+    };
+    const saveSelection = () => {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+            const r = sel.getRangeAt(0);
+            if (isRangeInsideEditor(r)) savedRange = r.cloneRange();
+        }
+    };
+    const restoreSelection = () => {
+        editorEl.focus();
+        if (savedRange && isRangeInsideEditor(savedRange)) {
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(savedRange);
+            return true;
+        }
+        return false;
+    };
+
+    const closeAllToolbarMenus = () => {
+        $('#diaryFontSizeMenu')?.classList.add('hidden');
+        $('#diaryForeColorMenu')?.classList.add('hidden');
+        $('#diaryBgColorMenu')?.classList.add('hidden');
+    };
+
+    const syncEmptyPlaceholder = () => {
+        const plain = extractDiaryPlainText(editorEl);
+        const hasVisualBlock = !!editorEl.querySelector('hr, li');
+        editorEl.classList.toggle('is-empty', !plain.trim() && !hasVisualBlock);
+    };
+
     const updateCounter = () => {
-        const wc = diaryCountWords($('#diaryTitleInput').value) + diaryCountWords($('#diaryContentInput').value);
+        syncEmptyPlaceholder();
+        const wc = diaryCountWords($('#diaryTitleInput').value) + diaryCountWords(extractDiaryPlainText(editorEl));
         $('#diaryWordCounter').textContent = `${wc} 字`;
     };
+
+    const syncToolbarState = () => {
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || !isRangeInsideEditor(sel.getRangeAt(0))) return;
+        saveSelection();
+
+        const cmds = ['bold', 'italic', 'underline', 'strikeThrough', 'justifyLeft', 'justifyCenter', 'justifyRight', 'insertUnorderedList', 'insertOrderedList'];
+        cmds.forEach(cmd => {
+            const btn = $(`#diaryEditorToolbar [data-cmd="${cmd}"]`);
+            if (!btn) return;
+            let active = false;
+            try { active = document.queryCommandState(cmd); } catch (_) {}
+            btn.classList.toggle('active', !!active);
+        });
+
+        // 检查当前光标所在元素样式（引用、字号、颜色）
+        let node = sel.anchorNode;
+        if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+        if (node && editorEl.contains(node)) {
+            const inQuote = !!node.closest('blockquote');
+            $('#diaryQuoteBtn')?.classList.toggle('active', inQuote);
+
+            const cs = window.getComputedStyle(node);
+            const px = Math.round(parseFloat(cs.fontSize) || 15);
+            const matchedSize = DIARY_FONT_SIZES.find(f => parseInt(f.size, 10) === px);
+            const fsLabel = $('#diaryFontSizeLabel');
+            if (fsLabel) fsLabel.textContent = matchedSize ? matchedSize.label : `${px}px`;
+
+            const fgHex = rgbToHexDiary(cs.color);
+            if (fgHex && fgHex !== 'transparent') {
+                const bar = $('#diaryForeColorBar');
+                if (bar) bar.style.background = fgHex;
+                const customFg = $('#diaryForeColorCustom');
+                if (customFg && document.activeElement !== customFg) customFg.value = fgHex;
+            }
+            const bgHex = rgbToHexDiary(cs.backgroundColor);
+            if (bgHex && bgHex !== 'transparent' && bgHex !== '#ffffff') {
+                const bar = $('#diaryBgColorBar');
+                if (bar) bar.style.background = bgHex;
+            }
+        }
+    };
+
+    const applyFontSize = (sizeStr) => {
+        restoreSelection();
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) return;
+        const range = sel.getRangeAt(0);
+        if (!isRangeInsideEditor(range)) return;
+
+        if (range.collapsed) {
+            const span = document.createElement('span');
+            span.style.fontSize = sizeStr;
+            const zw = document.createTextNode('\u200B');
+            span.appendChild(zw);
+            range.insertNode(span);
+            const newRange = document.createRange();
+            newRange.setStart(zw, 1);
+            newRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(newRange);
+        } else {
+            document.execCommand('styleWithCSS', false, false);
+            document.execCommand('fontSize', false, '7');
+            const fonts = Array.from(editorEl.querySelectorAll('font[size="7"]'));
+            const created = [];
+            fonts.forEach(fontEl => {
+                const span = document.createElement('span');
+                span.style.fontSize = sizeStr;
+                while (fontEl.firstChild) {
+                    const ch = fontEl.firstChild;
+                    if (ch.nodeType === Node.ELEMENT_NODE && ch.style && ch.style.fontSize) {
+                        ch.style.removeProperty('font-size');
+                    }
+                    span.appendChild(ch);
+                }
+                fontEl.parentNode.replaceChild(span, fontEl);
+                created.push(span);
+            });
+            if (created.length) {
+                const newRange = document.createRange();
+                newRange.setStartBefore(created[0]);
+                newRange.setEndAfter(created[created.length - 1]);
+                sel.removeAllRanges();
+                sel.addRange(newRange);
+            }
+        }
+        saveSelection();
+        updateCounter();
+        syncToolbarState();
+    };
+
+    const applyForeColor = (color) => {
+        restoreSelection();
+        const val = color === 'default' ? '#374151' : color;
+        document.execCommand('styleWithCSS', false, true);
+        document.execCommand('foreColor', false, val);
+        const bar = $('#diaryForeColorBar');
+        if (bar) bar.style.background = val;
+        const customFg = $('#diaryForeColorCustom');
+        if (customFg && /^#[0-9a-f]{6}$/i.test(val) && document.activeElement !== customFg) {
+            customFg.value = val;
+        }
+        saveSelection();
+        syncToolbarState();
+    };
+
+    const applyBgColor = (color) => {
+        restoreSelection();
+        document.execCommand('styleWithCSS', false, true);
+        const ok = document.execCommand('hiliteColor', false, color);
+        if (!ok) {
+            try { document.execCommand('backColor', false, color); } catch (_) {}
+        }
+        const bar = $('#diaryBgColorBar');
+        if (bar) bar.style.background = color === 'transparent' ? '#ffffff' : color;
+        saveSelection();
+        syncToolbarState();
+    };
+
+    // 阻止工具栏按钮抢走正文选区（排除 color input 及其 label 自身）
+    $('#diaryEditorToolbar').addEventListener('mousedown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.closest('label')) {
+            saveSelection();
+            return;
+        }
+        e.preventDefault();
+    });
+
+    // 基础 execCommand 按钮
+    $$('#diaryEditorToolbar [data-cmd]').forEach(btn => {
+        btn.onclick = () => {
+            closeAllToolbarMenus();
+            restoreSelection();
+            const cmd = btn.dataset.cmd;
+            document.execCommand('styleWithCSS', false, false);
+            document.execCommand(cmd, false, null);
+            saveSelection();
+            updateCounter();
+            syncToolbarState();
+        };
+    });
+
+    // 引用块切换
+    $('#diaryQuoteBtn').onclick = () => {
+        closeAllToolbarMenus();
+        restoreSelection();
+        const sel = window.getSelection();
+        let node = sel && sel.anchorNode;
+        if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+        const inQuote = !!(node && editorEl.contains(node) && node.closest('blockquote'));
+        document.execCommand('formatBlock', false, inQuote ? 'div' : 'blockquote');
+        saveSelection();
+        updateCounter();
+        syncToolbarState();
+    };
+
+    // 清除格式
+    $('#diaryClearFmtBtn').onclick = () => {
+        closeAllToolbarMenus();
+        restoreSelection();
+        document.execCommand('removeFormat', false, null);
+        // 同时清理选区可能残留的块级引用/标题与内联字号
+        const sel = window.getSelection();
+        let node = sel && sel.anchorNode;
+        if (node && node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+        if (node && editorEl.contains(node) && node.closest('blockquote, h1, h2, h3, h4')) {
+            document.execCommand('formatBlock', false, 'div');
+        }
+        if (sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed) {
+            const range = sel.getRangeAt(0);
+            const spans = Array.from(editorEl.querySelectorAll('span[style]'));
+            spans.forEach(sp => {
+                if (range.intersectsNode(sp)) {
+                    sp.removeAttribute('style');
+                }
+            });
+        }
+        saveSelection();
+        updateCounter();
+        syncToolbarState();
+    };
+
+    // 字体大小菜单
+    $('#diaryFontSizeBtn').onclick = (e) => {
+        e.stopPropagation();
+        saveSelection();
+        const menu = $('#diaryFontSizeMenu');
+        const willOpen = menu.classList.contains('hidden');
+        closeAllToolbarMenus();
+        if (willOpen) menu.classList.remove('hidden');
+    };
+    $$('#diaryFontSizeMenu [data-font-size]').forEach(btn => {
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            closeAllToolbarMenus();
+            applyFontSize(btn.dataset.fontSize);
+        };
+    });
+
+    // 字体颜色菜单
+    $('#diaryForeColorBtn').onclick = (e) => {
+        e.stopPropagation();
+        saveSelection();
+        const menu = $('#diaryForeColorMenu');
+        const willOpen = menu.classList.contains('hidden');
+        closeAllToolbarMenus();
+        if (willOpen) menu.classList.remove('hidden');
+    };
+    $$('#diaryForeColorMenu [data-fore-color]').forEach(btn => {
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            closeAllToolbarMenus();
+            applyForeColor(btn.dataset.foreColor);
+        };
+    });
+    $('#diaryForeColorCustom').addEventListener('input', (e) => {
+        applyForeColor(e.target.value);
+    });
+    $('#diaryForeColorCustom').addEventListener('change', (e) => {
+        applyForeColor(e.target.value);
+        closeAllToolbarMenus();
+    });
+
+    // 背景高亮菜单
+    $('#diaryBgColorBtn').onclick = (e) => {
+        e.stopPropagation();
+        saveSelection();
+        const menu = $('#diaryBgColorMenu');
+        const willOpen = menu.classList.contains('hidden');
+        closeAllToolbarMenus();
+        if (willOpen) menu.classList.remove('hidden');
+    };
+    $$('#diaryBgColorMenu [data-bg-color]').forEach(btn => {
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            closeAllToolbarMenus();
+            applyBgColor(btn.dataset.bgColor);
+        };
+    });
+    $('#diaryBgColorCustom').addEventListener('input', (e) => {
+        applyBgColor(e.target.value);
+    });
+    $('#diaryBgColorCustom').addEventListener('change', (e) => {
+        applyBgColor(e.target.value);
+        closeAllToolbarMenus();
+    });
+
+    _diaryEditorDocClickHandler = (e) => {
+        if (!e.target.closest('#diaryFontSizeWrap, #diaryForeColorWrap, #diaryBgColorWrap')) {
+            closeAllToolbarMenus();
+        }
+    };
+    document.addEventListener('click', _diaryEditorDocClickHandler);
+
+    _diaryEditorSelectionHandler = () => syncToolbarState();
+    document.addEventListener('selectionchange', _diaryEditorSelectionHandler);
+
     $('#diaryTitleInput').addEventListener('input', updateCounter);
-    $('#diaryContentInput').addEventListener('input', updateCounter);
+    editorEl.addEventListener('input', () => { updateCounter(); syncToolbarState(); });
+    editorEl.addEventListener('keyup', syncToolbarState);
+    editorEl.addEventListener('mouseup', syncToolbarState);
+    editorEl.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'x') {
+            e.preventDefault();
+            document.execCommand('strikeThrough', false, null);
+            syncToolbarState();
+        } else if (e.key === 'Escape') {
+            closeAllToolbarMenus();
+        }
+    });
+
+    // 编辑器内部复制时标记来源，便于粘贴时保留富文本；外部粘贴则转为干净纯文本
+    editorEl.addEventListener('copy', (e) => {
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+        const container = document.createElement('div');
+        container.appendChild(sel.getRangeAt(0).cloneContents());
+        e.clipboardData.setData('text/plain', sel.toString());
+        e.clipboardData.setData('text/html', sanitizeDiaryHtml(container.innerHTML));
+        e.clipboardData.setData('application/x-diary-rich', '1');
+        e.preventDefault();
+    });
+
+    updateCounter();
 
     $('#diaryFetchWeatherBtn').onclick = async () => {
         const btn = $('#diaryFetchWeatherBtn');
@@ -1049,19 +1700,39 @@ async function renderDiaryEditor(id) {
         e.target.value = '';
     });
 
-    // 支持拖拽与粘贴图片
-    const contentArea = $('#diaryContentInput');
-    contentArea.addEventListener('paste', (e) => {
-        const items = e.clipboardData && e.clipboardData.items;
-        if (!items) return;
+    // 支持粘贴上传图片 & 干净文本/内部富文本粘贴
+    editorEl.addEventListener('paste', (e) => {
+        const cd = e.clipboardData;
+        if (!cd) return;
+        const items = cd.items;
         const files = [];
-        for (const it of items) {
-            if (it.kind === 'file' && it.type.startsWith('image/')) {
-                const f = it.getAsFile();
-                if (f) files.push(f);
+        if (items) {
+            for (const it of items) {
+                if (it.kind === 'file' && it.type.startsWith('image/')) {
+                    const f = it.getAsFile();
+                    if (f) files.push(f);
+                }
             }
         }
-        if (files.length) handleUploadFiles(files);
+        if (files.length) {
+            e.preventDefault();
+            handleUploadFiles(files);
+            return;
+        }
+        e.preventDefault();
+        if (cd.getData('application/x-diary-rich') === '1') {
+            const clean = sanitizeDiaryHtml(cd.getData('text/html'));
+            if (clean) {
+                document.execCommand('insertHTML', false, clean);
+                updateCounter();
+                return;
+            }
+        }
+        const plain = cd.getData('text/plain');
+        if (plain) {
+            document.execCommand('insertText', false, plain);
+            updateCounter();
+        }
     });
     const gridWrap = $('#diaryImageGrid');
     gridWrap.addEventListener('dragover', (e) => { e.preventDefault(); gridWrap.classList.add('ring-2', 'ring-emerald-300', 'rounded-xl'); });
@@ -1075,10 +1746,14 @@ async function renderDiaryEditor(id) {
     let saving = false;
     const doSave = async () => {
         if (saving) return;
+        const plainContent = extractDiaryPlainText(editorEl);
+        const sanitizedHtml = sanitizeDiaryHtml(editorEl.innerHTML);
+        const richHtml = hasDiaryRichFormatting(sanitizedHtml) ? sanitizedHtml : '';
         const payload = {
             diary_date: $('#diaryDateInput').value || diaryTodayStr(),
             title: $('#diaryTitleInput').value.trim(),
-            content: $('#diaryContentInput').value,
+            content: plainContent,
+            content_html: richHtml,
             mood: state.mood,
             weather: $('#diaryWeatherInput').value.trim(),
             location: $('#diaryLocationInput').value.trim(),
@@ -1088,7 +1763,7 @@ async function renderDiaryEditor(id) {
             is_favorite: $('#diaryFavCheck').checked,
             is_pinned: $('#diaryPinCheck').checked,
         };
-        if (!payload.title && !payload.content.trim() && !payload.images.length && !payload.attachments.length) {
+        if (!payload.title && !payload.content.trim() && !payload.content_html && !payload.images.length && !payload.attachments.length) {
             alert('标题、正文、配图或附件至少填写一项');
             return;
         }
@@ -1181,7 +1856,9 @@ async function renderDiaryDetail(id) {
 
             ${entry.title ? `<h1 class="text-2xl font-bold text-gray-900 mb-4 leading-snug">${escDiary(entry.title)}</h1>` : ''}
 
-            ${entry.content ? `<div class="text-[15px] text-gray-700 leading-8 whitespace-pre-wrap break-words">${escDiary(entry.content)}</div>` : ''}
+            ${entry.content_html
+                ? `<div class="diary-rich-content">${sanitizeDiaryHtml(entry.content_html)}</div>`
+                : (entry.content ? `<div class="diary-rich-content whitespace-pre-wrap">${escDiary(entry.content)}</div>` : '')}
 
             ${(entry.images && entry.images.length) ? `
             <div class="mt-6 pt-5 border-t border-gray-100">
