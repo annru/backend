@@ -431,6 +431,66 @@ func TestEDiaryImportAndDedup(t *testing.T) {
 	}
 }
 
+func TestRichTextContentHTML(t *testing.T) {
+	mux, _ := setupTestServer(t)
+
+	// 1. 创建带富文本 HTML 的日记（含危险脚本，验证服务端清洗与纯文本字数统计）
+	rr := doJSON(t, mux, http.MethodPost, "/api/diary/entries", map[string]any{
+		"diary_date":   "2026-12-26",
+		"title":        "富文本测试",
+		"content":      "粗体与红色大字",
+		"content_html": `<div><b>粗体</b>与<span style="color:#dc2626;font-size:22px" onclick="alert(1)">红色大字</span><script>evil()</script></div>`,
+		"mood":         "happy",
+	})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create rich status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var created Entry
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if strings.Contains(created.ContentHTML, "<script") || strings.Contains(created.ContentHTML, "onclick") {
+		t.Fatalf("expected dangerous html sanitized, got %q", created.ContentHTML)
+	}
+	if !strings.Contains(created.ContentHTML, "<b>粗体</b>") || !strings.Contains(created.ContentHTML, "color:#dc2626") {
+		t.Fatalf("expected formatting preserved, got %q", created.ContentHTML)
+	}
+	// 字数统计只统计 title + plain content（5 + 7 = 12），不包含 HTML 标签
+	if created.WordCount != 12 {
+		t.Fatalf("expected word_count=12, got %d", created.WordCount)
+	}
+
+	// 2. 仅传 content_html 时应自动提取纯文本 content
+	rr2 := doJSON(t, mux, http.MethodPost, "/api/diary/entries", map[string]any{
+		"diary_date":   "2026-12-26",
+		"content_html": `<div><i>斜体内容</i></div>`,
+	})
+	if rr2.Code != http.StatusCreated {
+		t.Fatalf("create html-only status = %d, body = %s", rr2.Code, rr2.Body.String())
+	}
+	var created2 Entry
+	json.Unmarshal(rr2.Body.Bytes(), &created2)
+	if created2.Content != "斜体内容" || created2.WordCount != 4 {
+		t.Fatalf("expected fallback plain text '斜体内容' (wc=4), got content=%q wc=%d", created2.Content, created2.WordCount)
+	}
+
+	// 3. PUT 更新富文本格式
+	rrPut := doJSON(t, mux, http.MethodPut, "/api/diary/entries/"+stringInt(created.ID), map[string]any{
+		"diary_date":   "2026-12-26",
+		"title":        "富文本测试",
+		"content":      "更新后的斜体",
+		"content_html": `<div><i>更新后的斜体</i></div>`,
+	})
+	if rrPut.Code != 200 {
+		t.Fatalf("put rich status = %d, body = %s", rrPut.Code, rrPut.Body.String())
+	}
+	var updated Entry
+	json.Unmarshal(rrPut.Body.Bytes(), &updated)
+	if !strings.Contains(updated.ContentHTML, "<i>更新后的斜体</i>") || updated.Content != "更新后的斜体" {
+		t.Fatalf("unexpected updated entry: %+v", updated)
+	}
+}
+
 func stringInt(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)

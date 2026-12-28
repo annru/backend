@@ -260,6 +260,7 @@ async function route() {
         }
         if (page === 'library') {
             if (sub === 'reading') return await renderLibraryPage('reading');
+            if (sub === 'cinema') return await renderCinemaPage();
             return await renderLibraryPage('watching');
         }
         if (page === 'todo') {
@@ -1249,6 +1250,7 @@ async function renderDashboard() {
                 (newData.tennis?.length ?? 0) !== (oldD.tennis?.length ?? 0) ||
                 (newData.diet?.length ?? 0) !== (oldD.diet?.length ?? 0) ||
                 (newData.diary?.length ?? 0) !== (oldD.diary?.length ?? 0) ||
+                (newData.todoData?.tasks?.length ?? 0) !== (oldD.todoData?.tasks?.length ?? 0) ||
                 JSON.stringify(newData.partners || []) !== JSON.stringify(oldD.partners || [])) {
                 cache.data = newData; cache.at = Date.now();
                 renderDashboardInner(newData);
@@ -1270,8 +1272,9 @@ async function refreshDashboardInBg() {
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
+    const hideTodo = isModuleGroupHidden('todo');
     const hideWechat = isRouteHidden('wechat', '');
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus] = await Promise.all([
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus, todoData] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/records').catch(() => []),
@@ -1283,15 +1286,17 @@ async function refreshDashboardInBg() {
         hideDiet ? Promise.resolve([]) : api('GET','/api/diet/ingredients').catch(() => []),
         hideWechat ? Promise.resolve(null) : api('GET','/api/wechat/summary').catch(() => null),
         api('GET','/api/bus/status').catch(() => null),
+        hideTodo ? Promise.resolve(null) : api('GET','/api/todo/tasks?status=open').catch(() => null),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData }) {
     const hideTennis = isModuleGroupHidden('tennis');
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
+    const hideTodo = isModuleGroupHidden('todo');
     const hideWechat = isRouteHidden('wechat', '');
     if (hideTennis) { tennisAll = []; courts = []; partners = []; }
     if (hideDiet) { dietAll = []; ingredientsAll = []; }
@@ -1336,11 +1341,21 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         ? `<div id="dashboard-bus-slot">${window.renderBusDashboardCard(busStatus)}</div>`
         : '';
 
+    const todoHtml = (!hideTodo && typeof window.renderTodoDashboardCard === 'function')
+        ? `<div id="dashboard-todo-slot">${window.renderTodoDashboardCard(todoData)}</div>`
+        : '';
+
     view.innerHTML = `
     <!-- 顶部欢迎 -->
-    <div class="mb-6">
-        <h1 class="text-2xl font-bold text-gray-800">🏠 仪表盘</h1>
-        <p class="text-gray-400 text-sm mt-1">${new Date().toLocaleDateString('zh-CN', {weekday:'long', year:'numeric', month:'long', day:'numeric'})}</p>
+    <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div>
+            <h1 class="text-2xl font-bold text-gray-800">🏠 仪表盘</h1>
+            <p class="text-gray-400 text-sm mt-1">${new Date().toLocaleDateString('zh-CN', {weekday:'long', year:'numeric', month:'long', day:'numeric'})}</p>
+        </div>
+        <button type="button" id="dashboardGlobalSearchBtn" class="inline-flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-white hover:bg-gray-50 border border-gray-200 hover:border-emerald-300 shadow-sm text-sm text-gray-500 hover:text-gray-800 transition cursor-pointer min-w-[240px] sm:min-w-[290px]">
+            <span class="inline-flex items-center gap-2"><span>🔍</span><span>搜索子菜单或任意内容...</span></span>
+            <kbd class="hidden sm:inline-block px-1.5 py-0.5 text-[11px] font-mono bg-gray-100 text-gray-400 rounded-md border border-gray-200">Ctrl K</kbd>
+        </button>
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
@@ -1348,6 +1363,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         <div class="space-y-5 lg:col-span-2">
             ${busHtml}
             ${weatherHtml}
+            ${todoHtml}
             <div>${tennisCards}${memoriesHtml}</div>
         </div>
         <!-- 右列 -->
@@ -1360,6 +1376,11 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         </div>
     </div>`;
 
+    const dashSearchBtn = document.getElementById('dashboardGlobalSearchBtn');
+    if (dashSearchBtn && typeof window.openGlobalSearch === 'function') {
+        dashSearchBtn.onclick = () => window.openGlobalSearch();
+    }
+
     const wxDashSlot = document.getElementById('dashboard-wechat-slot');
     if (wxDashSlot && typeof window.bindDashboardWeChatEvents === 'function') {
         window.bindDashboardWeChatEvents(wxDashSlot);
@@ -1367,6 +1388,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const busDashSlot = document.getElementById('dashboard-bus-slot');
     if (busDashSlot && typeof window.bindDashboardBusEvents === 'function') {
         window.bindDashboardBusEvents(busDashSlot);
+    }
+    const todoDashSlot = document.getElementById('dashboard-todo-slot');
+    if (todoDashSlot && typeof window.bindDashboardTodoEvents === 'function') {
+        window.bindDashboardTodoEvents(todoDashSlot);
     }
 
     // 仪表盘库存提醒快捷按钮（-1 / 更新日期）
@@ -1393,7 +1418,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         a.onclick = () => { window.__dashboardFrom = a.dataset.fromDashboard; };
     });
 
-    // 月历点击 → 直接更新下方约球记录（不跳转）
+    // 月历点击 → 直接更新右侧约球记录（不跳转）
     $$('[data-day]').forEach(el => {
         el.onclick = () => {
             const d = el.dataset.day;
@@ -1418,7 +1443,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
 
             if (dayRecords.length === 0) {
                 container.innerHTML = `
-                    <div class="flex items-center justify-between mb-2">
+                    <div class="flex items-center justify-between py-1 mb-1">
                         <div class="text-xs text-gray-400">📅 ${dateStr}</div>
                         ${isHistoryDate ? '' : `<button id="back-to-upcoming" class="text-[11px] text-blue-500 hover:underline">← 即将开始</button>`}
                     </div>
@@ -1440,7 +1465,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
                             ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-400 shrink-0">已完成</span>'
                             : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-600 shrink-0">即将开始</span>');
                     const rowCls = isPast ? 'opacity-50' : '';
-                    return `<div class="flex items-start gap-2 text-sm py-1 ${rowCls}">
+                    return `<div class="flex items-center gap-2 text-sm py-1 ${rowCls}">
                         <span class="text-base font-bold text-gray-800 w-14 shrink-0 tabular-nums">${rhhmm}</span>
                         <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
                         <span class="flex items-center gap-1 flex-1 min-w-0"><span class="truncate text-gray-700">${r.partner || '自由活动'}</span>${tennisGenderIcon(r.partner, partnerGender)}</span>
@@ -1449,7 +1474,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
                     </div>`;
                 }).join('');
                 container.innerHTML = `
-                    <div class="flex items-center justify-between mb-2">
+                    <div class="flex items-center justify-between py-1 mb-1">
                         <div class="text-xs text-gray-400">📅 ${dateStr} · ${dayRecords.length} 场</div>
                         ${isHistoryDate ? '' : `<button id="back-to-upcoming" class="text-[11px] text-blue-500 hover:underline">← 即将开始</button>`}
                     </div>
@@ -1710,12 +1735,12 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
         const maxDots = 5;
         const eventsHtml = list.slice(0, maxDots).map(r => {
             const atCls = r.appoint_type === '陪练' ? 'bg-amber-400' : 'bg-emerald-400';
-            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block mx-[2px]"></span>`;
+            return `<span class="${atCls} w-1.5 h-1.5 rounded-full inline-block shrink-0"></span>`;
         }).join('');
         cells += `
         <div data-day="${d}" class="h-11 rounded-md ${isToday?'ring-2 ring-blue-400 bg-blue-50':'hover:bg-gray-50'} cursor-pointer transition flex flex-col items-center justify-center relative">
             <span class="text-xs ${isToday?'text-blue-600 font-bold':'text-gray-600'}">${d}</span>
-            ${list.length ? `<div class="mt-1 flex items-center">${eventsHtml}${list.length>maxDots?`<span class="text-[9px] text-gray-400 ml-0.5">+${list.length-maxDots}</span>`:''}</div>` : ''}
+            ${list.length ? `<div class="mt-1 flex items-center justify-center gap-[2px]">${eventsHtml}${list.length>maxDots?`<span class="text-[9px] text-gray-400 leading-none">+${list.length-maxDots}</span>`:''}</div>` : ''}
         </div>`;
     }
 
@@ -1770,7 +1795,7 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
                 <span class="${atCls} text-[10px] px-1.5 py-0.5 rounded shrink-0">${r.appoint_type}</span>
                 <span class="flex items-center gap-1 min-w-0 flex-1">
                     <span class="truncate text-gray-700 font-medium">${r.partner || '自由活动'}</span>${tennisGenderIcon(r.partner, partnerGender)}
-                    <span class="text-gray-300 mx-1">·</span>
+                    <span class="text-gray-300 mx-0.5 shrink-0">·</span>
                     <span class="truncate text-xs text-gray-400">📍 ${venue.split(' · ')[0]}</span>
                 </span>
             </div>`;
@@ -1779,7 +1804,7 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
     }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
 
     return `
-    <div class="bg-white ${hasAttachedCard ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'} border border-gray-100 p-5">
+    <div class="tennis-month-card bg-white ${hasAttachedCard ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'} border border-gray-100 p-5">
         <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-1">
                 <button data-cal-prev class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="上个月">‹</button>
@@ -1789,13 +1814,17 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
             </div>
             <a href="#/tennis" data-from-dashboard="tennis" class="text-xs text-blue-500 hover:underline">全部记录 →</a>
         </div>
-        <div class="grid grid-cols-7 gap-1 mb-2">
-            ${dayNames.map((n,i) => `<div class="text-center text-xs ${(i===0||i===6)?'text-rose-400 font-semibold':'text-gray-400'} py-1">${n}</div>`).join('')}
-            ${cells}
-        </div>
-        <div class="mt-4 pt-3 border-t border-gray-100" id="tennis-schedule-list">
-            <div class="text-xs text-gray-400 mb-2">📍 即将开始</div>
-            ${upcomingHtml}
+        <div class="tennis-month-body">
+            <div class="tennis-month-cal">
+                <div class="grid grid-cols-7 gap-1">
+                    ${dayNames.map((n,i) => `<div class="text-center text-xs ${(i===0||i===6)?'text-rose-400 font-semibold':'text-gray-400'} py-1">${n}</div>`).join('')}
+                    ${cells}
+                </div>
+            </div>
+            <div class="tennis-month-schedule" id="tennis-schedule-list">
+                <div class="text-xs text-gray-400 py-1 mb-1">📍 即将开始</div>
+                ${upcomingHtml}
+            </div>
         </div>
     </div>`;
 }
@@ -10348,6 +10377,22 @@ async function renderEmrStats() {
 
 // ========== 版本更新记录 ==========
 const CHANGELOG = [
+    { date: '2026-12-27', title: '📺 本地影院海报墙 + 约球自动入待办 + 工资核对表', items: [
+        '📺 「阅读与影音」新增「本地影院」子模块（独立 cinema.db + 本地海报缓存 storage/cinema/art/），支持在不启动 Jellyfin 服务的情况下直接只读迁移本地 jellyfin.db 电影/剧集元数据、高分海报剧照与观看进度，卸载 Jellyfin 后重新扫描也完整保留已迁移数据',
+        '🎞️ 本地影院提供精选横幅、继续观看断点续播、2:3 海报墙与多维筛选；支持 MP4 原画 Range 直连播放、MKV/AVI/RMVB/DTS 实时 FFmpeg 兼容转码（支持任意时刻拖拽）、一键调用本机播放器及「记入影音」联动',
+        '✅ 网球约球计划自动同步到「待办清单」与仪表盘待办卡片：未来未取消的约球/陪练自动生成带日期与开始时间的「网球」待办，自动跟随改期/取消，结束后自动标为已完成并尊重手动删除',
+        '📋 「收支统计」新增低调入口的 deayea 工资发放核对弹窗（位于月度明细「对应年月」列头及年度统计公司标签细分内），提供年×12月总览矩阵、未发清单一键复制、已发分笔明细，完整兼容隐私隐藏金额模式',
+    ]},
+    { date: '2026-12-26', title: '✍️ 日记编辑器升级富文本排版工具栏', items: [
+        '✍️ 「我的日记」写日记/编辑页升级可视化富文本编辑器，新增撤销重做、字体大小、文字颜色、背景高亮、粗体、斜体、下划线、删除线、对齐、有序/无序列表、引用块、分割线与清除格式工具',
+        '🛡️ 采用纯文本 content + 清洗后富文本 content_html 双字段存储，详情页还原富文本排版的同时，字数统计、全文检索、列表摘要、往年今日与 Markdown 导出均保持干净纯文本，并保留 Ctrl+S 保存与 Ctrl+V 粘贴上传配图',
+    ]},
+    { date: '2026-12-25', title: '🌐 全网调研 + 💹 投资与建议 + 🚌 公交提醒 + 🔍 全局搜索', items: [
+        '🌐 概览区新增「全网调研」模块：聚合多平台热点榜单、感兴趣话题订阅与实时检索',
+        '💹 新增「投资与建议」模块：支持东方财富交割单导入、持仓盈亏分析与 AI 复盘建议',
+        '🚌 新增「公交实时提醒」模块与仪表盘早高峰班车倒计时卡片；日记模块新增「💡 零碎想法」闪念记录',
+        '🔍 新增全站快捷搜索与仪表盘「✅ 待办清单」卡片（支持快捷录入与工位隐私模糊模式）',
+    ]},
     { date: '2026-12-24', title: '📤 人生系统 v0.5.0：VPS 文件中转站', items: [
         '📤 侧边栏新增「文件中转」菜单，直接复用 sync.json 的 SSH 免密连接，在 VPS 独立使用 homeserver-transfer 目录，与日常数据同步完全隔离',
         '📂 支持拖拽文件、弹框多选与 Ctrl+V 粘贴上传，可填写可选备注并自动标记来源电脑；后端流式直传并校验字节完整性，同名自动编号防覆盖',

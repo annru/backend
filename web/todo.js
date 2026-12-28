@@ -157,6 +157,7 @@ async function renderTodoListPage() {
 
                     <div class="flex flex-wrap items-center gap-2 mt-2.5 text-xs">
                         <button type="button" data-todo-cat-pick="${escTodo(catLabel)}" class="px-2 py-0.5 rounded-md border text-[11px] font-medium ${todoCatClass(t.category)}">${escTodo(catLabel)}</button>
+                        ${t.source === 'tennis_sync' ? `<span class="px-2 py-0.5 rounded-full text-[11px] bg-teal-50 text-teal-700 border border-teal-200/80" title="来自网球日志约球计划，自动保持同步">🎾 自动同步</span>` : ''}
                         ${renderDueBadge(t)}
                         ${t.reminder_time ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-50 text-amber-700">⏰ ${escTodo(t.reminder_time)}</span>` : ''}
                         ${t.priority >= 3 ? `<span class="px-2 py-0.5 rounded-full text-[11px] ${prio.badge}">${prio.label}优先级</span>` : ''}
@@ -168,6 +169,7 @@ async function renderTodoListPage() {
     };
 
     view.innerHTML = `
+    ${window.__dashboardFrom === 'todo' ? `<a href="#/home" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回仪表盘</a>` : ''}
     <!-- 顶栏 -->
     <div class="flex flex-wrap items-start justify-between gap-4 mb-5">
         <div>
@@ -887,3 +889,248 @@ function openTodoImportModal() {
         }
     };
 }
+
+// ========== 🏠 仪表盘待办清单面板（位于天气卡片下方） ==========
+const __todoDashState = {
+    expanded: false,
+    rawTasks: [],
+    tasks: [],
+    stats: {},
+    get privacy() {
+        try { return localStorage.getItem('todo_dash_privacy') === '1'; } catch (_) { return false; }
+    },
+    set privacy(v) {
+        try { localStorage.setItem('todo_dash_privacy', v ? '1' : '0'); } catch (_) {}
+    },
+};
+
+function sortDashboardTodos(tasks, today) {
+    return [...(tasks || [])].filter(t => !t.is_done && Boolean(String(t.due_date || '').trim())).sort((a, b) => {
+        const rank = (t) => {
+            if (t.due_date < today) return 0; // 已逾期最优先
+            if (t.due_date === today) return 1; // 今天到期
+            return 2; // 未来有日期
+        };
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        if (a.due_date !== b.due_date) {
+            return a.due_date.localeCompare(b.due_date);
+        }
+        const ta = String(a.reminder_time || ''), tb = String(b.reminder_time || '');
+        if (ta !== tb) {
+            if (!ta) return 1;
+            if (!tb) return -1;
+            return ta.localeCompare(tb);
+        }
+        if ((b.priority || 2) !== (a.priority || 2)) {
+            return (b.priority || 2) - (a.priority || 2);
+        }
+        return (b.id || 0) - (a.id || 0);
+    });
+}
+
+window.renderTodoDashboardCard = function (todoData) {
+    const today = todoTodayStr();
+    const rawTasks = Array.isArray(todoData?.tasks) ? todoData.tasks : [];
+    const stats = todoData?.stats || {};
+    const openTasks = sortDashboardTodos(rawTasks, today);
+    const noDateCount = rawTasks.filter(t => !t.is_done && !String(t.due_date || '').trim()).length;
+    const privacy = __todoDashState.privacy;
+    const blurCls = privacy ? 'blur-sm group-hover:blur-none transition-all duration-150 select-none' : '';
+
+    __todoDashState.rawTasks = rawTasks;
+    __todoDashState.tasks = openTasks;
+    __todoDashState.stats = stats;
+
+    const overdueCount = openTasks.filter(t => t.due_date < today).length;
+    const todayCount = openTasks.filter(t => t.due_date === today).length;
+    const defaultLimit = 8;
+    const visibleTasks = __todoDashState.expanded ? openTasks : openTasks.slice(0, defaultLimit);
+    const hasMore = openTasks.length > defaultLimit;
+
+    const renderDue = (t) => {
+        const shortD = t.due_date.slice(5);
+        if (t.due_date < today) return `<span class="text-[11px] text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded font-medium font-mono shrink-0">⚠️ 逾期 ${escTodo(shortD)}</span>`;
+        if (t.due_date === today) return `<span class="text-[11px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded font-medium shrink-0">🎯 今天</span>`;
+        return `<span class="text-[11px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded font-mono shrink-0">📅 ${escTodo(shortD)}</span>`;
+    };
+
+    const itemsHtml = visibleTasks.length === 0
+        ? `<div class="py-6 text-center text-sm text-gray-400">🎉 当前没有设定日期的未完成待办${noDateCount > 0 ? `<span class="text-xs text-gray-400 ml-1">（全部待办中另有 ${noDateCount} 项无日期事项）</span>` : ''}</div>`
+        : `<div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+            ${visibleTasks.map(t => {
+                const isOverdue = !!(t.due_date && t.due_date < today);
+                const prio = TODO_PRIORITIES[t.priority || 2] || TODO_PRIORITIES[2];
+                const subs = Array.isArray(t.subtasks) ? t.subtasks : [];
+                const subDone = subs.filter(s => s.done).length;
+                return `
+                <div class="group flex items-start gap-2.5 px-3 py-2.5 rounded-xl border transition ${isOverdue ? 'bg-rose-50/40 border-rose-200/80 hover:border-rose-300' : 'bg-gray-50/70 border-gray-100 hover:bg-white hover:border-emerald-200'}">
+                    <button type="button" data-dash-todo-done="${t.id}" title="标记完成"
+                        class="mt-0.5 w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center transition cursor-pointer ${isOverdue ? 'border-rose-400 hover:bg-rose-500 hover:text-white' : 'border-gray-300 hover:border-emerald-500 hover:bg-emerald-500 hover:text-white'} text-transparent text-[10px] leading-none">✓</button>
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-center justify-between gap-1.5">
+                            <button type="button" data-dash-todo-edit="${t.id}" title="${privacy ? '点击编辑' : escTodo(t.title)}"
+                                class="text-left text-sm font-medium text-gray-800 hover:text-emerald-700 truncate cursor-pointer flex-1 min-w-0 ${blurCls}">${escTodo(t.title)}</button>
+                            ${renderDue(t)}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                            ${t.category ? `<span class="text-[10px] px-1.5 py-0.5 rounded border ${todoCatClass(t.category)}">${escTodo(t.category)}</span>` : ''}
+                            ${t.source === 'tennis_sync' ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200/80" title="来自网球日志约球计划自动同步">🎾 自动同步</span>` : ''}
+                            ${t.reminder_time ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-mono">⏰ ${escTodo(t.reminder_time)}</span>` : ''}
+                            ${(t.priority || 2) >= 3 ? `<span class="text-[10px] px-1.5 py-0.5 rounded ${prio.badge}">${prio.label}优先</span>` : ''}
+                            ${subs.length ? `<span class="text-[10px] text-gray-400">子任务 ${subDone}/${subs.length}</span>` : ''}
+                            ${t.description ? `<span class="text-[11px] text-gray-400 truncate max-w-[180px] ${blurCls}">${escTodo(t.description)}</span>` : ''}
+                        </div>
+                    </div>
+                </div>`;
+            }).join('')}
+        </div>`;
+
+    return `
+    <div class="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+            <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-bold text-gray-800 flex items-center gap-1.5"><span>✅</span><span>待办清单</span></h2>
+                <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 font-medium">${openTasks.length} 项日程待办</span>
+                ${overdueCount > 0 ? `<span class="text-xs px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 border border-rose-200 font-medium">⚠️ ${overdueCount} 项逾期</span>` : ''}
+                ${todayCount > 0 ? `<span class="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">🎯 ${todayCount} 项今日</span>` : ''}
+            </div>
+            <div class="flex items-center gap-1.5 text-xs">
+                <button type="button" data-todo-dash-privacy class="px-2 py-1 rounded-lg text-xs border border-gray-200 hover:bg-gray-50 text-gray-600 cursor-pointer" title="切换工位隐私模糊模式">${privacy ? '🙈 已模糊' : '👁️ 明文'}</button>
+                <button type="button" id="dashTodoNewBtn" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-medium transition cursor-pointer">＋ 新建</button>
+                <a href="#/todo" data-from-dashboard="todo" class="text-gray-400 hover:text-emerald-600 transition ml-0.5">全部待办 →</a>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-2 mb-3">
+            <input id="dashTodoQuickInput" type="text" placeholder="快速新增一条今日待办，回车直接保存（支持 #标签）..."
+                class="flex-1 px-3 py-1.5 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400">
+            <button type="button" id="dashTodoQuickAddBtn" class="px-3.5 py-1.5 text-xs font-medium rounded-xl bg-gray-900 hover:bg-gray-800 text-white transition cursor-pointer shrink-0">添加</button>
+        </div>
+
+        ${itemsHtml}
+
+        ${hasMore ? `
+        <div class="mt-3 text-center">
+            <button type="button" id="dashTodoToggleMore" class="text-xs text-gray-400 hover:text-emerald-600 transition cursor-pointer">
+                ${__todoDashState.expanded ? '收起部分待办 ▴' : `展开全部待办（还有 ${openTasks.length - defaultLimit} 项）▾`}
+            </button>
+        </div>` : ''}
+    </div>`;
+};
+
+window.bindDashboardTodoEvents = function (slotEl) {
+    if (!slotEl) return;
+
+    const refreshSlot = async () => {
+        try {
+            const fresh = await api('GET', '/api/todo/tasks?status=open');
+            if (window.__dashboardCache && window.__dashboardCache.data) {
+                window.__dashboardCache.data.todoData = fresh;
+                window.__dashboardCache.at = Date.now();
+            }
+            slotEl.innerHTML = window.renderTodoDashboardCard(fresh);
+            window.bindDashboardTodoEvents(slotEl);
+        } catch (err) {
+            todoToast('刷新待办失败：' + (err.message || err), 'error');
+        }
+    };
+
+    const categories = (__todoDashState.stats && __todoDashState.stats.categories) || [];
+    const catNames = Array.from(new Set([
+        ...TODO_PRESET_CATEGORIES,
+        ...categories.map(c => c.name).filter(c => c && c !== '未分类'),
+    ]));
+
+    // 快速回车新增（默认归到今天，新增后立即可见）
+    const quickInput = slotEl.querySelector('#dashTodoQuickInput');
+    const quickBtn = slotEl.querySelector('#dashTodoQuickAddBtn');
+    const doQuickAdd = async () => {
+        const title = (quickInput?.value || '').trim();
+        if (!title) return;
+        if (quickBtn) quickBtn.disabled = true;
+        try {
+            await api('POST', '/api/todo/tasks', {
+                title,
+                category: '',
+                due_date: todoTodayStr(),
+                priority: 2,
+            });
+            todoToast('已添加今日待办');
+            await refreshSlot();
+        } catch (err) {
+            todoToast('添加失败：' + (err.message || err), 'error');
+            if (quickBtn) quickBtn.disabled = false;
+        }
+    };
+    if (quickBtn) quickBtn.onclick = doQuickAdd;
+    if (quickInput) {
+        quickInput.onkeydown = (e) => { if (e.key === 'Enter') doQuickAdd(); };
+    }
+
+    // 详细新建弹窗（默认预填今天日期，可自行修改）
+    const newBtn = slotEl.querySelector('#dashTodoNewBtn');
+    if (newBtn) {
+        newBtn.onclick = () => openTodoEditorModal({ due_date: todoTodayStr() }, catNames, refreshSlot);
+    }
+
+    // 勾选完成
+    slotEl.querySelectorAll('[data-dash-todo-done]').forEach(btn => {
+        btn.onclick = async () => {
+            const id = Number(btn.dataset.dashTodoDone);
+            const task = __todoDashState.tasks.find(x => x.id === id);
+            if (!task) return;
+            btn.disabled = true;
+            try {
+                await api('PUT', `/api/todo/tasks/${id}`, { ...task, is_done: true });
+                todoToast(`已完成「${task.title}」`);
+                await refreshSlot();
+            } catch (err) {
+                todoToast('操作失败：' + (err.message || err), 'error');
+                btn.disabled = false;
+            }
+        };
+    });
+
+    // 点击标题编辑
+    slotEl.querySelectorAll('[data-dash-todo-edit]').forEach(btn => {
+        btn.onclick = () => {
+            const id = Number(btn.dataset.dashTodoEdit);
+            const task = __todoDashState.tasks.find(x => x.id === id);
+            if (task) openTodoEditorModal(task, catNames, refreshSlot);
+        };
+    });
+
+    // 隐私模糊切换（同微信消息中心）
+    const privacyBtn = slotEl.querySelector('[data-todo-dash-privacy]');
+    if (privacyBtn) {
+        privacyBtn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            __todoDashState.privacy = !__todoDashState.privacy;
+            slotEl.innerHTML = window.renderTodoDashboardCard({
+                tasks: __todoDashState.rawTasks,
+                stats: __todoDashState.stats,
+            });
+            window.bindDashboardTodoEvents(slotEl);
+        };
+    }
+
+    // 展开 / 收起
+    const toggleBtn = slotEl.querySelector('#dashTodoToggleMore');
+    if (toggleBtn) {
+        toggleBtn.onclick = () => {
+            __todoDashState.expanded = !__todoDashState.expanded;
+            slotEl.innerHTML = window.renderTodoDashboardCard({
+                tasks: __todoDashState.rawTasks,
+                stats: __todoDashState.stats,
+            });
+            window.bindDashboardTodoEvents(slotEl);
+        };
+    }
+
+    // 记录来自仪表盘
+    slotEl.querySelectorAll('[data-from-dashboard]').forEach(a => {
+        a.onclick = () => { window.__dashboardFrom = a.dataset.fromDashboard; };
+    });
+};

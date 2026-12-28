@@ -575,6 +575,10 @@ async function renderFinancePage() {
                 renderFinancePage();
             };
         }
+        const deayeaAuditBtn = $('#finDeayeaAuditBtn');
+        if (deayeaAuditBtn) {
+            deayeaAuditBtn.onclick = () => openFinanceDeayeaSalaryAuditModal();
+        }
         $$('[data-fin-edit]').forEach(btn => {
             btn.onclick = () => openFinanceMonthModal(btn.dataset.finEdit);
         });
@@ -661,6 +665,16 @@ async function renderFinancePage() {
                 if (willPin) showPop();
                 else tagPop.classList.add('hidden');
             };
+            const deayeaTagBtn = $('#finDeayeaTagAuditBtn');
+            if (deayeaTagBtn) {
+                deayeaTagBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    tagWrap.dataset.pinned = '0';
+                    tagPop.classList.add('hidden');
+                    tagBtn.classList.remove('border-teal-300', 'bg-teal-50', 'text-teal-600');
+                    openFinanceDeayeaSalaryAuditModal();
+                };
+            }
         }
         initFinanceYearlyCharts(yearlyList);
     }
@@ -775,7 +789,18 @@ function renderFinanceMonthlySection(summary, yt, slots) {
                     </tr>
                     <tr class="text-[11px] text-gray-400">
                         <th class="px-3 py-1.5 font-medium text-right whitespace-nowrap bg-emerald-50/20 border-b border-gray-100">金额</th>
-                        <th class="px-3 py-1.5 font-medium text-center whitespace-nowrap bg-emerald-50/20 border-b border-gray-100">对应年月</th>
+                        <th class="px-3 py-1.5 font-medium text-center whitespace-nowrap bg-emerald-50/20 border-b border-gray-100">
+                            <span class="inline-flex items-center gap-1">
+                                <span>对应年月</span>
+                                <button type="button" id="finDeayeaAuditBtn" title="核对 deayea 工资发放进度" aria-label="核对 deayea 工资发放进度"
+                                    class="inline-flex items-center justify-center w-4 h-4 rounded-full text-gray-300 hover:text-emerald-600 hover:bg-emerald-100/70 transition cursor-pointer">
+                                    <svg class="w-3 h-3" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                        <circle cx="8" cy="8" r="6.5"/>
+                                        <path d="M5.4 8.2l1.7 1.7 3.5-3.6"/>
+                                    </svg>
+                                </button>
+                            </span>
+                        </th>
                         <th class="px-3 py-1.5 font-medium text-right whitespace-nowrap bg-indigo-50/30 border-b border-gray-100">天天基金</th>
                         <th class="px-3 py-1.5 font-medium text-right whitespace-nowrap bg-indigo-50/30 border-b border-gray-100">东方财富</th>
                         <th class="px-3 py-1.5 font-medium text-right whitespace-nowrap bg-amber-50/30 border-b border-gray-100">浦发银行</th>
@@ -923,10 +948,14 @@ function finRenderSalaryByTagPopover(at) {
                             ? 'bg-gray-100 text-gray-500 border border-gray-200/80'
                             : 'bg-teal-50 text-teal-700 border border-teal-100';
                         const barCls = isUntagged ? 'bg-gray-300' : 'bg-teal-400';
+                        const isDeayea = !isUntagged && String(it.tag || '').trim().toLowerCase() === 'deayea';
                         return `
                         <div class="space-y-1">
                             <div class="flex items-center justify-between gap-2 text-xs">
-                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium truncate ${badgeCls}">${escFin(label)}</span>
+                                <span class="inline-flex items-center gap-1.5 min-w-0">
+                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium truncate ${badgeCls}">${escFin(label)}</span>
+                                    ${isDeayea ? `<button type="button" id="finDeayeaTagAuditBtn" title="查看 deayea 工资发放与欠发核对表" class="text-[10px] text-gray-400 hover:text-emerald-600 hover:underline shrink-0 cursor-pointer">核对</button>` : ''}
+                                </span>
                                 <span class="font-mono font-semibold text-gray-800 shrink-0">${finFmtYuan(it.amount)}</span>
                             </div>
                             <div class="flex items-center justify-between gap-2 text-[10px] text-gray-400">
@@ -2143,4 +2172,444 @@ async function openFinanceMumuSyncModal(year) {
     };
 
     loadAndRender();
+}
+
+// ========== 📋 deayea 工资发放核对弹窗（不起眼入口，仅统计 deayea 对应年月发放与欠发情况） ==========
+function finMonthDiff(fromYm, toYm) {
+    if (!/^\d{4}-\d{2}$/.test(fromYm || '') || !/^\d{4}-\d{2}$/.test(toYm || '')) return 0;
+    const fy = parseInt(fromYm.slice(0, 4), 10), fm = parseInt(fromYm.slice(5, 7), 10);
+    const ty = parseInt(toYm.slice(0, 4), 10), tm = parseInt(toYm.slice(5, 7), 10);
+    return (ty - fy) * 12 + (tm - fm);
+}
+
+function finComputeDeayeaSalaryAudit(records) {
+    const TARGET_TAG = 'deayea';
+    const paidMap = {}; // forMonth -> [{ payMonth, payDay, amount, note }]
+    const legacyNoForMonth = []; // 未填对应年月的历史 deayea 记录（如 2021 年正常发薪期）
+
+    (records || []).forEach(r => {
+        if (!r || !r.month) return;
+        const tags = Array.isArray(r.salary_tags) ? r.salary_tags : [];
+        const items = Array.isArray(r.salary_items) ? r.salary_items : [];
+
+        if (items.length > 0) {
+            items.forEach(it => {
+                const amt = Number(it?.amount || 0);
+                if (Math.abs(amt) < 0.005) return;
+                const tag = String(it?.tag || '').trim() || (tags.length === 1 ? String(tags[0] || '').trim() : '');
+                if (tag.toLowerCase() !== TARGET_TAG) return;
+                let fm = String(it?.for_month || '').trim();
+                if (!fm && items.length === 1) fm = String(r.salary_for_month || '').trim();
+                const entry = {
+                    payMonth: r.month,
+                    payDay: Number(it?.pay_day || 0),
+                    amount: amt,
+                    note: String(it?.note || '').trim(),
+                };
+                if (/^\d{4}-(0[1-9]|1[0-2])$/.test(fm)) {
+                    if (!paidMap[fm]) paidMap[fm] = [];
+                    paidMap[fm].push(entry);
+                } else {
+                    legacyNoForMonth.push(entry);
+                }
+            });
+        } else if (Math.abs(Number(r.salary || 0)) >= 0.005) {
+            const isTarget = tags.some(t => String(t || '').trim().toLowerCase() === TARGET_TAG);
+            if (!isTarget) return;
+            const fm = String(r.salary_for_month || '').trim();
+            const entry = {
+                payMonth: r.month,
+                payDay: Number(r.salary_pay_day || 0),
+                amount: Number(r.salary || 0),
+                note: String(r.note || '').trim(),
+            };
+            if (/^\d{4}-(0[1-9]|1[0-2])$/.test(fm)) {
+                if (!paidMap[fm]) paidMap[fm] = [];
+                paidMap[fm].push(entry);
+            } else {
+                legacyNoForMonth.push(entry);
+            }
+        }
+    });
+
+    Object.keys(paidMap).forEach(fm => {
+        paidMap[fm].sort((a, b) => a.payMonth.localeCompare(b.payMonth) || (a.payDay - b.payDay));
+    });
+    legacyNoForMonth.sort((a, b) => a.payMonth.localeCompare(b.payMonth));
+
+    const paidMonths = Object.keys(paidMap).sort();
+    const curMonth = finCurrentMonthStr();
+    const dueEndMonth = finShiftMonth(curMonth, -1); // 工资次月发，默认上月为应发截止月
+    const startMonth = paidMonths.length > 0 ? paidMonths[0] : `${curMonth.slice(0, 4)}-01`;
+    const endMonth = paidMonths.length > 0 && paidMonths[paidMonths.length - 1] > curMonth
+        ? paidMonths[paidMonths.length - 1]
+        : curMonth;
+
+    const rows = [];
+    const byYear = {};
+    const paidList = [];
+    const unpaidList = [];
+    let cur = startMonth;
+    let guard = 0;
+    while (cur && cur <= endMonth && guard < 300) {
+        guard++;
+        const year = cur.slice(0, 4);
+        const mNum = parseInt(cur.slice(5, 7), 10);
+        const payments = paidMap[cur] || [];
+        let status = 'unpaid';
+        let totalAmount = 0;
+        let lastPayMonth = '';
+        let delayMonths = 0;
+
+        if (payments.length > 0) {
+            status = 'paid';
+            totalAmount = Math.round(payments.reduce((s, p) => s + p.amount, 0) * 100) / 100;
+            lastPayMonth = payments[payments.length - 1].payMonth;
+            delayMonths = finMonthDiff(cur, lastPayMonth);
+        } else if (cur === curMonth) {
+            status = 'current';
+        } else if (cur > curMonth) {
+            status = 'future';
+        } else {
+            status = 'unpaid';
+            delayMonths = finMonthDiff(cur, curMonth);
+        }
+
+        const row = { forMonth: cur, year, monthNum: mNum, status, payments, totalAmount, lastPayMonth, delayMonths };
+        rows.push(row);
+        if (!byYear[year]) byYear[year] = { year, months: Array(12).fill(null), paidCount: 0, unpaidCount: 0 };
+        byYear[year].months[mNum - 1] = row;
+        if (status === 'paid') {
+            byYear[year].paidCount++;
+            paidList.push(row);
+        } else if (status === 'unpaid') {
+            byYear[year].unpaidCount++;
+            unpaidList.push(row);
+        }
+        cur = finShiftMonth(cur, 1);
+    }
+
+    const years = Object.values(byYear).sort((a, b) => a.year.localeCompare(b.year));
+
+    // 按年份压缩未发月份（如 2023年：7~9月）
+    const unpaidSummaryByYear = years.filter(y => y.unpaidCount > 0).map(y => {
+        const nums = y.months.filter(m => m && m.status === 'unpaid').map(m => m.monthNum);
+        const ranges = [];
+        let s = nums[0], prev = nums[0];
+        for (let i = 1; i < nums.length; i++) {
+            if (nums[i] === prev + 1) {
+                prev = nums[i];
+            } else {
+                ranges.push(s === prev ? `${s}月` : `${s}~${prev}月`);
+                s = prev = nums[i];
+            }
+        }
+        if (nums.length > 0) ranges.push(s === prev ? `${s}月` : `${s}~${prev}月`);
+        return { year: y.year, count: nums.length, label: ranges.join('、'), months: nums.map(n => `${y.year}-${String(n).padStart(2, '0')}`) };
+    });
+
+    // 近 6 个正常发薪月的参考月均（过滤疫情最低工资等异常低值）
+    const normalPaid = paidList.filter(p => p.totalAmount >= 10000);
+    const recentPaid = normalPaid.slice(-6);
+    const refAvgSalary = recentPaid.length > 0
+        ? Math.round((recentPaid.reduce((s, p) => s + p.totalAmount, 0) / recentPaid.length) * 100) / 100
+        : 0;
+
+    return {
+        startMonth,
+        dueEndMonth,
+        curMonth,
+        years,
+        rows,
+        paidList,
+        unpaidList,
+        unpaidSummaryByYear,
+        legacyNoForMonth,
+        refAvgSalary,
+        estUnpaidTotal: refAvgSalary > 0 ? Math.round(refAvgSalary * unpaidList.length * 100) / 100 : 0,
+    };
+}
+
+async function openFinanceDeayeaSalaryAuditModal() {
+    const root = $('#modalRoot');
+    let activeTab = 'matrix'; // 'matrix' | 'unpaid' | 'paid'
+    let audit = null;
+
+    const close = () => {
+        window.removeEventListener('keydown', onKey);
+        root.innerHTML = '';
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+
+    root.innerHTML = `
+    <div id="finDeayeaOverlay" class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                <div>
+                    <h3 class="text-base font-bold text-gray-800 flex items-center gap-2">
+                        <span>📋 deayea 工资发放核对</span>
+                        <span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-100">仅统计 deayea</span>
+                    </h3>
+                    <p class="text-xs text-gray-400 mt-0.5">按工资收入中的「对应年月」自动核对已发与未发月份</p>
+                </div>
+                <button id="finDeayeaClose" type="button" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-700 text-lg">✕</button>
+            </div>
+            <div id="finDeayeaBody" class="p-6 overflow-y-auto flex-1 text-center text-gray-400 text-sm">正在核对全部历史记录...</div>
+        </div>
+    </div>`;
+    $('#finDeayeaClose').onclick = close;
+    $('#finDeayeaOverlay').onclick = (e) => { if (e.target.id === 'finDeayeaOverlay') close(); };
+
+    try {
+        const res = await api('GET', '/api/finance/records');
+        audit = finComputeDeayeaSalaryAudit(res.records || []);
+    } catch (err) {
+        const b = $('#finDeayeaBody');
+        if (b) b.innerHTML = `<div class="text-rose-600 py-8">加载失败：${escFin(err.message || err)}</div>`;
+        return;
+    }
+
+    const fmtCellTip = (cell) => {
+        if (!cell) return '';
+        if (cell.status === 'paid') {
+            const lines = [`对应年月：${cell.forMonth}`, `实发合计：${finFmtYuan(cell.totalAmount)}`];
+            cell.payments.forEach((p, idx) => {
+                const prefix = cell.payments.length > 1 ? `第${idx + 1}笔：` : '实发时间：';
+                const dayStr = p.payDay > 0 ? `${p.payMonth}-${String(p.payDay).padStart(2, '0')}` : p.payMonth;
+                const parts = [`${prefix}${dayStr}`, finFmtYuan(p.amount)];
+                if (p.note && !__financeState.masked) parts.push(p.note);
+                lines.push(parts.join(' · '));
+            });
+            lines.push('点击可编辑实发月份记录');
+            return lines.join('\n');
+        }
+        if (cell.status === 'unpaid') return `${cell.forMonth} 工资尚未发放（距今已过 ${cell.delayMonths} 个月）`;
+        if (cell.status === 'current') return `${cell.forMonth} 为本月，尚未跨月结算`;
+        return '';
+    };
+
+    const drawBody = () => {
+        const body = $('#finDeayeaBody');
+        if (!body) return;
+        const totalDue = audit.paidList.length + audit.unpaidList.length;
+        const legacyRange = audit.legacyNoForMonth.length > 0
+            ? `${audit.legacyNoForMonth[0].payMonth} ~ ${audit.legacyNoForMonth[audit.legacyNoForMonth.length - 1].payMonth} 共 ${audit.legacyNoForMonth.length} 笔`
+            : '';
+
+        const matrixHtml = `
+        <div class="overflow-x-auto border border-gray-100 rounded-xl">
+            <table class="w-full text-xs text-center border-collapse">
+                <thead class="bg-gray-50 text-gray-500">
+                    <tr>
+                        <th class="px-3 py-2.5 font-semibold text-left border-b border-r border-gray-100 whitespace-nowrap">年份</th>
+                        ${Array.from({ length: 12 }, (_, i) => `<th class="px-1.5 py-2.5 font-medium border-b border-gray-100 whitespace-nowrap">${i + 1}月</th>`).join('')}
+                        <th class="px-3 py-2.5 font-semibold border-b border-l border-gray-100 whitespace-nowrap">未发</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    ${audit.years.map(y => `
+                    <tr class="hover:bg-gray-50/40">
+                        <td class="px-3 py-2 font-bold text-gray-700 text-left border-r border-gray-100 whitespace-nowrap">${escFin(y.year)}</td>
+                        ${y.months.map(cell => {
+                            if (!cell) {
+                                return `<td class="px-1 py-2 text-gray-200">-</td>`;
+                            }
+                            if (cell.status === 'paid') {
+                                const shortPay = cell.lastPayMonth.slice(2); // e.g. 26-11
+                                const subText = cell.payments.length > 1 ? `${cell.payments.length}笔` : `${shortPay}发`;
+                                return `
+                                <td class="p-1">
+                                    <button type="button" data-deayea-open-pay="${escFin(cell.lastPayMonth)}" title="${escFin(fmtCellTip(cell))}"
+                                        class="w-full min-w-[54px] py-1.5 px-1 rounded-lg bg-emerald-50/80 hover:bg-emerald-100 border border-emerald-200/70 transition cursor-pointer flex flex-col items-center">
+                                        <span class="font-mono font-semibold text-[11px] text-emerald-700 leading-tight">${__financeState.masked ? '已发' : finFmtYuan(cell.totalAmount)}</span>
+                                        <span class="text-[9px] text-emerald-600/75 font-mono leading-tight mt-0.5">${escFin(subText)}</span>
+                                    </button>
+                                </td>`;
+                            }
+                            if (cell.status === 'unpaid') {
+                                return `
+                                <td class="p-1">
+                                    <div title="${escFin(fmtCellTip(cell))}"
+                                        class="w-full min-w-[54px] py-1.5 px-1 rounded-lg bg-rose-50 border border-rose-200/80 flex flex-col items-center">
+                                        <span class="font-semibold text-[11px] text-rose-600 leading-tight">未发</span>
+                                        <span class="text-[9px] text-rose-400 font-mono leading-tight mt-0.5">距今${cell.delayMonths}月</span>
+                                    </div>
+                                </td>`;
+                            }
+                            return `
+                            <td class="p-1">
+                                <div title="${escFin(fmtCellTip(cell))}"
+                                    class="w-full min-w-[54px] py-1.5 px-1 rounded-lg bg-amber-50/60 border border-amber-200/70 flex flex-col items-center">
+                                    <span class="font-medium text-[11px] text-amber-600 leading-tight">本月</span>
+                                    <span class="text-[9px] text-amber-500/80 leading-tight mt-0.5">待结算</span>
+                                </div>
+                            </td>`;
+                        }).join('')}
+                        <td class="px-3 py-2 font-mono font-bold border-l border-gray-100 whitespace-nowrap ${y.unpaidCount > 0 ? 'text-rose-600 bg-rose-50/40' : 'text-emerald-600'}">
+                            ${y.unpaidCount > 0 ? `${y.unpaidCount}月` : '已齐'}
+                        </td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>
+
+        ${audit.unpaidSummaryByYear.length > 0 ? `
+        <div class="mt-4 p-3.5 rounded-xl bg-rose-50/50 border border-rose-100 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-rose-800">
+                <span class="font-semibold">📌 欠发汇总（共 ${audit.unpaidList.length} 个月）：</span>
+                ${audit.unpaidSummaryByYear.map(g => `
+                    <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-rose-200 text-rose-700 font-medium">
+                        <span>${escFin(g.year)}年</span>
+                        <span class="font-mono">${escFin(g.label)}</span>
+                        <span class="text-[10px] text-rose-400">(${g.count}月)</span>
+                    </span>
+                `).join('')}
+            </div>
+            <button type="button" id="finDeayeaCopyUnpaid" class="px-2.5 py-1 rounded-lg bg-white border border-rose-200 hover:bg-rose-100 text-rose-700 text-xs font-medium transition cursor-pointer shrink-0">📋 复制未发清单</button>
+        </div>` : `
+        <div class="mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-100 text-xs text-emerald-700 font-medium">
+            🎉 截至 ${escFin(audit.dueEndMonth)}，所有应发月份工资均已发放完毕！
+        </div>`}`;
+
+        const unpaidHtml = audit.unpaidList.length === 0 ? `
+        <div class="py-10 text-center text-emerald-600 text-sm font-medium">🎉 暂无未发月份！</div>` : `
+        <div class="flex items-center justify-between mb-2.5">
+            <span class="text-xs text-gray-500">共 <b class="text-rose-600">${audit.unpaidList.length}</b> 个应发月份未发放（不含当月 ${escFin(audit.curMonth)}）</span>
+            <button type="button" id="finDeayeaCopyUnpaid" class="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-xs font-medium transition cursor-pointer">📋 复制未发清单</button>
+        </div>
+        <div class="overflow-x-auto border border-gray-100 rounded-xl">
+            <table class="w-full text-xs text-left border-collapse">
+                <thead class="bg-gray-50 text-gray-500">
+                    <tr>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100 w-14">序号</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100">未发对应年月</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100">所属年份</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100 text-right">距今已过</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100 text-right">参考月薪</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    ${audit.unpaidList.map((u, idx) => `
+                    <tr class="hover:bg-rose-50/30">
+                        <td class="px-3.5 py-2 text-gray-400 font-mono">${idx + 1}</td>
+                        <td class="px-3.5 py-2 font-mono font-semibold text-rose-600">${escFin(u.forMonth)}</td>
+                        <td class="px-3.5 py-2 text-gray-600">${escFin(u.year)} 年</td>
+                        <td class="px-3.5 py-2 text-right font-mono text-gray-600">已过 ${u.delayMonths} 个月</td>
+                        <td class="px-3.5 py-2 text-right font-mono text-gray-400">${audit.refAvgSalary > 0 ? `≈ ${finFmtYuan(audit.refAvgSalary)}` : '-'}</td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>
+        </div>`;
+
+        const paidHtml = `
+        <div class="overflow-x-auto border border-gray-100 rounded-xl">
+            <table class="w-full text-xs text-left border-collapse">
+                <thead class="bg-gray-50 text-gray-500">
+                    <tr>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100">对应年月</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100 text-right">实发总额</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100">实发年月 / 明细</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100 text-right">延迟</th>
+                        <th class="px-3.5 py-2.5 font-semibold border-b border-gray-100">备注</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    ${[...audit.paidList].reverse().map(p => {
+                        const notes = p.payments.map(x => x.note).filter(Boolean).join('；');
+                        return `
+                        <tr class="hover:bg-gray-50/70">
+                            <td class="px-3.5 py-2 font-mono font-semibold text-gray-800 whitespace-nowrap">${escFin(p.forMonth)}</td>
+                            <td class="px-3.5 py-2 font-mono font-semibold text-emerald-700 text-right whitespace-nowrap">${finFmtYuan(p.totalAmount)}</td>
+                            <td class="px-3.5 py-2">
+                                <div class="flex flex-wrap gap-1">
+                                    ${p.payments.map(it => {
+                                        const dt = it.payDay > 0 ? `${it.payMonth}-${String(it.payDay).padStart(2, '0')}` : it.payMonth;
+                                        return `<button type="button" data-deayea-open-pay="${escFin(it.payMonth)}" title="点击编辑 ${escFin(it.payMonth)} 记录"
+                                            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-mono text-[11px] transition cursor-pointer">
+                                            <span>${escFin(dt)}</span>
+                                            ${p.payments.length > 1 ? `<span class="text-emerald-600/80">(${finFmtYuan(it.amount)})</span>` : ''}
+                                        </button>`;
+                                    }).join('')}
+                                </div>
+                            </td>
+                            <td class="px-3.5 py-2 text-right font-mono whitespace-nowrap ${p.delayMonths > 2 ? 'text-amber-600 font-medium' : 'text-gray-400'}">${p.delayMonths > 0 ? `+${p.delayMonths}月` : '当月'}</td>
+                            <td class="px-3.5 py-2 text-gray-500 max-w-[220px] truncate" title="${escFin(finFmtNote(notes))}">${escFin(finFmtNote(notes))}</td>
+                        </tr>`;
+                    }).join('')}
+                </tbody>
+            </table>
+        </div>`;
+
+        body.innerHTML = `
+        <div class="text-left space-y-4">
+            <!-- 顶部统计卡 -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div class="p-3.5 rounded-xl bg-gray-50 border border-gray-100">
+                    <div class="text-[11px] text-gray-400">核对区间（应发）</div>
+                    <div class="text-sm font-bold text-gray-800 font-mono mt-1">${escFin(audit.startMonth)} ~ ${escFin(audit.dueEndMonth)}</div>
+                    <div class="text-[11px] text-gray-400 mt-0.5">共 ${totalDue} 个应发月</div>
+                </div>
+                <div class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-100">
+                    <div class="text-[11px] text-emerald-700/80">已发放月数</div>
+                    <div class="text-xl font-bold text-emerald-600 mt-0.5">${audit.paidList.length} <span class="text-xs font-normal">个月</span></div>
+                    <div class="text-[11px] text-emerald-600/75 mt-0.5">最近发到 ${escFin(audit.paidList.length ? audit.paidList[audit.paidList.length - 1].forMonth : '-')}</div>
+                </div>
+                <div class="p-3.5 rounded-xl bg-rose-50/70 border border-rose-100">
+                    <div class="text-[11px] text-rose-700/80">尚未发放</div>
+                    <div class="text-xl font-bold text-rose-600 mt-0.5">${audit.unpaidList.length} <span class="text-xs font-normal">个月</span></div>
+                    <div class="text-[11px] text-rose-500/80 mt-0.5">另 ${escFin(audit.curMonth)} 为本月待结算</div>
+                </div>
+                <div class="p-3.5 rounded-xl bg-amber-50/60 border border-amber-100">
+                    <div class="text-[11px] text-amber-700/80">参考待发估算</div>
+                    <div class="text-lg font-bold text-amber-700 font-mono mt-1">${audit.estUnpaidTotal > 0 ? `≈ ${finFmtYuan(audit.estUnpaidTotal)}` : '-'}</div>
+                    <div class="text-[11px] text-amber-600/80 mt-0.5">${audit.refAvgSalary > 0 ? `按近6月均 ${finFmtYuan(audit.refAvgSalary)}/月` : '暂无参考均值'}</div>
+                </div>
+            </div>
+
+            <!-- 视图切换 -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="inline-flex bg-gray-100 p-0.5 rounded-xl text-xs">
+                    <button type="button" data-deayea-tab="matrix" class="px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${activeTab === 'matrix' ? 'bg-white text-emerald-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}">📊 年月总览表</button>
+                    <button type="button" data-deayea-tab="unpaid" class="px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${activeTab === 'unpaid' ? 'bg-white text-rose-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}">❗ 未发清单 (${audit.unpaidList.length})</button>
+                    <button type="button" data-deayea-tab="paid" class="px-3 py-1.5 rounded-lg font-medium transition cursor-pointer ${activeTab === 'paid' ? 'bg-white text-emerald-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}">✅ 已发明细 (${audit.paidList.length})</button>
+                </div>
+                ${legacyRange ? `<div class="text-[11px] text-gray-400">注：${escFin(legacyRange)} 未填对应年月的早期按月发薪记录已自动忽略</div>` : ''}
+            </div>
+
+            ${activeTab === 'matrix' ? matrixHtml : activeTab === 'unpaid' ? unpaidHtml : paidHtml}
+        </div>`;
+
+        $$('[data-deayea-tab]').forEach(btn => {
+            btn.onclick = () => {
+                activeTab = btn.dataset.deayeaTab;
+                drawBody();
+            };
+        });
+        $$('[data-deayea-open-pay]').forEach(btn => {
+            btn.onclick = () => {
+                const pm = btn.dataset.deayeaOpenPay;
+                close();
+                openFinanceMonthModal(pm);
+            };
+        });
+        const copyBtn = $('#finDeayeaCopyUnpaid');
+        if (copyBtn) {
+            copyBtn.onclick = async () => {
+                const lines = [
+                    `deayea 未发工资年月清单（统计区间 ${audit.startMonth} ~ ${audit.dueEndMonth}，共 ${audit.unpaidList.length} 个月）：`,
+                    ...audit.unpaidSummaryByYear.map(g => `- ${g.year}年（${g.count}个月）：${g.months.join('、')}`),
+                    `（另 ${audit.curMonth} 为本月待结算）`,
+                ];
+                try {
+                    await navigator.clipboard.writeText(lines.join('\n'));
+                    finToast('📋 已复制未发工资清单到剪贴板');
+                } catch (_) {
+                    finToast('复制失败，请手动查看清单', 'error');
+                }
+            };
+        }
+    };
+
+    drawBody();
 }

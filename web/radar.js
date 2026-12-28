@@ -16,6 +16,41 @@
 
     const PLAT_MAP = Object.fromEntries(PLATFORMS.map(p => [p.id, p]));
 
+    const ZSXQ_STORAGE_KEY = 'radar_zsxq_link';
+    const DEFAULT_ZSXQ = { label: '知识星球', url: 'https://wx.zsxq.com/' };
+
+    function normalizeExternalUrl(raw) {
+        const u = String(raw || '').trim();
+        if (!u) return DEFAULT_ZSXQ.url;
+        if (/^https?:\/\//i.test(u)) return u;
+        if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(u)) return DEFAULT_ZSXQ.url;
+        return 'https://' + u;
+    }
+
+    function getZsxqLink() {
+        try {
+            const saved = JSON.parse(localStorage.getItem(ZSXQ_STORAGE_KEY) || 'null');
+            if (saved && typeof saved === 'object') {
+                return {
+                    label: String(saved.label || '').trim() || DEFAULT_ZSXQ.label,
+                    url: normalizeExternalUrl(saved.url),
+                };
+            }
+        } catch (_) {}
+        return { ...DEFAULT_ZSXQ };
+    }
+
+    function saveZsxqLink(label, url) {
+        const data = {
+            label: String(label || '').trim() || DEFAULT_ZSXQ.label,
+            url: normalizeExternalUrl(url),
+        };
+        try {
+            localStorage.setItem(ZSXQ_STORAGE_KEY, JSON.stringify(data));
+        } catch (_) {}
+        return data;
+    }
+
     const state = {
         mode: 'feed', // 'feed' | 'search'
         filterTab: 'all', // 'all' | 'hot' | 'starred' | 'topic:<id>'
@@ -165,6 +200,54 @@
         }
     }
 
+    function openZsxqModal() {
+        const root = document.getElementById('modalRoot');
+        const cur = getZsxqLink();
+        root.innerHTML = `
+        <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" id="radarZsxqModalBg">
+            <div class="bg-white rounded-2xl shadow-xl max-w-lg w-full p-6 border border-gray-100">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="text-lg font-bold text-gray-800">🪐 设置知识星球入口链接</h3>
+                    <button type="button" id="rzModalClose" class="text-gray-400 hover:text-gray-600 text-xl leading-none cursor-pointer">&times;</button>
+                </div>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 mb-1">入口名称</label>
+                        <input id="rzLabel" type="text" value="${esc(cur.label)}" placeholder="例如：知识星球、某个付费星球名" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 mb-1">直达网址（默认官方网页版，也可粘贴某个星球的直达链接）</label>
+                        <input id="rzUrl" type="url" value="${esc(cur.url)}" placeholder="https://wx.zsxq.com/" class="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/30 focus:border-teal-500">
+                    </div>
+                </div>
+                <div class="flex items-center justify-between mt-6 pt-4 border-t border-gray-100">
+                    <button type="button" id="rzResetBtn" class="px-3 py-1.5 text-xs text-gray-500 hover:bg-gray-100 rounded-lg cursor-pointer">恢复默认</button>
+                    <div class="flex gap-2">
+                        <button type="button" id="rzCancelBtn" class="px-4 py-2 text-sm text-gray-600 hover:bg-gray-100 rounded-lg cursor-pointer">取消</button>
+                        <button type="button" id="rzSaveBtn" class="px-4 py-2 text-sm bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-medium cursor-pointer">保存</button>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+
+        const close = () => { root.innerHTML = ''; };
+        document.getElementById('rzModalClose').onclick = close;
+        document.getElementById('rzCancelBtn').onclick = close;
+        document.getElementById('radarZsxqModalBg').onclick = (e) => { if (e.target.id === 'radarZsxqModalBg') close(); };
+        document.getElementById('rzResetBtn').onclick = () => {
+            saveZsxqLink(DEFAULT_ZSXQ.label, DEFAULT_ZSXQ.url);
+            close();
+            render();
+        };
+        document.getElementById('rzSaveBtn').onclick = () => {
+            const label = document.getElementById('rzLabel').value.trim();
+            const url = document.getElementById('rzUrl').value.trim();
+            saveZsxqLink(label, url);
+            close();
+            render();
+        };
+    }
+
     function openTopicModal(editTopic = null) {
         const root = document.getElementById('modalRoot');
         const selPlats = new Set(editTopic ? (editTopic.platforms || []) : PLATFORMS.map(p => p.id));
@@ -275,6 +358,7 @@
         if (!view) return;
 
         const isSearch = state.mode === 'search';
+        const zsxq = getZsxqLink();
         const filteredItems = isSearch && state.platformFilter !== 'all'
             ? state.items.filter(it => it.platform === state.platformFilter)
             : state.items;
@@ -289,9 +373,18 @@
                             <span>🌐</span><span>全网调研</span>
                             <span class="text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Google · YouTube · Reddit · X · GitHub</span>
                         </h1>
-                        <p class="text-xs text-gray-400 mt-1">集中推送全网热点与关注话题，支持多平台实时并行检索 · 最近同步：${esc(fmtTimeMs(state.lastRefreshAt))}</p>
+                        <p class="text-xs text-gray-400 mt-1">集中推送近 7 天全网热点与关注话题，支持多平台实时并行检索 · 最近同步：${esc(fmtTimeMs(state.lastRefreshAt))}</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
+                        <a href="https://www.xiaohongshu.com/explore" target="_blank" rel="noopener noreferrer" title="在浏览器中打开小红书网页版" class="px-3 py-2 rounded-xl text-xs font-medium border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 transition inline-flex items-center gap-1">
+                            <span>📕</span><span>小红书</span><span class="text-[10px] opacity-70">↗</span>
+                        </a>
+                        <div class="inline-flex items-center rounded-xl border border-teal-200 bg-teal-50 text-teal-700 overflow-hidden">
+                            <a id="radarZsxqLink" href="${esc(zsxq.url)}" target="_blank" rel="noopener noreferrer" title="在浏览器中打开：${esc(zsxq.url)}" class="px-3 py-2 text-xs font-medium hover:bg-teal-100 transition inline-flex items-center gap-1">
+                                <span>🪐</span><span>${esc(zsxq.label)}</span><span class="text-[10px] opacity-70">↗</span>
+                            </a>
+                            <button type="button" id="radarEditZsxqBtn" title="自定义知识星球直达链接" class="px-2 py-2 text-xs text-teal-600 hover:bg-teal-100 border-l border-teal-200/80 transition cursor-pointer">✎</button>
+                        </div>
                         <button type="button" id="radarAiBtn" ${state.aiLoading || !filteredItems.length ? 'disabled' : ''} class="px-3 py-2 rounded-xl text-xs font-medium border border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 disabled:opacity-50 transition cursor-pointer">
                             ${state.aiLoading ? '⏳ AI 总结中...' : '✨ AI 调研简报'}
                         </button>
@@ -381,7 +474,7 @@
                 <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center space-y-3">
                     <div class="text-3xl">📡</div>
                     <div class="text-gray-600 font-medium">${isSearch ? '未搜索到相关结果，请尝试更换关键词或勾选更多平台' : '暂无推送内容'}</div>
-                    <div class="text-xs text-gray-400">${isSearch ? '提示：如果部分平台受网络限制，请确认本机代理已开启' : '点击下方按钮立即从 Google / YouTube / Reddit / X / GitHub 抓取最新热点与关注话题'}</div>
+                    <div class="text-xs text-gray-400">${isSearch ? '提示：如果部分平台受网络限制，请确认本机代理已开启' : '点击下方按钮立即从 Google / YouTube / Reddit / X / GitHub 抓取近 7 天热点与关注话题'}</div>
                     ${!isSearch ? `<button type="button" id="radarEmptyRefreshBtn" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium cursor-pointer">🔄 立即抓取全网资讯</button>` : ''}
                 </div>
             ` : `
@@ -453,6 +546,7 @@
             }
         });
         document.getElementById('radarEmptyRefreshBtn')?.addEventListener('click', () => refreshFeed('all', 0));
+        document.getElementById('radarEditZsxqBtn')?.addEventListener('click', openZsxqModal);
         document.getElementById('radarAddTopicBtn')?.addEventListener('click', () => openTopicModal(null));
         document.getElementById('radarAiBtn')?.addEventListener('click', generateAISummary);
         document.getElementById('radarCloseAiBtn')?.addEventListener('click', () => { state.aiSummary = ''; render(); });

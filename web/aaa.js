@@ -22,6 +22,8 @@ const __aaaState = {
     masked: (() => { try { return localStorage.getItem(AAA_PRIVACY_KEY) === '1'; } catch (_) { return false; } })(),
     data: null,
     chart: null,
+    chartResizeObserver: null,
+    chartResizeHandler: null,
     // 编辑弹窗中临时上传但尚未保存的媒体 ID，取消弹窗时自动清理
     pendingUploads: [],
 };
@@ -135,6 +137,14 @@ function aaaBuildQuery() {
 }
 
 function aaaDestroyChart() {
+    if (__aaaState.chartResizeObserver) {
+        try { __aaaState.chartResizeObserver.disconnect(); } catch (_) {}
+        __aaaState.chartResizeObserver = null;
+    }
+    if (__aaaState.chartResizeHandler) {
+        window.removeEventListener('resize', __aaaState.chartResizeHandler);
+        __aaaState.chartResizeHandler = null;
+    }
     if (__aaaState.chart) {
         try { __aaaState.chart.dispose(); } catch (_) {}
         __aaaState.chart = null;
@@ -242,16 +252,11 @@ function aaaRenderView() {
         </div>` : ''}
 
         <!-- 核心指标卡片 -->
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
                 <div class="text-xs text-gray-400">累计支出${hasFilter ? '（已筛选）' : ''}</div>
                 <div class="text-2xl font-bold text-rose-600 mt-1">${aaaFmtMoney(summary.total_expense, '-')}</div>
-                <div class="text-xs text-gray-400 mt-1">${summary.expense_count || 0} 笔支出 · 均笔 ${aaaFmtMoney(avgExpense)}</div>
-            </div>
-            <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
-                <div class="text-xs text-gray-400">累计收入 / 退款</div>
-                <div class="text-2xl font-bold text-emerald-600 mt-1">${aaaFmtMoney(summary.total_income, '+')}</div>
-                <div class="text-xs text-gray-400 mt-1">${summary.income_count || 0} 笔收入 · 累计优惠 ${aaaFmtMoney(summary.total_discount)}</div>
+                <div class="text-xs text-gray-400 mt-1">${summary.expense_count || 0} 笔支出 · 均笔 ${aaaFmtMoney(avgExpense)} · 累计优惠 ${aaaFmtMoney(summary.total_discount)}</div>
             </div>
             <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
                 <div class="text-xs text-gray-400">净支出</div>
@@ -274,11 +279,11 @@ function aaaRenderView() {
             </div>
             ${__aaaState.showStats ? `
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                <div class="lg:col-span-6">
+                <div class="lg:col-span-6 min-w-0">
                     <div class="text-xs text-gray-400 mb-1">年度支出趋势（点击柱子按年份筛选）</div>
-                    <div id="aaaYearChart" style="height: 210px;"></div>
+                    <div id="aaaYearChart" class="w-full overflow-hidden" style="height: 210px;"></div>
                 </div>
-                <div class="lg:col-span-3">
+                <div class="lg:col-span-3 min-w-0">
                     <div class="text-xs text-gray-400 mb-2">按分类统计</div>
                     <div class="space-y-1.5 max-h-[195px] overflow-y-auto pr-1">
                         ${byCat.map(b => `
@@ -288,7 +293,7 @@ function aaaRenderView() {
                         </div>`).join('')}
                     </div>
                 </div>
-                <div class="lg:col-span-3">
+                <div class="lg:col-span-3 min-w-0">
                     <div class="text-xs text-gray-400 mb-2">按标签统计（点击筛选）</div>
                     <div class="space-y-1.5 max-h-[195px] overflow-y-auto pr-1">
                         ${byTag.length ? byTag.map(b => `
@@ -921,6 +926,20 @@ function aaaBindEvents(byYear) {
             __aaaState.page = 1;
             renderAaaPage();
         });
+        const resizeChart = () => {
+            if (__aaaState.chart === chart && chartEl.clientWidth > 0) {
+                try { chart.resize(); } catch (_) {}
+            }
+        };
+        __aaaState.chartResizeHandler = resizeChart;
+        window.addEventListener('resize', resizeChart);
+        if (typeof ResizeObserver !== 'undefined') {
+            const ro = new ResizeObserver(resizeChart);
+            ro.observe(chartEl);
+            __aaaState.chartResizeObserver = ro;
+        }
+        requestAnimationFrame(resizeChart);
+        setTimeout(resizeChart, 80);
     }
 }
 

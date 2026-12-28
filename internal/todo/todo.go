@@ -85,14 +85,24 @@ type ExportPayload struct {
 	Tasks      []Task `json:"tasks"`
 }
 
-// Register 注册 /api/todo/* 路由。
+// Register 注册 /api/todo/* 路由（不联动网球库，适用于单元测试或独立运行）。
 func Register(mux *http.ServeMux, db *sql.DB) {
-	InitSchema(db)
-	log.Println("  ✅ 计划与待办模块已注册")
+	RegisterWithTennis(mux, db, nil)
+}
 
-	mux.HandleFunc("/api/todo/tasks", tasksHandler(db))
+// RegisterWithTennis 注册 /api/todo/* 路由，并自动将 tennislog.db 中的未来网球约球计划同步到待办清单。
+func RegisterWithTennis(mux *http.ServeMux, db *sql.DB, tennisDB *sql.DB) {
+	InitSchema(db)
+	if tennisDB != nil {
+		syncTennisAppointments(db, tennisDB)
+		log.Println("  ✅ 计划与待办模块已注册（已开启网球约球计划自动同步）")
+	} else {
+		log.Println("  ✅ 计划与待办模块已注册")
+	}
+
+	mux.HandleFunc("/api/todo/tasks", tasksHandler(db, tennisDB))
 	mux.HandleFunc("/api/todo/tasks/", taskOneHandler(db))
-	mux.HandleFunc("/api/todo/stats", statsHandler(db))
+	mux.HandleFunc("/api/todo/stats", statsHandler(db, tennisDB))
 	mux.HandleFunc("/api/todo/export", exportHandler(db))
 	mux.HandleFunc("/api/todo/import", importHandler(db))
 }
@@ -119,6 +129,10 @@ func InitSchema(db *sql.DB) {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_todo_done_date ON todo_tasks(is_done, due_date DESC, id DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_todo_external ON todo_tasks(external_id)`,
+		`CREATE TABLE IF NOT EXISTS todo_dismissed_external (
+			external_id TEXT PRIMARY KEY,
+			dismissed_at INTEGER NOT NULL DEFAULT 0
+		)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
@@ -368,10 +382,11 @@ func computeStats(tasks []Task) Stats {
 	return st
 }
 
-func tasksHandler(db *sql.DB) http.HandlerFunc {
+func tasksHandler(db *sql.DB, tennisDB *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
+			syncTennisAppointments(db, tennisDB)
 			all, err := loadAllTasks(db)
 			if err != nil {
 				util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
@@ -579,6 +594,12 @@ func taskOneHandler(db *sql.DB) http.HandlerFunc {
 				util.WriteJSON(w, 500, map[string]string{"error": err.Error()})
 				return
 			}
+			if existing.Source == tennisSyncSource && existing.ExternalID != "" {
+				_, _ = db.Exec(
+					`INSERT OR REPLACE INTO todo_dismissed_external(external_id, dismissed_at) VALUES (?, ?)`,
+					existing.ExternalID, time.Now().UnixMilli(),
+				)
+			}
 			util.WriteJSON(w, 200, map[string]any{"deleted": id})
 
 		default:
@@ -587,12 +608,13 @@ func taskOneHandler(db *sql.DB) http.HandlerFunc {
 	}
 }
 
-func statsHandler(db *sql.DB) http.HandlerFunc {
+func statsHandler(db *sql.DB, tennisDB *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		syncTennisAppointments(db, tennisDB)
 		all, err := loadAllTasks(db)
 		if err != nil {
 			util.WriteJSON(w, 500, map[string]string{"error": err.Error()})

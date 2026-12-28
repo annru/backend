@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +59,7 @@ type Entry struct {
 	DiaryDate   string       `json:"diary_date"` // YYYY-MM-DD
 	Title       string       `json:"title"`
 	Content     string       `json:"content"`
+	ContentHTML string       `json:"content_html"`
 	Mood        string       `json:"mood"`
 	Weather     string       `json:"weather"`
 	Location    string       `json:"location"`
@@ -114,6 +117,7 @@ func InitSchema(db *sql.DB) {
 			diary_date TEXT NOT NULL,
 			title TEXT NOT NULL DEFAULT '',
 			content TEXT NOT NULL DEFAULT '',
+			content_html TEXT NOT NULL DEFAULT '',
 			mood TEXT NOT NULL DEFAULT '',
 			weather TEXT NOT NULL DEFAULT '',
 			location TEXT NOT NULL DEFAULT '',
@@ -175,6 +179,9 @@ func ensureDiaryColumns(db *sql.DB) {
 	if !existing["source_key"] {
 		_, _ = db.Exec(`ALTER TABLE diaries ADD COLUMN source_key TEXT NOT NULL DEFAULT ''`)
 	}
+	if !existing["content_html"] {
+		_, _ = db.Exec(`ALTER TABLE diaries ADD COLUMN content_html TEXT NOT NULL DEFAULT ''`)
+	}
 	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_diaries_source_key ON diaries(source_key)`)
 }
 
@@ -204,6 +211,49 @@ func seedDefaultTags(db *sql.DB) {
 		)
 	}
 	db.Exec(`INSERT OR REPLACE INTO diary_meta(key, value) VALUES('seeded_tags', '1')`)
+}
+
+var (
+	reDiaryUnsafeBlocks = []*regexp.Regexp{
+		regexp.MustCompile(`(?is)<\s*script[^>]*>.*?<\s*/\s*script\s*>`),
+		regexp.MustCompile(`(?is)<\s*style[^>]*>.*?<\s*/\s*style\s*>`),
+		regexp.MustCompile(`(?is)<\s*iframe[^>]*>.*?<\s*/\s*iframe\s*>`),
+		regexp.MustCompile(`(?is)<\s*object[^>]*>.*?<\s*/\s*object\s*>`),
+		regexp.MustCompile(`(?is)<\s*embed[^>]*>.*?<\s*/\s*embed\s*>`),
+		regexp.MustCompile(`(?is)<\s*noscript[^>]*>.*?<\s*/\s*noscript\s*>`),
+	}
+	reDiaryUnsafeTags = regexp.MustCompile(`(?is)<\s*/?\s*(script|style|iframe|object|embed|noscript|link|meta)[^>]*>`)
+	reDiaryEventAttr  = regexp.MustCompile(`(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
+	reDiaryJSURL      = regexp.MustCompile(`(?i)(href|src)\s*=\s*["']?\s*(?:javascript|vbscript|data)\s*:[^"'\s>]*["']?`)
+	reDiaryBRTag      = regexp.MustCompile(`(?i)<\s*br\s*/?\s*>`)
+	reDiaryBlockEnd   = regexp.MustCompile(`(?i)</\s*(div|p|li|blockquote|h[1-6]|tr)\s*>`)
+	reDiaryStripTag   = regexp.MustCompile(`<[^>]+>`)
+)
+
+// sanitizeDiaryHTML 服务端兜底清理危险标签和脚本属性（前端还会做白名单 DOM 清洗）。
+func sanitizeDiaryHTML(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, re := range reDiaryUnsafeBlocks {
+		s = re.ReplaceAllString(s, "")
+	}
+	s = reDiaryUnsafeTags.ReplaceAllString(s, "")
+	s = reDiaryEventAttr.ReplaceAllString(s, "")
+	s = reDiaryJSURL.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+// plainTextFromHTML 当仅提交 content_html 时提取纯文本用于字数统计、搜索与摘要。
+func plainTextFromHTML(raw string) string {
+	s := reDiaryBRTag.ReplaceAllString(raw, "\n")
+	s = reDiaryBlockEnd.ReplaceAllString(s, "\n")
+	s = reDiaryStripTag.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	s = strings.ReplaceAll(s, "\u200b", "")
+	return strings.TrimRight(s, " \t\r\n")
 }
 
 // countWords 计算有效字数（忽略空白字符）。
@@ -304,7 +354,7 @@ func scanEntry(scanner interface {
 	var tagsRaw, imagesRaw, attachRaw string
 	var fav, pinned int
 	err := scanner.Scan(
-		&e.ID, &e.DiaryDate, &e.Title, &e.Content,
+		&e.ID, &e.DiaryDate, &e.Title, &e.Content, &e.ContentHTML,
 		&e.Mood, &e.Weather, &e.Location,
 		&tagsRaw, &imagesRaw, &attachRaw, &fav, &pinned,
 		&e.WordCount, &e.CreatedAt, &e.UpdatedAt,
@@ -373,7 +423,7 @@ func listEntries(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		args = append(args, like, like, like, like)
 	}
 
-	query := `SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
+	query := `SELECT id, diary_date, title, content, content_html, mood, weather, location, tags, images, attachments,
 	                 is_favorite, is_pinned, word_count, created_at, updated_at
 	          FROM diaries
 	          WHERE ` + strings.Join(where, " AND ") + `
@@ -428,6 +478,7 @@ type entryPayload struct {
 	DiaryDate   string       `json:"diary_date"`
 	Title       string       `json:"title"`
 	Content     string       `json:"content"`
+	ContentHTML string       `json:"content_html"`
 	Mood        string       `json:"mood"`
 	Weather     string       `json:"weather"`
 	Location    string       `json:"location"`
@@ -449,7 +500,11 @@ func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		p.DiaryDate = time.Now().Format("2006-01-02")
 	}
 	p.Title = strings.TrimSpace(p.Title)
+	p.ContentHTML = sanitizeDiaryHTML(p.ContentHTML)
 	p.Content = strings.TrimRight(p.Content, " \t\r\n")
+	if p.Content == "" && p.ContentHTML != "" {
+		p.Content = plainTextFromHTML(p.ContentHTML)
+	}
 	p.Mood = strings.TrimSpace(p.Mood)
 	p.Weather = strings.TrimSpace(p.Weather)
 	p.Location = strings.TrimSpace(p.Location)
@@ -457,7 +512,7 @@ func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	p.Images = cleanStringSlice(p.Images)
 	p.Attachments = cleanAttachments(p.Attachments)
 
-	if p.Title == "" && p.Content == "" && len(p.Images) == 0 && len(p.Attachments) == 0 {
+	if p.Title == "" && p.Content == "" && p.ContentHTML == "" && len(p.Images) == 0 && len(p.Attachments) == 0 {
 		util.WriteJSON(w, 400, map[string]string{"error": "标题、正文、图片或附件至少填写一项"})
 		return
 	}
@@ -469,10 +524,10 @@ func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	now := time.Now().UnixMilli()
 
 	res, err := db.Exec(
-		`INSERT INTO diaries(diary_date, title, content, mood, weather, location, tags, images, attachments,
+		`INSERT INTO diaries(diary_date, title, content, content_html, mood, weather, location, tags, images, attachments,
 		                     is_favorite, is_pinned, word_count, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.DiaryDate, p.Title, p.Content, p.Mood, p.Weather, p.Location,
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.DiaryDate, p.Title, p.Content, p.ContentHTML, p.Mood, p.Weather, p.Location,
 		string(tagsJSON), string(imagesJSON), string(attachJSON),
 		boolToInt(p.IsFavorite), boolToInt(p.IsPinned), wc, now, now,
 	)
@@ -493,7 +548,7 @@ func createEntry(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 
 func getEntryByID(db *sql.DB, id int64) (Entry, error) {
 	row := db.QueryRow(
-		`SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
+		`SELECT id, diary_date, title, content, content_html, mood, weather, location, tags, images, attachments,
 		        is_favorite, is_pinned, word_count, created_at, updated_at
 		 FROM diaries WHERE id = ?`, id,
 	)
@@ -544,7 +599,11 @@ func entryOneHandler(db *sql.DB, storageRoot string) http.HandlerFunc {
 				p.DiaryDate = oldEntry.DiaryDate
 			}
 			p.Title = strings.TrimSpace(p.Title)
+			p.ContentHTML = sanitizeDiaryHTML(p.ContentHTML)
 			p.Content = strings.TrimRight(p.Content, " \t\r\n")
+			if p.Content == "" && p.ContentHTML != "" {
+				p.Content = plainTextFromHTML(p.ContentHTML)
+			}
 			p.Mood = strings.TrimSpace(p.Mood)
 			p.Weather = strings.TrimSpace(p.Weather)
 			p.Location = strings.TrimSpace(p.Location)
@@ -552,7 +611,7 @@ func entryOneHandler(db *sql.DB, storageRoot string) http.HandlerFunc {
 			p.Images = cleanStringSlice(p.Images)
 			p.Attachments = cleanAttachments(p.Attachments)
 
-			if p.Title == "" && p.Content == "" && len(p.Images) == 0 && len(p.Attachments) == 0 {
+			if p.Title == "" && p.Content == "" && p.ContentHTML == "" && len(p.Images) == 0 && len(p.Attachments) == 0 {
 				util.WriteJSON(w, 400, map[string]string{"error": "标题、正文、图片或附件至少填写一项"})
 				return
 			}
@@ -565,10 +624,10 @@ func entryOneHandler(db *sql.DB, storageRoot string) http.HandlerFunc {
 
 			_, err = db.Exec(
 				`UPDATE diaries
-				 SET diary_date=?, title=?, content=?, mood=?, weather=?, location=?,
+				 SET diary_date=?, title=?, content=?, content_html=?, mood=?, weather=?, location=?,
 				     tags=?, images=?, attachments=?, is_favorite=?, is_pinned=?, word_count=?, updated_at=?
 				 WHERE id=?`,
-				p.DiaryDate, p.Title, p.Content, p.Mood, p.Weather, p.Location,
+				p.DiaryDate, p.Title, p.Content, p.ContentHTML, p.Mood, p.Weather, p.Location,
 				string(tagsJSON), string(imagesJSON), string(attachJSON),
 				boolToInt(p.IsFavorite), boolToInt(p.IsPinned), wc, now, id,
 			)
@@ -1129,7 +1188,7 @@ func statsHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		rows, err := db.Query(
-			`SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
+			`SELECT id, diary_date, title, content, content_html, mood, weather, location, tags, images, attachments,
 			        is_favorite, is_pinned, word_count, created_at, updated_at
 			 FROM diaries ORDER BY diary_date DESC, created_at DESC`,
 		)
@@ -1296,7 +1355,7 @@ func exportHandler(db *sql.DB) http.HandlerFunc {
 		}
 		format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 		rows, err := db.Query(
-			`SELECT id, diary_date, title, content, mood, weather, location, tags, images, attachments,
+			`SELECT id, diary_date, title, content, content_html, mood, weather, location, tags, images, attachments,
 			        is_favorite, is_pinned, word_count, created_at, updated_at
 			 FROM diaries ORDER BY diary_date DESC, created_at DESC`,
 		)
