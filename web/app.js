@@ -289,6 +289,7 @@ async function route() {
             if (sub === 'mumu') return await renderMumuPage();
             if (sub === 'review') return await renderAnnualReviewPage();
             if (sub === 'briefings') return await renderBriefingsPage();
+            if (sub === 'autorunner') return await renderAutoRunnerPage();
             if (sub === 'aaa') return await renderAaaPage();
             if (sub === 'finance' || !sub) return await renderFinancePage();
         }

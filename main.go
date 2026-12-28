@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"homeserver/internal/aaa"
+	"homeserver/internal/autorunner"
 	"homeserver/internal/bus"
 	"homeserver/internal/cinema"
 	"homeserver/internal/db"
@@ -125,6 +126,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open bus db: %v", err)
 	}
+	// 定时助手云端同步模块（其他模块下的子模块）：独立数据库 storage/autorunner.db
+	autorunnerDB, err := db.Open(filepath.Join(cfg.StorageRoot, "autorunner.db"))
+	if err != nil {
+		log.Fatalf("open autorunner db: %v", err)
+	}
 	// 本地影院（电视墙）模块：独立数据库 cinema.db，支持 Jellyfin 只读迁移与本机影视海报墙播放
 	cinemaDB, err := db.Open(filepath.Join(cfg.StorageRoot, "cinema.db"))
 	if err != nil {
@@ -145,6 +151,7 @@ func main() {
 	defer investDB.Close()
 	defer radarDB.Close()
 	defer busDB.Close()
+	defer autorunnerDB.Close()
 	defer cinemaDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
@@ -288,6 +295,7 @@ func main() {
 		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
 	})
 	bus.Register(mux, busDB)
+	autorunner.Register(mux, autorunnerDB, detectVPSAutoRunnerBase(cfg.ConfigPath))
 	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
 	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
 	// backend 同级目录（用于发现木木导出的 mumu* 文件）
@@ -737,8 +745,8 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"relation":      {"/api/relations/"},
 		"专题管理":          {"/api/topics/"},
 		"topic":         {"/api/topics/"},
-		"其他":            {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/"},
-		"other":         {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/"},
+		"其他":            {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/", "/api/autorunner/"},
+		"other":         {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/", "/api/autorunner/"},
 		"收支统计":          {"/api/finance/"},
 		"其他/收支统计":       {"/api/finance/"},
 		"other-finance": {"/api/finance/"},
@@ -752,6 +760,9 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"啊啊啊":           {"/api/aaa/"},
 		"其他/啊啊啊":        {"/api/aaa/"},
 		"other-aaa":     {"/api/aaa/"},
+		"定时助手":          {"/api/autorunner/"},
+		"其他/定时助手":       {"/api/autorunner/"},
+		"other-autorunner": {"/api/autorunner/"},
 		"微信消息":          {"/api/wechat/"},
 		"wechat":        {"/api/wechat/"},
 		"全网调研":          {"/api/radar/"},
@@ -795,4 +806,22 @@ func stripLeadingNonText(s string) string {
 		s = strings.TrimSpace(string([]rune(s)[1:]))
 	}
 	return s
+}
+
+func detectVPSAutoRunnerBase(cfgPath string) string {
+	dir := "."
+	if cfgPath != "" {
+		dir = filepath.Dir(cfgPath)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "sync.json"))
+	if err != nil {
+		return ""
+	}
+	var sc struct {
+		Host string `json:"host"`
+	}
+	if json.Unmarshal(b, &sc) == nil && strings.TrimSpace(sc.Host) != "" {
+		return "http://" + strings.TrimSpace(sc.Host) + ":8080"
+	}
+	return ""
 }
