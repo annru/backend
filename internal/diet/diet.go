@@ -67,6 +67,9 @@ func Register(mux *http.ServeMux, db *sql.DB, storageDir string) {
 
 	// ---- Media Upload（网页端食材/采购图片上传） ----
 	mux.HandleFunc("/api/diet/media/upload", mediaUploadHandler(db, storageDir))
+
+	// ---- Shopping List（购物清单） ----
+	registerShoppingRoutes(mux, db)
 }
 
 // ===================== 快照 =====================

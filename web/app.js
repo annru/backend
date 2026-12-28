@@ -3162,9 +3162,10 @@ function groupBy(arr, keyOrFn) {
 
 async function renderIngredients() {
     const view = $('#view');
-    const [ingredients, purchases] = await Promise.all([
+    const [ingredients, purchases, shopping] = await Promise.all([
         api('GET','/api/diet/ingredients').catch(() => []),
         api('GET','/api/diet/purchases').catch(() => []),
+        api('GET','/api/diet/shopping').catch(() => ({ dishes: [], items: [] })),
     ]);
     view.innerHTML = `
     <div class="mb-5 flex items-center justify-between">
@@ -3179,6 +3180,7 @@ async function renderIngredients() {
     <div class="flex gap-1 mb-4 bg-gray-100 p-1 rounded-lg w-fit">
         <button id="tab-pur" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium bg-white text-emerald-600 shadow-sm">采购记录</button>
         <button id="tab-ing" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">库存</button>
+        <button id="tab-shop" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">🛒 购物清单</button>
         <button id="tab-set" class="tab-btn px-4 py-1.5 rounded-md text-sm font-medium text-gray-500 hover:text-gray-700">设置</button>
     </div>
 
@@ -3313,6 +3315,80 @@ async function renderIngredients() {
         })()}
     </div>
 
+    <div id="pane-shop" hidden>
+        ${(() => {
+            const dishes = shopping?.dishes || [];
+            const items = shopping?.items || [];
+            const standalone = items.filter(it => !it.dishId || it.dishId === 0);
+            const checkedCount = items.filter(it => it.isChecked).length;
+            const escShop = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+            const renderItemRow = (it) => `
+                <label class="flex items-center gap-3 py-2 px-2 rounded-lg hover:bg-gray-50 cursor-pointer group">
+                    <input type="checkbox" data-shop-toggle="${it.id}" ${it.isChecked ? 'checked' : ''} class="w-4 h-4 accent-emerald-600 rounded cursor-pointer">
+                    <span class="flex-1 text-sm ${it.isChecked ? 'line-through text-gray-400' : 'text-gray-800'}">${escShop(it.name)}</span>
+                    ${it.amount ? `<span class="text-xs text-gray-400">${escShop(it.amount)}</span>` : ''}
+                    <button type="button" data-shop-del-item="${it.id}" class="opacity-0 group-hover:opacity-100 text-xs text-gray-400 hover:text-rose-500 px-1 cursor-pointer" title="删除">✕</button>
+                </label>`;
+            return `
+            <div class="bg-white rounded-2xl border border-gray-100 p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="shopAddDishBtn" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg text-sm font-medium cursor-pointer">+ 新增菜品</button>
+                    <div class="flex items-center gap-1.5">
+                        <input id="shopQuickName" type="text" placeholder="添加独立食材/调料（如：生抽、鸡蛋）" class="px-3 py-1.5 border border-gray-200 rounded-lg text-sm w-60 focus:outline-none focus:border-emerald-500">
+                        <input id="shopQuickAmt" type="text" placeholder="数量(可选)" class="px-2.5 py-1.5 border border-gray-200 rounded-lg text-sm w-24 focus:outline-none focus:border-emerald-500">
+                        <button type="button" id="shopQuickAddBtn" class="px-3 py-1.5 bg-gray-800 hover:bg-gray-900 text-white rounded-lg text-sm cursor-pointer">添加</button>
+                    </div>
+                </div>
+                ${checkedCount > 0 ? `<button type="button" id="shopClearCheckedBtn" class="px-3 py-1.5 text-xs text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg cursor-pointer">🧹 清除已勾选 (${checkedCount})</button>` : ''}
+            </div>
+            ${dishes.length === 0 && standalone.length === 0 ? `
+                <div class="bg-white rounded-2xl border border-gray-100 p-12 text-center text-gray-400 text-sm">
+                    暂无购物清单，点击上方「+ 新增菜品」或直接添加独立食材/调料
+                </div>
+            ` : `
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    ${dishes.map(d => {
+                        const dItems = items.filter(it => it.dishId === d.id);
+                        const done = dItems.filter(it => it.isChecked).length;
+                        return `
+                        <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm flex flex-col justify-between gap-3">
+                            <div>
+                                <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-gray-100">
+                                    <div class="font-bold text-gray-800 flex items-center gap-1.5">
+                                        <span>🍽️</span><span>${escShop(d.name)}</span>
+                                        ${dItems.length ? `<span class="text-xs font-normal text-gray-400 ml-1">${done}/${dItems.length}</span>` : ''}
+                                    </div>
+                                    <button type="button" data-shop-del-dish="${d.id}" class="text-xs text-gray-400 hover:text-rose-500 cursor-pointer" title="删除菜品">🗑️</button>
+                                </div>
+                                <div class="mt-2 divide-y divide-gray-50">
+                                    ${dItems.length ? dItems.map(renderItemRow).join('') : '<div class="text-xs text-gray-400 py-3">暂无关联食材，在下方添加</div>'}
+                                </div>
+                            </div>
+                            <div class="flex gap-1.5 pt-2 border-t border-gray-50">
+                                <input type="text" data-shop-dish-input="${d.id}" placeholder="添加所需食材/调料..." class="flex-1 px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs focus:outline-none focus:border-emerald-500">
+                                <input type="text" data-shop-dish-amt="${d.id}" placeholder="数量" class="w-16 px-2 py-1.5 border border-gray-200 rounded-lg text-xs focus:outline-none focus:border-emerald-500">
+                                <button type="button" data-shop-dish-add="${d.id}" class="px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-lg text-xs font-medium cursor-pointer">+ 添加</button>
+                            </div>
+                        </div>`;
+                    }).join('')}
+                    ${standalone.length ? `
+                        <div class="bg-white rounded-2xl border border-gray-100 p-4 shadow-sm">
+                            <div class="flex items-center justify-between pb-2.5 border-b border-gray-100">
+                                <div class="font-bold text-gray-800 flex items-center gap-1.5">
+                                    <span>🧺</span><span>独立食材 / 调料</span>
+                                    <span class="text-xs font-normal text-gray-400 ml-1">${standalone.filter(x => x.isChecked).length}/${standalone.length}</span>
+                                </div>
+                            </div>
+                            <div class="mt-2 divide-y divide-gray-50">
+                                ${standalone.map(renderItemRow).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
+                </div>
+            `}`;
+        })()}
+    </div>
+
     <div id="pane-set" hidden>
         <div class="max-w-lg bg-white rounded-xl border border-gray-100 p-6">
             <h3 class="font-semibold text-gray-700 mb-4">🥬 库存管理设置</h3>
@@ -3324,7 +3400,7 @@ async function renderIngredients() {
     const activateTab = (active) => {
         _ingActiveTab = active;
         try { localStorage.setItem('homeserver_ing_tab', active); } catch (_) {}
-        ['pur','ing','set'].forEach(k => {
+        ['pur','ing','shop','set'].forEach(k => {
             const pane = $(`#pane-${k}`);
             const btn = $(`#tab-${k}`);
             if (!pane || !btn) return;
@@ -3339,8 +3415,71 @@ async function renderIngredients() {
     };
     $('#tab-pur').onclick = () => activateTab('pur');
     $('#tab-ing').onclick = () => activateTab('ing');
+    $('#tab-shop').onclick = () => activateTab('shop');
     $('#tab-set').onclick = () => activateTab('set');
     activateTab(_ingActiveTab);
+
+    // 购物清单交互
+    $('#shopAddDishBtn')?.addEventListener('click', async () => {
+        const name = prompt('请输入菜品名称（如：番茄炒蛋）：');
+        if (!name || !name.trim()) return;
+        const initialItems = prompt('所需食材/调料（可选，空格或逗号分隔，如：番茄 鸡蛋 盐）：') || '';
+        await api('POST', '/api/diet/shopping/dishes', { name: name.trim(), initialItems });
+        _ingActiveTab = 'shop';
+        renderIngredients();
+    });
+    const addStandalone = async () => {
+        const name = ($('#shopQuickName')?.value || '').trim();
+        const amount = ($('#shopQuickAmt')?.value || '').trim();
+        if (!name) return;
+        await api('POST', '/api/diet/shopping/items', { dishId: 0, name, amount });
+        _ingActiveTab = 'shop';
+        renderIngredients();
+    };
+    $('#shopQuickAddBtn')?.addEventListener('click', addStandalone);
+    $('#shopQuickName')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') addStandalone(); });
+    $('#shopClearCheckedBtn')?.addEventListener('click', async () => {
+        await api('POST', '/api/diet/shopping/clear-checked');
+        _ingActiveTab = 'shop';
+        renderIngredients();
+    });
+    $$('[data-shop-dish-add]').forEach(btn => {
+        const did = Number(btn.dataset.shopDishAdd);
+        const inp = $(`[data-shop-dish-input="${did}"]`);
+        const amtInp = $(`[data-shop-dish-amt="${did}"]`);
+        const submit = async () => {
+            const name = (inp?.value || '').trim();
+            if (!name) return;
+            await api('POST', '/api/diet/shopping/items', { dishId: did, name, amount: (amtInp?.value || '').trim() });
+            _ingActiveTab = 'shop';
+            renderIngredients();
+        };
+        btn.addEventListener('click', submit);
+        inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    });
+    $$('[data-shop-toggle]').forEach(cb => {
+        cb.addEventListener('change', async () => {
+            await api('PUT', '/api/diet/shopping/items/' + cb.dataset.shopToggle, { isChecked: cb.checked });
+            _ingActiveTab = 'shop';
+            renderIngredients();
+        });
+    });
+    $$('[data-shop-del-item]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            await api('DELETE', '/api/diet/shopping/items/' + btn.dataset.shopDelItem);
+            _ingActiveTab = 'shop';
+            renderIngredients();
+        });
+    });
+    $$('[data-shop-del-dish]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            if (!(await confirmDialog('删除该菜品及其关联清单？', '删除', true))) return;
+            await api('DELETE', '/api/diet/shopping/dishes/' + btn.dataset.shopDelDish);
+            _ingActiveTab = 'shop';
+            renderIngredients();
+        });
+    });
 
     // 食材筛选 + 详情 + CRUD
     $$('[data-ing-filter]').forEach(btn => {

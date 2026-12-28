@@ -105,6 +105,7 @@ func InitSchema(db *sql.DB) {
 			log.Printf("[diet] init schema error: %v", err)
 		}
 	}
+	initShoppingSchema(db)
 	// 增量迁移：purchase_records.note 列（2026-12-04 新增）
 	db.Exec("ALTER TABLE purchase_records ADD COLUMN note TEXT NOT NULL DEFAULT ''")
 	// 增量迁移：ingredients.image_uris + purchase_records.image_uris（2026-12-04 图片功能）
