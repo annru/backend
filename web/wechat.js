@@ -510,7 +510,17 @@
                         triggerTaskbarFlash(msg);
                         maybeAutoSpeak(msg);
                         scheduleLiveRefresh();
+                    } else if (parsed.type === 'battery' && parsed.data) {
+                        if (typeof window.onWeChatBatteryUpdate === 'function') {
+                            window.onWeChatBatteryUpdate(parsed.data);
+                        }
+                        if (wxState.summary) {
+                            wxState.summary.battery = parsed.data;
+                        }
                     } else if (parsed.type === 'refresh' || parsed.type === 'heartbeat') {
+                        if (parsed.type === 'heartbeat' && parsed.data?.battery && typeof window.onWeChatBatteryUpdate === 'function') {
+                            window.onWeChatBatteryUpdate(parsed.data.battery);
+                        }
                         if (parsed.type === 'refresh' && parsed.data?.reason === 'read') {
                             // 标记已读后立即检查并清理已读会话的循环提醒
                             checkWhitelistUnreadRepeat();
@@ -533,6 +543,9 @@
         api('GET', '/api/wechat/summary').then((sum) => {
             wxState.summary = sum;
             updateDocumentTitleBadge(sum?.important_unread || 0);
+            if (sum?.battery && typeof window.onWeChatBatteryUpdate === 'function') {
+                window.onWeChatBatteryUpdate(sum.battery);
+            }
         }).catch(() => {});
     };
 
@@ -608,9 +621,12 @@
                     <a href="#/wechat" data-from-dashboard="wechat" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-medium transition">完整页 →</a>
                 </div>
             </div>
-            <div class="flex items-center justify-between text-xs text-gray-400 mb-3">
+            <div class="flex items-center justify-between text-xs text-gray-400 mb-3 gap-2 flex-wrap">
                 <div>今日 <span class="font-semibold text-gray-700">${s.today_count || 0}</span> · 未读 <span class="font-semibold text-gray-700">${s.unread_count || 0}</span></div>
-                ${statusBadge}
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <span data-battery-pill-host>${typeof window.renderBatteryMiniPill === 'function' ? window.renderBatteryMiniPill(s.battery) : ''}</span>
+                    ${statusBadge}
+                </div>
             </div>
             <div class="grid grid-cols-2 gap-2 mb-3">${accHtml}</div>
             ${previewHtml}
@@ -628,6 +644,15 @@
                 bindDashboardWeChatEvents(root);
             };
         }
+        root.querySelectorAll('[data-battery-open-cfg]').forEach(b => {
+            b.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof window.openBatterySettingsModal === 'function') {
+                    window.openBatterySettingsModal();
+                }
+            };
+        });
         root.querySelectorAll('[data-from-dashboard]').forEach(a => {
             a.onclick = () => { window.__dashboardFrom = a.dataset.fromDashboard; };
         });
@@ -675,6 +700,7 @@
                             <div class="flex items-center gap-2">
                                 <h1 class="text-xl sm:text-2xl font-bold text-gray-800">💬 微信消息中心</h1>
                                 <span id="wxOnlinePill"></span>
+                                <span data-battery-pill-host>${typeof window.renderBatteryMiniPill === 'function' ? window.renderBatteryMiniPill(wxState.summary?.battery) : ''}</span>
                             </div>
                             <p class="text-xs text-gray-400 mt-0.5">纯只读通知汇总 · 零封号风险 · 数据独立存本地 wechat.db</p>
                         </div>
@@ -738,6 +764,16 @@
         </div>`;
 
         syncToolbarButtons();
+
+        view.querySelectorAll('[data-battery-open-cfg]').forEach(b => {
+            b.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof window.openBatterySettingsModal === 'function') {
+                    window.openBatterySettingsModal();
+                }
+            };
+        });
 
         document.getElementById('wxBtnTts').onclick = () => openWeChatSettingsModal('tts');
         document.getElementById('wxBtnStopTts').onclick = () => stopAllSpeech();

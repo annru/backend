@@ -1342,6 +1342,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         ? `<div id="dashboard-bus-slot">${window.renderBusDashboardCard(busStatus)}</div>`
         : '';
 
+    const batteryHtml = (!hideWechat && typeof window.renderBatteryDashboardCard === 'function')
+        ? `<div id="dashboard-battery-slot">${window.renderBatteryDashboardCard(wechatSummary?.battery)}</div>`
+        : '';
+
     const todoHtml = (!hideTodo && typeof window.renderTodoDashboardCard === 'function')
         ? `<div id="dashboard-todo-slot">${window.renderTodoDashboardCard(todoData)}</div>`
         : '';
@@ -1362,6 +1366,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <!-- 左列 2 个 -->
         <div class="space-y-5 lg:col-span-2">
+            ${batteryHtml}
             ${busHtml}
             ${weatherHtml}
             ${todoHtml}
@@ -1389,6 +1394,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const busDashSlot = document.getElementById('dashboard-bus-slot');
     if (busDashSlot && typeof window.bindDashboardBusEvents === 'function') {
         window.bindDashboardBusEvents(busDashSlot);
+    }
+    const batDashSlot = document.getElementById('dashboard-battery-slot');
+    if (batDashSlot && typeof window.bindDashboardBatteryEvents === 'function') {
+        window.bindDashboardBatteryEvents(batDashSlot);
     }
     const todoDashSlot = document.getElementById('dashboard-todo-slot');
     if (todoDashSlot && typeof window.bindDashboardTodoEvents === 'function') {
@@ -11754,6 +11763,7 @@ api('GET','/api/health').then(d => {
     }
     try { route(); } catch(e) { console.error('route init error:', e); }
     try { if (typeof window.startWeChatLive === 'function') window.startWeChatLive(); } catch(e) {}
+    try { if (typeof window.startBatteryLive === 'function') window.startBatteryLive(); } catch(e) {}
 try { if (typeof window.startBusLive === 'function') window.startBusLive(); } catch(e) {}
 }).catch(() => {
     $('#statusBar').innerHTML = '❌ 服务器未连接';

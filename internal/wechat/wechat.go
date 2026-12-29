@@ -88,6 +88,31 @@ type Settings struct {
 	LanURLs        []string          `json:"lan_urls"`
 }
 
+type BatteryConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Threshold    int    `json:"threshold"`
+	WatchStart   string `json:"watch_start"`
+	WatchEnd     string `json:"watch_end"`
+	WorkdaysOnly bool   `json:"workdays_only"`
+	HomeOnly     bool   `json:"home_only"`
+	StaleMinutes int    `json:"stale_minutes"`
+}
+
+type BatteryStatus struct {
+	Level         int           `json:"level"`
+	Charging      bool          `json:"charging"`
+	Plugged       string        `json:"plugged"`
+	Profile       string        `json:"profile"`
+	UpdatedAt     int64         `json:"updated_at"`
+	Device        string        `json:"device"`
+	IsStale       bool          `json:"is_stale"`
+	InWatchWindow bool          `json:"in_watch_window"`
+	AlertActive   bool          `json:"alert_active"`
+	StaleAlert    bool          `json:"stale_alert"`
+	Config        BatteryConfig `json:"config"`
+	ServerTime    int64         `json:"server_time"`
+}
+
 type IngestItem struct {
 	AccountID    string `json:"account_id"`
 	AccountLabel string `json:"account_label"`
@@ -129,6 +154,8 @@ func Register(mux *http.ServeMux, db *sql.DB, port string) {
 
 	mux.HandleFunc("/api/wechat/ingest", s.handleIngest)
 	mux.HandleFunc("/api/wechat/heartbeat", s.handleHeartbeat)
+	mux.HandleFunc("/api/wechat/battery", s.handleBattery)
+	mux.HandleFunc("/api/wechat/battery/config", s.handleBatteryConfig)
 	mux.HandleFunc("/api/wechat/stream", s.handleStream)
 	mux.HandleFunc("/api/wechat/summary", s.handleSummary)
 	mux.HandleFunc("/api/wechat/messages", s.handleMessages)
@@ -537,8 +564,12 @@ func (s *service) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload struct {
-		Device   string       `json:"device"`
-		Messages []IngestItem `json:"messages"`
+		Device          string       `json:"device"`
+		Profile         string       `json:"profile"`
+		BatteryLevel    *int         `json:"battery_level"`
+		BatteryCharging *bool        `json:"battery_charging"`
+		BatteryPlugged  string       `json:"battery_plugged"`
+		Messages        []IngestItem `json:"messages"`
 		// 同时支持单条扁平结构
 		AccountID    string `json:"account_id"`
 		AccountLabel string `json:"account_label"`
@@ -555,6 +586,9 @@ func (s *service) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(payload.Device) != "" {
 		_ = s.setSetting("last_device_info", strings.TrimSpace(payload.Device))
+	}
+	if s.recordBattery(payload.BatteryLevel, payload.BatteryCharging, payload.BatteryPlugged, payload.Profile, time.Now().UnixMilli()) {
+		s.broadcast(sseEvent{Type: "battery", Data: s.buildBatteryStatus(time.Now())})
 	}
 
 	items := payload.Messages
@@ -595,25 +629,35 @@ func (s *service) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Device string `json:"device"`
+		Device          string `json:"device"`
+		Profile         string `json:"profile"`
+		BatteryLevel    *int   `json:"battery_level"`
+		BatteryCharging *bool  `json:"battery_charging"`
+		BatteryPlugged  string `json:"battery_plugged"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body)
 	}
-	now := time.Now().UnixMilli()
+	nowTime := time.Now()
+	now := nowTime.UnixMilli()
 	_ = s.setSetting("last_heartbeat", strconv.FormatInt(now, 10))
 	if strings.TrimSpace(body.Device) != "" {
 		_ = s.setSetting("last_device_info", strings.TrimSpace(body.Device))
 	}
+	s.recordBattery(body.BatteryLevel, body.BatteryCharging, body.BatteryPlugged, body.Profile, now)
 	st := s.loadSettings()
+	bat := s.buildBatteryStatus(nowTime)
 	s.broadcast(sseEvent{Type: "heartbeat", Data: map[string]any{
 		"last_heartbeat":   now,
 		"last_device_info": st.LastDeviceInfo,
+		"battery":          bat,
 	}})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
 		"server_time":    now,
 		"account_labels": st.AccountLabels,
+		"battery_config": bat.Config,
+		"battery":        bat,
 	})
 }
 
@@ -732,6 +776,7 @@ func (s *service) handleSummary(w http.ResponseWriter, r *http.Request) {
 
 	// 在线状态：最近 10 分钟内有心跳视为在线
 	online := st.LastHeartbeat > 0 && time.Now().UnixMilli()-st.LastHeartbeat < 10*60*1000
+	bat := s.buildBatteryStatus(now)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"today_count":      totalToday,
@@ -744,6 +789,7 @@ func (s *service) handleSummary(w http.ResponseWriter, r *http.Request) {
 		"accounts":         accounts,
 		"previews":         previews,
 		"lan_urls":         st.LanURLs,
+		"battery":          bat,
 	})
 }
 
@@ -1306,4 +1352,214 @@ func (s *service) handleFlashTaskbar(w http.ResponseWriter, r *http.Request) {
 		"ok":      true,
 		"flashed": flashed,
 	})
+}
+
+// ───────────────────────── Battery Telemetry & Reminder ─────────────────────────
+
+func defaultBatteryConfig() BatteryConfig {
+	return BatteryConfig{
+		Enabled:      true,
+		Threshold:    30,
+		WatchStart:   "07:00",
+		WatchEnd:     "09:00",
+		WorkdaysOnly: true,
+		HomeOnly:     true,
+		StaleMinutes: 15,
+	}
+}
+
+func normalizeBatteryConfig(cfg BatteryConfig) BatteryConfig {
+	def := defaultBatteryConfig()
+	if cfg.Threshold < 5 || cfg.Threshold > 95 {
+		cfg.Threshold = def.Threshold
+	}
+	if !isValidHHMM(cfg.WatchStart) {
+		cfg.WatchStart = def.WatchStart
+	}
+	if !isValidHHMM(cfg.WatchEnd) {
+		cfg.WatchEnd = def.WatchEnd
+	}
+	if cfg.StaleMinutes < 3 || cfg.StaleMinutes > 240 {
+		cfg.StaleMinutes = def.StaleMinutes
+	}
+	return cfg
+}
+
+func isValidHHMM(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) != 5 || s[2] != ':' {
+		return false
+	}
+	h, err1 := strconv.Atoi(s[:2])
+	m, err2 := strconv.Atoi(s[3:])
+	return err1 == nil && err2 == nil && h >= 0 && h <= 23 && m >= 0 && m <= 59
+}
+
+func (s *service) loadBatteryConfig() BatteryConfig {
+	def := defaultBatteryConfig()
+	raw := strings.TrimSpace(s.getSetting("battery_config"))
+	if raw == "" {
+		return def
+	}
+	// 先赋默认值，确保旧版 JSON 未含 home_only 时默认为 true
+	cfg := def
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return def
+	}
+	return normalizeBatteryConfig(cfg)
+}
+
+func (s *service) saveBatteryConfig(cfg BatteryConfig) (BatteryConfig, error) {
+	cfg = normalizeBatteryConfig(cfg)
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, s.setSetting("battery_config", string(b))
+}
+
+func (s *service) recordBattery(level *int, charging *bool, plugged string, profile string, nowMs int64) bool {
+	if prof := strings.ToLower(strings.TrimSpace(profile)); prof == "home" || prof == "company" {
+		_ = s.setSetting("battery_profile", prof)
+	}
+	if level == nil || *level < 0 || *level > 100 {
+		return false
+	}
+	_ = s.setSetting("battery_level", strconv.Itoa(*level))
+	if charging != nil {
+		if *charging {
+			_ = s.setSetting("battery_charging", "1")
+		} else {
+			_ = s.setSetting("battery_charging", "0")
+		}
+	}
+	p := strings.ToLower(strings.TrimSpace(plugged))
+	switch p {
+	case "ac", "usb", "wireless", "none":
+		_ = s.setSetting("battery_plugged", p)
+	case "":
+		if charging != nil && !*charging {
+			_ = s.setSetting("battery_plugged", "none")
+		}
+	}
+	_ = s.setSetting("battery_updated_at", strconv.FormatInt(nowMs, 10))
+	return true
+}
+
+func isBatteryInWatchWindow(cfg BatteryConfig, now time.Time) bool {
+	if cfg.WorkdaysOnly {
+		wd := now.Weekday()
+		if wd == time.Saturday || wd == time.Sunday {
+			return false
+		}
+	}
+	hhmm := now.Format("15:04")
+	start := strings.TrimSpace(cfg.WatchStart)
+	end := strings.TrimSpace(cfg.WatchEnd)
+	if start == "" || end == "" {
+		return true
+	}
+	if start <= end {
+		return hhmm >= start && hhmm <= end
+	}
+	// 支持跨午夜时间段（例如 22:30 ~ 01:00）
+	return hhmm >= start || hhmm <= end
+}
+
+func (s *service) buildBatteryStatus(now time.Time) BatteryStatus {
+	cfg := s.loadBatteryConfig()
+	level := -1
+	if raw := strings.TrimSpace(s.getSetting("battery_level")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 && v <= 100 {
+			level = v
+		}
+	}
+	charging := s.getSetting("battery_charging") == "1"
+	plugged := strings.TrimSpace(s.getSetting("battery_plugged"))
+	profile := strings.TrimSpace(s.getSetting("battery_profile"))
+	updatedAt, _ := strconv.ParseInt(s.getSetting("battery_updated_at"), 10, 64)
+	device := s.getSetting("last_device_info")
+
+	staleMs := int64(cfg.StaleMinutes) * 60 * 1000
+	isStale := updatedAt <= 0 || now.UnixMilli()-updatedAt > staleMs
+	inWindow := isBatteryInWatchWindow(cfg, now)
+	// 若仅针对家里提醒，且当前上报来源为公司配置，则公司端自动静默不报警
+	suppressedByCompany := cfg.HomeOnly && profile == "company"
+	alertActive := cfg.Enabled && !suppressedByCompany && inWindow && !isStale && level >= 0 && level < cfg.Threshold && !charging
+	staleAlert := cfg.Enabled && !suppressedByCompany && inWindow && isStale
+
+	return BatteryStatus{
+		Level:         level,
+		Charging:      charging,
+		Plugged:       plugged,
+		Profile:       profile,
+		UpdatedAt:     updatedAt,
+		Device:        device,
+		IsStale:       isStale,
+		InWatchWindow: inWindow,
+		AlertActive:   alertActive,
+		StaleAlert:    staleAlert,
+		Config:        cfg,
+		ServerTime:    now.UnixMilli(),
+	}
+}
+
+func (s *service) handleBattery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildBatteryStatus(time.Now()))
+}
+
+func (s *service) handleBatteryConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.loadBatteryConfig())
+	case http.MethodPut, http.MethodPost:
+		cur := s.loadBatteryConfig()
+		var req struct {
+			Enabled      *bool   `json:"enabled"`
+			Threshold    *int    `json:"threshold"`
+			WatchStart   *string `json:"watch_start"`
+			WatchEnd     *string `json:"watch_end"`
+			WorkdaysOnly *bool   `json:"workdays_only"`
+			HomeOnly     *bool   `json:"home_only"`
+			StaleMinutes *int    `json:"stale_minutes"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json: " + err.Error()})
+			return
+		}
+		if req.Enabled != nil {
+			cur.Enabled = *req.Enabled
+		}
+		if req.Threshold != nil {
+			cur.Threshold = *req.Threshold
+		}
+		if req.WatchStart != nil {
+			cur.WatchStart = strings.TrimSpace(*req.WatchStart)
+		}
+		if req.WatchEnd != nil {
+			cur.WatchEnd = strings.TrimSpace(*req.WatchEnd)
+		}
+		if req.WorkdaysOnly != nil {
+			cur.WorkdaysOnly = *req.WorkdaysOnly
+		}
+		if req.HomeOnly != nil {
+			cur.HomeOnly = *req.HomeOnly
+		}
+		if req.StaleMinutes != nil {
+			cur.StaleMinutes = *req.StaleMinutes
+		}
+		if _, err := s.saveBatteryConfig(cur); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		bat := s.buildBatteryStatus(time.Now())
+		s.broadcast(sseEvent{Type: "battery", Data: bat})
+		writeJSON(w, http.StatusOK, bat)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+	}
 }
