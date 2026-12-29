@@ -77,8 +77,9 @@ async function renderInvestLivePage() {
                 <input id="invWatchSector" type="text" placeholder="行业/关注词（可选，如 半导体）" class="px-3 py-1.5 border border-gray-200 rounded-lg text-xs w-48">
                 <button id="invWatchAddBtn" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer">+ 添加关注</button>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2 flex-wrap">
                 <span id="invLiveUpdateLbl" class="text-[11px] text-gray-400"></span>
+                <button id="invOverlayBtn" class="px-3 py-1.5 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 cursor-pointer transition">🪟 桌面悬浮：关闭</button>
                 <button id="invLiveAutoBtn" class="px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition"></button>
                 <button id="invLiveRefreshBtn" class="px-3 py-1.5 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 cursor-pointer">🔄 刷新</button>
             </div>
@@ -238,6 +239,33 @@ async function renderInvestLivePage() {
     loadNews();
 
     const autoBtn = document.getElementById('invLiveAutoBtn');
+    const overlayBtn = document.getElementById('invOverlayBtn');
+    const syncOverlayBtn = (active, supported = true) => {
+        if (!overlayBtn) return;
+        if (!supported) {
+            overlayBtn.style.display = 'none';
+            return;
+        }
+        overlayBtn.textContent = active ? '🪟 桌面悬浮：显示' : '🪟 桌面悬浮：关闭';
+        overlayBtn.className = `px-3 py-1.5 rounded-lg border text-xs cursor-pointer transition ${active ? 'bg-sky-50 border-sky-200 text-sky-700 font-medium' : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'}`;
+    };
+    fetch('/api/invest/overlay').then(r => r.json()).then(d => syncOverlayBtn(!!d.active, d.supported !== false)).catch(() => {});
+    if (overlayBtn) {
+        overlayBtn.onclick = async () => {
+            overlayBtn.disabled = true;
+            try {
+                const r = await fetch('/api/invest/overlay', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'toggle' }),
+                });
+                const d = await r.json();
+                syncOverlayBtn(!!d.active, d.supported !== false);
+            } catch (_) {}
+            overlayBtn.disabled = false;
+        };
+    }
+
     const syncAuto = () => {
         if (!autoBtn) return;
         autoBtn.textContent = invAutoEnabled ? '⚡ 自动刷新：开 (5s)' : '⏸ 自动刷新：关';

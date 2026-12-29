@@ -125,6 +125,7 @@ func Register(mux *http.ServeMux, db *sql.DB, ai AIConfig) {
 	mux.HandleFunc("/api/invest/portfolio", s.handlePortfolio)
 	mux.HandleFunc("/api/invest/watchlist", s.handleWatchlist)
 	mux.HandleFunc("/api/invest/watchlist/", s.handleWatchlistByCode)
+	mux.HandleFunc("/api/invest/overlay", s.handleOverlay)
 	mux.HandleFunc("/api/invest/news", s.handleNews)
 	mux.HandleFunc("/api/invest/trades", s.handleTrades)
 	mux.HandleFunc("/api/invest/trades/", s.handleTradeByID)
