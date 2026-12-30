@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"homeserver/internal/aaa"
+	"homeserver/internal/ac"
 	"homeserver/internal/autorunner"
 	"homeserver/internal/bus"
 	"homeserver/internal/cinema"
@@ -136,6 +137,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open cinema db: %v", err)
 	}
+	// 空调伴侣局域网控制模块：独立数据库 ac.db（仅在家里显示，可在 config.json 中隐藏）
+	acDB, err := db.Open(filepath.Join(cfg.StorageRoot, "ac.db"))
+	if err != nil {
+		log.Fatalf("open ac db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -153,6 +159,7 @@ func main() {
 	defer busDB.Close()
 	defer autorunnerDB.Close()
 	defer cinemaDB.Close()
+	defer acDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -295,6 +302,7 @@ func main() {
 		TimeoutSeconds: cfg.OpenAITimeoutSeconds,
 	})
 	bus.Register(mux, busDB)
+	ac.Register(mux, acDB)
 	autorunner.Register(mux, autorunnerDB, detectVPSAutoRunnerBase(cfg.ConfigPath))
 	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
 	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
@@ -763,6 +771,8 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"定时助手":          {"/api/autorunner/"},
 		"其他/定时助手":       {"/api/autorunner/"},
 		"other-autorunner": {"/api/autorunner/"},
+		"空调伴侣":          {"/api/ac/"},
+		"ac":            {"/api/ac/"},
 		"微信消息":          {"/api/wechat/"},
 		"wechat":        {"/api/wechat/"},
 		"全网调研":          {"/api/radar/"},

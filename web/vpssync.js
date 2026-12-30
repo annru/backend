@@ -19,7 +19,7 @@ async function renderVpsSyncPage() {
 
     let info = {};
     try {
-        const res = await fetch('/api/vpssync/info');
+        const res = await fetch('/api/vpssync/info', { cache: 'no-store' });
         info = await res.json();
     } catch (e) {
         view.innerHTML = `<div class="bg-red-50 text-red-600 p-6 rounded-xl">读取同步配置失败: ${vpsEsc(e.message)}</div>`;

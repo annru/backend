@@ -89,6 +89,9 @@ function applyHiddenModules(rawList) {
 
     const rules = new Set((rawList || []).map(normalizeHiddenRule).filter(Boolean));
     if (!rules.size) return;
+    if (rules.has('空调伴侣') || rules.has('ac')) {
+        __hiddenState.routes.add('ac');
+    }
 
     $$('.group-toggle[data-group]').forEach(btn => {
         const groupId = String(btn.dataset.group || '').toLowerCase();
@@ -1275,7 +1278,8 @@ async function refreshDashboardInBg() {
     const hideDiary = isModuleGroupHidden('diary');
     const hideTodo = isModuleGroupHidden('todo');
     const hideWechat = isRouteHidden('wechat', '');
-    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus, todoData] = await Promise.all([
+    const hideAC = isRouteHidden('ac', '');
+    const [health, weather, tennisAll, dietAll, courts, partners, tripAll, diaryAll, ingredientsAll, wechatSummary, busStatus, todoData, acStatus] = await Promise.all([
         api('GET','/api/health').catch(() => null),
         api('GET','/api/weather').catch(() => null),
         hideTennis ? Promise.resolve([]) : api('GET','/api/tennis/records').catch(() => []),
@@ -1288,17 +1292,19 @@ async function refreshDashboardInBg() {
         hideWechat ? Promise.resolve(null) : api('GET','/api/wechat/summary').catch(() => null),
         api('GET','/api/bus/status').catch(() => null),
         hideTodo ? Promise.resolve(null) : api('GET','/api/todo/tasks?status=open').catch(() => null),
+        hideAC ? Promise.resolve(null) : api('GET','/api/ac/status').catch(() => null),
     ]);
-    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData };
+    return { health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData, acStatus };
 }
 
-function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData }) {
+function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAll, courts, partners, trip: tripAll, diary: diaryAll, ingredients: ingredientsAll, wechatSummary, busStatus, todoData, acStatus }) {
     const hideTennis = isModuleGroupHidden('tennis');
     const hideDiet = isModuleGroupHidden('diet');
     const hideTrip = isModuleGroupHidden('trip');
     const hideDiary = isModuleGroupHidden('diary');
     const hideTodo = isModuleGroupHidden('todo');
     const hideWechat = isRouteHidden('wechat', '');
+    const hideAC = isRouteHidden('ac', '');
     if (hideTennis) { tennisAll = []; courts = []; partners = []; }
     if (hideDiet) { dietAll = []; ingredientsAll = []; }
     if (hideTrip) tripAll = [];
@@ -1350,6 +1356,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         ? `<div id="dashboard-todo-slot">${window.renderTodoDashboardCard(todoData)}</div>`
         : '';
 
+    const acHtml = (!hideAC && typeof window.renderACDashboardCard === 'function')
+        ? `<div id="dashboard-ac-slot">${window.renderACDashboardCard(acStatus)}</div>`
+        : '';
+
     view.innerHTML = `
     <!-- 顶部欢迎 -->
     <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
@@ -1375,6 +1385,7 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         <!-- 右列 -->
         <div class="space-y-5">
             ${wechatHtml}
+            ${acHtml}
             ${ingReminderHtml}
             ${tripHtml}
             ${dietHtml}
@@ -1402,6 +1413,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const todoDashSlot = document.getElementById('dashboard-todo-slot');
     if (todoDashSlot && typeof window.bindDashboardTodoEvents === 'function') {
         window.bindDashboardTodoEvents(todoDashSlot);
+    }
+    const acDashSlot = document.getElementById('dashboard-ac-slot');
+    if (acDashSlot && typeof window.bindDashboardACEvents === 'function') {
+        window.bindDashboardACEvents(acDashSlot);
     }
 
     // 仪表盘库存提醒快捷按钮（-1 / 更新日期）
