@@ -134,21 +134,79 @@
                 ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-200 shadow-md'
                 : 'bg-white border-gray-100 shadow-sm';
 
-        const srcBadge = st.source === 'phone'
-            ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">🟢 手机实时 · ${fmtReportTime(st.reported_at)}</span>`
-            : st.source === 'manual'
-                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-200">🔵 手动校准 · ${fmtReportTime(st.reported_at)}</span>`
-                : `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200">🟡 时刻表推算（约${cfg.interval_min || 15}分/班）</span>`;
+        const srcBadge = st.source === 'live'
+            ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">🟢 实时公交 · ${fmtReportTime(st.reported_at)}</span>`
+            : st.source === 'phone'
+                ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">🟢 手机实时 · ${fmtReportTime(st.reported_at)}</span>`
+                : st.source === 'manual'
+                    ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-200">🔵 手动校准 · ${fmtReportTime(st.reported_at)}</span>`
+                    : `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200">🟡 时刻表推算（约${cfg.interval_min || 15}分/班）</span>`;
 
         const n1Text = st.next1_min != null ? (st.next1_min <= 0 ? '即将进站' : `${st.next1_min} 分钟`) : '暂无';
-        const n2Text = st.next2_min != null ? `${st.next2_min} 分钟` : '暂无';
+        const n2Text = st.next2_min != null ? (st.next2_min <= 0 ? '即将进站' : `${st.next2_min} 分钟`) : '暂无';
+        const dirText = st.resolved_end || cfg.direction || '九亭汽车站';
+
+        // 优先使用完整的实时在途班次列表（最多展示 6 班），无 live_buses 时回退为 2 班卡片
+        const displayBuses = (Array.isArray(st.live_buses) && st.live_buses.length > 0)
+            ? st.live_buses.slice(0, 6).map((b, idx) => ({
+                label: idx === 0 ? '最近一班' : `第 ${idx + 1} 班`,
+                minText: (b.is_arriving || b.minutes <= 0) ? '即将进站' : `${b.minutes} 分钟`,
+                arrival: b.arrival || '',
+                meta: [b.stops != null ? `${b.stops} 站` : '', b.dist_text || ''].filter(Boolean).join(' · '),
+                isFirst: idx === 0,
+            }))
+            : [
+                {
+                    label: '最近一班车',
+                    minText: n1Text,
+                    arrival: st.next1_arrival || '',
+                    meta: [st.next1_stops != null ? `${st.next1_stops} 站` : '', st.next1_dist || ''].filter(Boolean).join(' · '),
+                    isFirst: true,
+                },
+                {
+                    label: '下一班车',
+                    minText: n2Text,
+                    arrival: st.next2_arrival || '',
+                    meta: [st.next2_stops != null ? `${st.next2_stops} 站` : '', st.next2_dist || ''].filter(Boolean).join(' · '),
+                    isFirst: false,
+                },
+            ];
+
+        const gridColsCls = displayBuses.length >= 4
+            ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+            : displayBuses.length === 3
+                ? 'grid-cols-1 sm:grid-cols-3'
+                : 'grid-cols-1 sm:grid-cols-2';
+
+        const cardsHtml = displayBuses.map((b) => {
+            const boxCls = b.isFirst
+                ? (isAlerting && level === 'leave'
+                    ? 'bg-white border border-rose-200'
+                    : 'bg-emerald-50/60 border border-emerald-100')
+                : 'bg-gray-50 border border-gray-100';
+            const metaCls = b.isFirst ? 'text-emerald-700 font-medium' : 'text-gray-600';
+            const numCls = b.isFirst
+                ? (isAlerting && level === 'leave' ? 'text-2xl font-extrabold text-rose-600' : 'text-2xl font-extrabold text-emerald-700')
+                : 'text-xl font-bold text-gray-700';
+            return `
+                <div class="rounded-xl p-3.5 ${boxCls}">
+                    <div class="text-xs text-gray-500 flex items-center justify-between gap-2">
+                        <span>${esc(b.label)}</span>
+                        <span class="${metaCls}">${esc(b.meta)}</span>
+                    </div>
+                    <div class="mt-1 flex items-baseline gap-2">
+                        <span class="${numCls}">${esc(b.minText)}</span>
+                        ${b.arrival ? `<span class="text-xs ${b.isFirst ? 'text-gray-500' : 'text-gray-400'}">预计 ${esc(b.arrival)}</span>` : ''}
+                    </div>
+                </div>`;
+        }).join('');
 
         return `
         <div class="rounded-2xl border p-5 transition-all ${cardCls}">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="text-base font-bold text-gray-800">🚌 ${esc(cfg.line || '上海 706路')}</span>
-                    <span class="text-xs text-gray-500">往 ${esc(cfg.direction || '九亭地铁站')} · <span class="font-medium text-gray-700">${esc(cfg.station || '九杜路涞坊路（北）')}</span></span>
+                    <span class="text-xs text-gray-500">往 ${esc(dirText)} · <span class="font-medium text-gray-700">${esc(cfg.station || '九杜路涞坊路（北）')}</span></span>
                     ${srcBadge}
                 </div>
                 <div class="flex items-center gap-1.5">
@@ -170,27 +228,8 @@
                 <button type="button" id="busAckBtn" class="px-3 py-1 rounded-lg bg-white/95 text-gray-800 text-xs font-bold hover:bg-white cursor-pointer">知道了（消音消红）</button>
             </div>` : ''}
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div class="rounded-xl p-3.5 ${isAlerting && level === 'leave' ? 'bg-white border border-rose-200' : 'bg-emerald-50/60 border border-emerald-100'}">
-                    <div class="text-xs text-gray-500 flex items-center justify-between gap-2">
-                        <span>最近一班车</span>
-                        <span class="text-emerald-700 font-medium">${[st.next1_stops != null ? `${st.next1_stops} 站` : '', st.next1_dist || ''].filter(Boolean).join(' · ')}</span>
-                    </div>
-                    <div class="mt-1 flex items-baseline gap-2">
-                        <span class="text-2xl font-extrabold ${isAlerting && level === 'leave' ? 'text-rose-600' : 'text-emerald-700'}">${esc(n1Text)}</span>
-                        ${st.next1_arrival ? `<span class="text-xs text-gray-500">预计 ${esc(st.next1_arrival)}</span>` : ''}
-                    </div>
-                </div>
-                <div class="rounded-xl p-3.5 bg-gray-50 border border-gray-100">
-                    <div class="text-xs text-gray-500 flex items-center justify-between gap-2">
-                        <span>下一班车</span>
-                        <span class="text-gray-600">${[st.next2_stops != null ? `${st.next2_stops} 站` : '', st.next2_dist || ''].filter(Boolean).join(' · ')}</span>
-                    </div>
-                    <div class="mt-1 flex items-baseline gap-2">
-                        <span class="text-xl font-bold text-gray-700">${esc(n2Text)}</span>
-                        ${st.next2_arrival ? `<span class="text-xs text-gray-400">预计 ${esc(st.next2_arrival)}</span>` : ''}
-                    </div>
-                </div>
+            <div class="grid ${gridColsCls} gap-3">
+                ${cardsHtml}
             </div>
 
             <div class="mt-3 pt-2.5 border-t border-gray-100/80 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400">
@@ -363,7 +402,8 @@
             return;
         }
         try {
-            const st = await api('GET', '/api/bus/status');
+            const url = force ? '/api/bus/status?refresh=1' : '/api/bus/status';
+            const st = await api('GET', url);
             busState.data = st;
             updateTabAlert(st.in_watch_window ? st : null);
             refreshBusSlot();

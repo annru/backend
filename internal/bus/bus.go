@@ -29,40 +29,53 @@ type RouteConfig struct {
 }
 
 type StatusView struct {
-	Config        RouteConfig `json:"config"`
-	Next1Min      *int        `json:"next1_min"`
-	Next2Min      *int        `json:"next2_min"`
-	Next1Stops    *int        `json:"next1_stops"`
-	Next2Stops    *int        `json:"next2_stops"`
-	Next1Dist     string      `json:"next1_dist"`
-	Next2Dist     string      `json:"next2_dist"`
-	Next1Arrival  string      `json:"next1_arrival"`
-	Next2Arrival  string      `json:"next2_arrival"`
-	Source        string      `json:"source"`         // "phone" | "manual" | "schedule" | "none"
-	IsLive        bool        `json:"is_live"`
-	IsStale       bool        `json:"is_stale"`
-	InWatchWindow bool        `json:"in_watch_window"`
-	RawText       string      `json:"raw_text"`
-	ReportedAt    int64       `json:"reported_at"`
-	AlertLevel    string      `json:"alert_level"` // "none" | "prepare" | "leave"
-	ServerTime    int64       `json:"server_time"`
+	Config        RouteConfig   `json:"config"`
+	Next1Min      *int          `json:"next1_min"`
+	Next2Min      *int          `json:"next2_min"`
+	Next1Stops    *int          `json:"next1_stops"`
+	Next2Stops    *int          `json:"next2_stops"`
+	Next1Dist     string        `json:"next1_dist"`
+	Next2Dist     string        `json:"next2_dist"`
+	Next1Arrival  string        `json:"next1_arrival"`
+	Next2Arrival  string        `json:"next2_arrival"`
+	LiveBuses     []LiveBusItem `json:"live_buses,omitempty"`
+	ResolvedStart string        `json:"resolved_start,omitempty"`
+	ResolvedEnd   string        `json:"resolved_end,omitempty"`
+	LiveError     string        `json:"live_error,omitempty"`
+	Source        string        `json:"source"` // "live" | "phone" | "manual" | "schedule" | "none"
+	IsLive        bool          `json:"is_live"`
+	IsStale       bool          `json:"is_stale"`
+	InWatchWindow bool          `json:"in_watch_window"`
+	RawText       string        `json:"raw_text"`
+	ReportedAt    int64         `json:"reported_at"`
+	AlertLevel    string        `json:"alert_level"` // "none" | "prepare" | "leave"
+	ServerTime    int64         `json:"server_time"`
 }
 
 func Register(mux *http.ServeMux, db *sql.DB) {
 	initSchema(db)
 	seedDefaultConfig(db)
-	log.Println("  🚌 公交实时提醒模块已注册")
+	fetcher := newLiveFetcher(db)
+	fetcher.startBackgroundLoop()
+	log.Println("  🚌 公交实时提醒模块已注册（已启用自动拉取上海实时公交）")
 
 	mux.HandleFunc("/api/bus/status", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+		if cfg, err := loadConfig(db); err == nil {
+			if forceRefresh || isInWatchWindow(cfg, time.Now()) {
+				_, _ = fetcher.fetchLive(cfg, forceRefresh)
+			}
+		}
 		st, err := buildStatus(db, time.Now())
 		if err != nil {
 			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
 			return
 		}
+		attachLiveSnapshot(&st, fetcher)
 		util.WriteJSON(w, 200, st)
 	})
 
@@ -126,7 +139,12 @@ func Register(mux *http.ServeMux, db *sql.DB) {
 			util.WriteJSON(w, 500, map[string]any{"error": err.Error()})
 			return
 		}
+		fetcher.invalidateCache()
+		if updatedCfg, err := loadConfig(db); err == nil {
+			_, _ = fetcher.fetchLive(updatedCfg, true)
+		}
 		st, _ := buildStatus(db, time.Now())
+		attachLiveSnapshot(&st, fetcher)
 		util.WriteJSON(w, 200, st)
 	})
 
@@ -351,7 +369,7 @@ func buildStatus(db *sql.DB, now time.Time) (StatusView, error) {
 					st.Next2Dist = d2
 				}
 				st.Source = src
-				st.IsLive = src == "phone"
+				st.IsLive = src == "phone" || src == "live"
 				st.IsStale = elapsedMin >= 5
 				st.RawText = raw
 				st.ReportedAt = repAt
@@ -387,6 +405,28 @@ func buildStatus(db *sql.DB, now time.Time) (StatusView, error) {
 	}
 
 	return st, nil
+}
+
+func attachLiveSnapshot(st *StatusView, f *liveFetcher) {
+	if st == nil || f == nil {
+		return
+	}
+	buses, depDesc, tipDesc, endSn, startSn, lastErr, lastOK := f.snapshot()
+	st.ResolvedEnd = endSn
+	st.ResolvedStart = startSn
+	if lastErr != "" && !st.IsLive {
+		st.LiveError = lastErr
+	}
+	if len(buses) > 0 && time.Since(lastOK) < 5*time.Minute {
+		st.LiveBuses = buses
+		if st.RawText == "" {
+			if tipDesc != "" {
+				st.RawText = tipDesc
+			} else if depDesc != "" {
+				st.RawText = depDesc
+			}
+		}
+	}
 }
 
 func estimateFromSchedule(cfg RouteConfig, now time.Time) (*int, *int) {
