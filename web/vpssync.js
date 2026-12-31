@@ -81,6 +81,27 @@ async function renderVpsSyncPage() {
 
         <div id="vpsBanner" class="hidden rounded-xl p-4 text-sm font-medium border"></div>
 
+        <!-- 定时自动拉取设置 -->
+        <div class="bg-white rounded-xl border border-gray-100 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 flex-wrap text-xs">
+                <span class="font-semibold text-gray-800 text-sm">⏰ 定时自动拉取</span>
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gray-50 border border-gray-200 cursor-pointer text-gray-700">
+                    <input id="vpsAutoEnabled" type="checkbox" ${(info.auto_pull && info.auto_pull.enabled !== false) ? 'checked' : ''} class="accent-sky-600" />
+                    <span>启用</span>
+                </label>
+                <input id="vpsAutoTime" type="time" value="${vpsEsc((info.auto_pull && info.auto_pull.time) || '08:00')}" class="px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-gray-700 font-mono" />
+                <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gray-50 border border-gray-200 cursor-pointer text-gray-700">
+                    <input id="vpsAutoWorkdays" type="checkbox" ${(info.auto_pull && info.auto_pull.workdays_only === false) ? '' : 'checked'} class="accent-sky-600" />
+                    <span>仅工作日（周一至周五）</span>
+                </label>
+                ${info.auto_pull && info.auto_pull.last_run_at ? `<span class="text-gray-400">上次自动拉取：${vpsEsc(info.auto_pull.last_run_at)}</span>` : ''}
+            </div>
+            <div class="flex items-center gap-2">
+                <span id="vpsAutoMsg" class="text-xs text-emerald-600 hidden"></span>
+                <button id="vpsAutoSaveBtn" type="button" class="px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-medium cursor-pointer transition">保存定时</button>
+            </div>
+        </div>
+
         <div class="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
             <div class="px-4 py-2.5 bg-gray-50 border-b border-gray-100 flex items-center justify-between">
                 <span class="text-xs font-medium text-gray-600" id="vpsLogTitle">运行日志</span>
@@ -97,6 +118,28 @@ async function renderVpsSyncPage() {
     const logOut = document.getElementById('vpsLogOut');
     const logTitle = document.getElementById('vpsLogTitle');
     const logTime = document.getElementById('vpsLogTime');
+
+    document.getElementById('vpsAutoSaveBtn')?.addEventListener('click', async () => {
+        const enabled = !!document.getElementById('vpsAutoEnabled')?.checked;
+        const time = document.getElementById('vpsAutoTime')?.value || '08:00';
+        const workdays_only = !!document.getElementById('vpsAutoWorkdays')?.checked;
+        const msgEl = document.getElementById('vpsAutoMsg');
+        try {
+            const res = await fetch('/api/vpssync/auto-pull', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled, time, workdays_only }),
+            });
+            if (!res.ok) throw new Error('保存失败');
+            if (msgEl) {
+                msgEl.textContent = '已保存';
+                msgEl.classList.remove('hidden');
+                setTimeout(() => msgEl.classList.add('hidden'), 2000);
+            }
+        } catch (e) {
+            alert(e.message || '保存失败');
+        }
+    });
 
     function setBusy(busy, text) {
         [checkBtn, pushBtn, pullBtn].forEach(b => {
