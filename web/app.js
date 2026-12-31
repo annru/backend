@@ -4475,13 +4475,21 @@ async function renderTennisRecords(opts = {}) {
         pool = pool.filter(r => r.appoint_type === state.appoint_type);
     }
 
-    // 标签筛选：匹配 tags 字段或 type 字段
+    // 标签筛选：匹配 tags 字段或 type 字段；若标签为「男」/「女」则同时关联球友性别
     if (state.tag_filter) {
+        const needle = state.tag_filter.toLowerCase();
+        const isGenderTag = state.tag_filter === '男' || state.tag_filter === '女';
         pool = pool.filter(r => {
             const tagsStr = (r.tags || '').toLowerCase();
             const typeStr = (r.type || '').toLowerCase();
-            const needle = state.tag_filter.toLowerCase();
-            return tagsStr.includes(needle) || typeStr.includes(needle);
+            if (tagsStr.includes(needle) || typeStr.includes(needle)) return true;
+            if (isGenderTag) {
+                const rawP = String(r.partner || '').trim();
+                if (!rawP) return false;
+                if (partnerGender[rawP] === state.tag_filter) return true;
+                return rawP.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean).some(n => partnerGender[n] === state.tag_filter);
+            }
+            return false;
         });
     }
 

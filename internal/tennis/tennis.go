@@ -1215,8 +1215,23 @@ func tennisTagsList(db *sql.DB) http.HandlerFunc {
 			rows.Close()
 		}
 
+		// 1.5 加载球友性别映射，用于关联「男」「女」标签统计
+		partnerGender := map[string]string{}
+		if pRows, pErr := db.Query(`SELECT name, gender FROM partners WHERE gender IN ('男', '女')`); pErr == nil {
+			for pRows.Next() {
+				var pName, pGen string
+				if pRows.Scan(&pName, &pGen) == nil {
+					pName = strings.TrimSpace(pName)
+					if pName != "" {
+						partnerGender[pName] = pGen
+					}
+				}
+			}
+			pRows.Close()
+		}
+
 		// 2. 从 tennis_records 动态聚合 count
-		rows, err := db.Query(`SELECT type, tags, is_cancelled FROM tennis_records`)
+		rows, err := db.Query(`SELECT partner, type, tags, is_cancelled FROM tennis_records`)
 		if err != nil {
 			http.Error(w, "db error", 500)
 			return
@@ -1225,15 +1240,31 @@ func tennisTagsList(db *sql.DB) http.HandlerFunc {
 
 		counts := map[string]int{}
 		for rows.Next() {
-			var tp, tgs sql.NullString
+			var prt, tp, tgs sql.NullString
 			var cancelled int
-			if rows.Scan(&tp, &tgs, &cancelled) != nil {
+			if rows.Scan(&prt, &tp, &tgs, &cancelled) != nil {
 				continue
 			}
 			if cancelled == 1 {
 				continue
 			}
 			seen := map[string]bool{}
+			if prt.Valid && strings.TrimSpace(prt.String) != "" {
+				rawP := strings.TrimSpace(prt.String)
+				if g := partnerGender[rawP]; g != "" && !seen[g] {
+					seen[g] = true
+					counts[g]++
+				}
+				for _, pPart := range strings.FieldsFunc(rawP, func(r rune) bool {
+					return r == '、' || r == ',' || r == '，' || r == ' ' || r == '\t'
+				}) {
+					pPart = strings.TrimSpace(pPart)
+					if g := partnerGender[pPart]; g != "" && !seen[g] {
+						seen[g] = true
+						counts[g]++
+					}
+				}
+			}
 			sources := []string{}
 			if tp.Valid && strings.TrimSpace(tp.String) != "" {
 				sources = append(sources, tp.String)
