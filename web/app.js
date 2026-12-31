@@ -290,6 +290,7 @@ async function route() {
         }
         if (page === 'other') {
             if (sub === 'mumu') return await renderMumuPage();
+            if (sub === 'renttimeline') return await renderRentTimelinePage();
             if (sub === 'review') return await renderAnnualReviewPage();
             if (sub === 'briefings') return await renderBriefingsPage();
             if (sub === 'autorunner') return await renderAutoRunnerPage();
@@ -1684,16 +1685,172 @@ function beaufort(kmh) {
     return 12;
 }
 
-// 天气卡片（Open-Meteo / 和风兼容 JSON，紧凑宽度适配）
+function ensureWeatherFxStyles() {
+    if (document.getElementById('apple-weather-fx-css')) return;
+    const style = document.createElement('style');
+    style.id = 'apple-weather-fx-css';
+    style.textContent = `
+        @keyframes wxRainFall {
+            0% { transform: translate3d(0, -18px, 0) rotate(12deg); opacity: 0; }
+            15% { opacity: 0.75; }
+            85% { opacity: 0.75; }
+            100% { transform: translate3d(-22px, 270px, 0) rotate(12deg); opacity: 0; }
+        }
+        @keyframes wxSnowFall {
+            0% { transform: translate3d(0, -12px, 0); opacity: 0; }
+            20% { opacity: 0.85; }
+            50% { transform: translate3d(10px, 130px, 0); opacity: 0.9; }
+            100% { transform: translate3d(-8px, 270px, 0); opacity: 0; }
+        }
+        @keyframes wxSunPulse {
+            0%, 100% { transform: scale(1); opacity: 0.75; }
+            50% { transform: scale(1.12); opacity: 0.95; }
+        }
+        @keyframes wxCloudDrift {
+            0%, 100% { transform: translateX(0px); }
+            50% { transform: translateX(18px); }
+        }
+        @keyframes wxStarTwinkle {
+            0%, 100% { opacity: 0.25; transform: scale(0.9); }
+            50% { opacity: 0.95; transform: scale(1.2); }
+        }
+        @keyframes wxLightning {
+            0%, 92%, 100% { opacity: 0; }
+            93% { opacity: 0.35; }
+            94% { opacity: 0.05; }
+            96% { opacity: 0.45; }
+        }
+    `;
+    document.head.appendChild(style);
+}
+
+function getWeatherTheme(code, isNight) {
+    const c = Number(code);
+    const isThunder = [95, 96, 99].includes(c);
+    const isRain = [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(c);
+    const isSnow = [71, 73, 75, 77, 85, 86].includes(c);
+    const isFog = [45, 48].includes(c);
+    const isCloudy = [2, 3].includes(c);
+
+    if (isThunder) {
+        return {
+            kind: 'thunder',
+            bg: 'linear-gradient(135deg, #141b2d 0%, #24304a 52%, #374566 100%)',
+            glow: 'radial-gradient(circle at 82% 18%, rgba(165, 180, 252, 0.32), transparent 55%)',
+        };
+    }
+    if (isRain) {
+        return {
+            kind: 'rain',
+            bg: isNight
+                ? 'linear-gradient(135deg, #132238 0%, #1d3557 52%, #2c4c70 100%)'
+                : 'linear-gradient(135deg, #1e3c5a 0%, #2e567d 52%, #47749e 100%)',
+            glow: 'radial-gradient(circle at 82% 15%, rgba(125, 211, 252, 0.28), transparent 58%)',
+        };
+    }
+    if (isSnow) {
+        return {
+            kind: 'snow',
+            bg: isNight
+                ? 'linear-gradient(135deg, #1e2f46 0%, #2f4968 55%, #46668a 100%)'
+                : 'linear-gradient(135deg, #3c5d7c 0%, #5c83a6 55%, #84a9c9 100%)',
+            glow: 'radial-gradient(circle at 80% 18%, rgba(224, 242, 254, 0.42), transparent 55%)',
+        };
+    }
+    if (isFog) {
+        return {
+            kind: 'fog',
+            bg: isNight
+                ? 'linear-gradient(135deg, #27323f 0%, #3d4c5c 55%, #556677 100%)'
+                : 'linear-gradient(135deg, #566573 0%, #748696 55%, #95a5b5 100%)',
+            glow: 'radial-gradient(circle at 75% 25%, rgba(241, 245, 249, 0.35), transparent 60%)',
+        };
+    }
+    if (isCloudy) {
+        return {
+            kind: 'cloudy',
+            bg: isNight
+                ? 'linear-gradient(135deg, #182238 0%, #283858 55%, #3a4f75 100%)'
+                : 'linear-gradient(135deg, #376596 0%, #5687b8 55%, #80add6 100%)',
+            glow: 'radial-gradient(circle at 82% 18%, rgba(255, 255, 255, 0.28), transparent 55%)',
+        };
+    }
+    // 晴天 / 少云
+    return {
+        kind: isNight ? 'clear-night' : 'clear-day',
+        bg: isNight
+            ? 'linear-gradient(135deg, #0b132b 0%, #1c2541 55%, #2d3e6e 100%)'
+            : 'linear-gradient(135deg, #1d6fe8 0%, #3999f7 52%, #6ec1ff 100%)',
+        glow: isNight
+            ? 'radial-gradient(circle at 84% 20%, rgba(199, 210, 254, 0.34), transparent 50%)'
+            : 'radial-gradient(circle at 84% 18%, rgba(254, 240, 138, 0.55), rgba(253, 224, 71, 0.16) 35%, transparent 62%)',
+    };
+}
+
+function buildWeatherParticlesHtml(kind) {
+    if (kind === 'rain' || kind === 'thunder') {
+        const drops = Array.from({ length: 24 }, (_, i) => {
+            const left = ((i * 37 + 7) % 96) + 2;
+            const dur = (0.75 + (i % 5) * 0.14).toFixed(2);
+            const delay = -((i * 0.23) % 1.4).toFixed(2);
+            const h = 14 + (i % 3) * 6;
+            const op = (0.35 + (i % 4) * 0.15).toFixed(2);
+            return `<span style="position:absolute;top:-20px;left:${left}%;width:1.5px;height:${h}px;border-radius:999px;background:linear-gradient(to bottom,rgba(255,255,255,0),rgba(224,242,254,${op}));animation:wxRainFall ${dur}s linear ${delay}s infinite;"></span>`;
+        }).join('');
+        const flash = kind === 'thunder'
+            ? `<div style="position:absolute;inset:0;background:rgba(224,231,255,0.65);animation:wxLightning 6s ease-in-out infinite;"></div>`
+            : '';
+        return `<div class="pointer-events-none absolute inset-0 overflow-hidden">${drops}${flash}</div>`;
+    }
+    if (kind === 'snow') {
+        const flakes = Array.from({ length: 20 }, (_, i) => {
+            const left = ((i * 41 + 5) % 95) + 2;
+            const size = 4 + (i % 3) * 2;
+            const dur = (3.4 + (i % 4) * 0.7).toFixed(2);
+            const delay = -((i * 0.45) % 3.2).toFixed(2);
+            return `<span style="position:absolute;top:-14px;left:${left}%;width:${size}px;height:${size}px;border-radius:999px;background:rgba(255,255,255,0.85);box-shadow:0 0 6px rgba(255,255,255,0.7);animation:wxSnowFall ${dur}s ease-in-out ${delay}s infinite;"></span>`;
+        }).join('');
+        return `<div class="pointer-events-none absolute inset-0 overflow-hidden">${flakes}</div>`;
+    }
+    if (kind === 'clear-day') {
+        return `<div class="pointer-events-none absolute inset-0 overflow-hidden">
+            <div style="position:absolute;top:-42px;right:-28px;width:170px;height:170px;border-radius:999px;background:radial-gradient(circle,rgba(254,249,195,0.55) 0%,rgba(253,224,71,0.18) 48%,transparent 72%);filter:blur(6px);animation:wxSunPulse 5.5s ease-in-out infinite;"></div>
+        </div>`;
+    }
+    if (kind === 'clear-night') {
+        const stars = Array.from({ length: 14 }, (_, i) => {
+            const left = ((i * 53 + 9) % 92) + 4;
+            const top = ((i * 29 + 7) % 52) + 6;
+            const dur = (2.2 + (i % 4) * 0.6).toFixed(2);
+            const delay = -((i * 0.37) % 2.2).toFixed(2);
+            return `<span style="position:absolute;left:${left}%;top:${top}%;width:2.5px;height:2.5px;border-radius:999px;background:#fff;box-shadow:0 0 6px rgba(255,255,255,0.8);animation:wxStarTwinkle ${dur}s ease-in-out ${delay}s infinite;"></span>`;
+        }).join('');
+        return `<div class="pointer-events-none absolute inset-0 overflow-hidden">${stars}</div>`;
+    }
+    if (kind === 'cloudy' || kind === 'fog') {
+        return `<div class="pointer-events-none absolute inset-0 overflow-hidden">
+            <div style="position:absolute;top:-18px;right:-20px;width:210px;height:95px;border-radius:999px;background:rgba(255,255,255,0.16);filter:blur(20px);animation:wxCloudDrift 9s ease-in-out infinite;"></div>
+            <div style="position:absolute;top:22px;left:18%;width:160px;height:68px;border-radius:999px;background:rgba(255,255,255,0.10);filter:blur(22px);animation:wxCloudDrift 12s ease-in-out -4s infinite;"></div>
+        </div>`;
+    }
+    return '';
+}
+
+// 天气卡片（Open-Meteo / 和风兼容 JSON · Apple Weather 毛玻璃柔光动态版）
 function renderWeatherCard(w, fillHeight = false) {
     const hCls = fillHeight ? 'h-full' : '';
     if (!w || !w.current || !w.daily || !w.daily.time?.length) {
         return `<div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 ${hCls} flex items-center"><div class="text-gray-400 text-sm">🌤️ 天气暂不可用</div></div>`;
     }
+    ensureWeatherFxStyles();
     const cur = w.current;
     const ck = wmo(cur.weather_code);
     const curWind = Math.round(cur.wind_speed_10m);
     const aqiText = cur._aqi ? String(cur._aqi) : '';
+    const hr = new Date().getHours();
+    const isNight = cur.is_day === 0 || (cur.is_day == null && (hr < 6 || hr >= 19));
+    const theme = getWeatherTheme(cur.weather_code, isNight);
+    const fxHtml = buildWeatherParticlesHtml(theme.kind);
 
     // daily 数组：和风为未来 6 天，Open-Meteo 为昨天+今天+未来 3 天
     const daily = w.daily.time.map((dateStr, i) => ({
@@ -1701,37 +1858,61 @@ function renderWeatherCard(w, fillHeight = false) {
         max: w.daily.temperature_2m_max[i], min: w.daily.temperature_2m_min[i],
         code: w.daily.weather_code[i]
     }));
+    const weekMin = Math.min(...daily.map(d => d.min));
+    const weekMax = Math.max(...daily.map(d => d.max));
+    const tempSpan = Math.max(1, weekMax - weekMin);
+
     const weekDays = ['周日','周一','周二','周三','周四','周五','周六'];
     const todayKey = new Date().toISOString().slice(0,10);
     const forecastHtml = daily.map((d) => {
         const label = d.dateStr === todayKey ? '今天' : weekDays[d.date.getDay()];
         const w2 = wmo(d.code);
         const isToday = d.dateStr === todayKey;
-        return `<div class="text-center px-0.5 py-1.5 rounded-lg ${isToday?'bg-blue-50 ring-1 ring-blue-200':'bg-gray-50'}">
-            <div class="text-[11px] ${isToday?'text-blue-600 font-semibold':'text-gray-500'}">${label}</div>
-            <div class="text-lg leading-none my-1">${w2.icon}</div>
-            <div class="text-[10px] text-gray-400 leading-tight truncate">${w2.d}</div>
-            <div class="text-xs font-semibold text-gray-800 mt-1 leading-tight">${Math.round(d.max)}°</div>
-            <div class="text-[11px] text-gray-400 leading-tight">${Math.round(d.min)}°</div>
+        const leftPct = Math.max(0, Math.min(90, Math.round(((d.min - weekMin) / tempSpan) * 100)));
+        const widthPct = Math.max(12, Math.min(100 - leftPct, Math.round(((d.max - d.min) / tempSpan) * 100)));
+        return `<div class="text-center px-1 py-2 rounded-2xl backdrop-blur-md transition ${isToday ? 'bg-white/25 border border-white/40 shadow-sm' : 'bg-white/12 border border-white/15 hover:bg-white/18'}">
+            <div class="text-[11px] ${isToday ? 'text-white font-semibold' : 'text-white/80'}">${label}</div>
+            <div class="text-xl my-1 drop-shadow-sm">${w2.icon}</div>
+            <div class="text-[10px] text-white/80 leading-tight truncate">${w2.d}</div>
+            <div class="mt-1.5 h-1 rounded-full bg-white/20 overflow-hidden relative mx-0.5">
+                <div class="absolute top-0 bottom-0 rounded-full" style="left:${leftPct}%;width:${widthPct}%;background:linear-gradient(90deg,#7dd3fc,#fde047,#fb923c);"></div>
+            </div>
+            <div class="flex items-center justify-center gap-1 mt-1.5 text-[11px]">
+                <span class="font-semibold text-white">${Math.round(d.max)}°</span>
+                <span class="text-white/60">${Math.round(d.min)}°</span>
+            </div>
         </div>`;
     }).join('');
 
     return `
-    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 ${hCls} flex flex-col justify-between gap-3">
-        <div>
-            <div class="flex items-center justify-between gap-2">
-                <span class="text-xs text-gray-400 font-medium">🌤️ 上海</span>
-                ${aqiText ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70">${aqiText}</span>` : ''}
-            </div>
-            <div class="flex items-center gap-3 mt-1.5">
-                <span class="text-4xl font-bold text-gray-800 leading-none tabular-nums">${Math.round(cur.temperature_2m)}°</span>
-                <div class="min-w-0">
-                    <div class="text-sm text-gray-700 font-medium leading-snug">${ck.icon} ${cur._raw_text || ck.d}</div>
-                    <div class="text-[11px] text-gray-400 mt-0.5 leading-snug">体感 ${Math.round(cur.apparent_temperature)}° · 💨 ${curWind}km/h (${beaufort(curWind)}级) · 💧 ${cur.relative_humidity_2m}%</div>
+    <div class="relative overflow-hidden rounded-3xl p-4 text-white shadow-lg border border-white/25 ${hCls} flex flex-col justify-between" style="background:${theme.bg};">
+        <div class="pointer-events-none absolute inset-0" style="background:${theme.glow};"></div>
+        <div class="pointer-events-none absolute -bottom-14 -left-14 w-48 h-48 rounded-full bg-white/10 blur-3xl"></div>
+        ${fxHtml}
+        <div class="relative z-10 flex-1 flex flex-col justify-between gap-3">
+            <div class="flex items-start justify-between gap-2 flex-wrap">
+                <div class="w-full">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-xs text-white/95">
+                            <span>📍</span><span>上海</span>
+                        </div>
+                        ${aqiText ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-white/95">${aqiText}</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-3 mt-2.5">
+                        <span class="text-5xl font-light tracking-tight leading-none tabular-nums drop-shadow-sm">${Math.round(cur.temperature_2m)}°</span>
+                        <div class="min-w-0">
+                            <div class="text-sm font-medium flex items-center gap-1.5 drop-shadow-sm"><span>${ck.icon}</span><span>${cur._raw_text || ck.d}</span></div>
+                            <div class="flex items-center flex-wrap gap-1 mt-1.5 text-[11px] text-white/85">
+                                <span class="px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-md border border-white/15">体感 ${Math.round(cur.apparent_temperature)}°</span>
+                                <span class="px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-md border border-white/15">💨 ${curWind} km/h · ${beaufort(curWind)}级</span>
+                                <span class="px-2 py-0.5 rounded-full bg-white/15 backdrop-blur-md border border-white/15">💧 ${cur.relative_humidity_2m}%</span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
+            <div class="grid gap-1.5" style="grid-template-columns: repeat(${daily.length}, minmax(0, 1fr));">${forecastHtml}</div>
         </div>
-        <div class="grid gap-1" style="grid-template-columns: repeat(${daily.length}, minmax(0, 1fr));">${forecastHtml}</div>
     </div>`;
 }
 
@@ -1838,7 +2019,7 @@ function renderTennisMonthCard(records, year, month, courts, hasAttachedCard, pa
     }).join('') : `<div class="text-xs text-gray-400 py-2 text-center">暂无 upcoming 约球</div>`;
 
     return `
-    <div class="tennis-month-card bg-white ${hasAttachedCard ? 'rounded-t-2xl border-b-0' : 'rounded-2xl'} border border-gray-100 p-5">
+    <div class="tennis-month-card relative overflow-hidden bg-gradient-to-br from-emerald-50/70 via-white/95 to-teal-50/50 backdrop-blur-md ${hasAttachedCard ? 'rounded-t-3xl border-b-0' : 'rounded-3xl'} border border-emerald-200/60 p-5 shadow-sm">
         <div class="flex items-center justify-between mb-4">
             <div class="flex items-center gap-1">
                 <button data-cal-prev class="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-gray-100 text-gray-500 text-lg transition" title="上个月">‹</button>
@@ -2063,12 +2244,15 @@ function renderRecentDietCard(records) {
     }).join('');
 
     return `
-    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+    <div class="relative overflow-hidden bg-gradient-to-br from-orange-50/75 via-white/90 to-amber-50/60 backdrop-blur-md rounded-3xl border border-orange-200/60 p-5 shadow-sm">
+        <div class="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-orange-300/20 blur-2xl"></div>
+        <div class="relative z-10">
         <div class="flex items-center justify-between mb-3">
             <h2 class="font-bold text-gray-800 flex items-center gap-2">🥗 最近饮食</h2>
-            <a href="#/diet" data-from-dashboard="diet" class="text-xs text-blue-500 hover:underline">全部 →</a>
+            <a href="#/diet" data-from-dashboard="diet" class="text-xs text-orange-600 hover:underline">全部 →</a>
         </div>
         ${listHtml}
+        </div>
     </div>`;
 }
 
@@ -2085,7 +2269,9 @@ function renderServerStatusCard(health, tennisRecords, dietRecords, diaryRecords
         : `<div class="flex items-center gap-2"><div class="w-2 h-2 rounded-full bg-red-400"></div><span class="text-xs text-red-600">离线</span></div>`;
 
     return `
-    <div class="bg-white rounded-2xl border border-gray-100 p-5">
+    <div class="relative overflow-hidden bg-gradient-to-br from-slate-50/90 via-white/90 to-violet-50/65 backdrop-blur-md rounded-3xl border border-slate-200/80 p-5 shadow-sm">
+        <div class="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-violet-300/20 blur-2xl"></div>
+        <div class="relative z-10">
         <h2 class="font-bold text-gray-800 mb-3 flex items-center justify-between">📊 数据概览 ${bootHtml}</h2>
         <div class="space-y-2">
             <div class="flex items-center justify-between py-2 border-b border-gray-50">
@@ -2107,6 +2293,7 @@ function renderServerStatusCard(health, tennisRecords, dietRecords, diaryRecords
                 <span class="text-gray-300 mx-1.5">|</span>
                 <a href="#/diary" data-from-dashboard="diary" class="inline-block text-xs text-emerald-600 hover:underline">→ 我的日记</a>
             </div>
+        </div>
         </div>
     </div>`;
 }
@@ -3164,7 +3351,7 @@ function renderIngredientReminderCard(ingredients) {
     }
 
     return `
-    <div class="bg-gradient-to-br from-rose-50 via-amber-50/70 to-white rounded-2xl border border-rose-200/80 p-4 shadow-sm">
+    <div class="bg-gradient-to-br from-rose-50/90 via-amber-50/75 to-white/90 backdrop-blur-md rounded-3xl border border-rose-200/80 p-4 shadow-sm">
         <div class="flex items-center justify-between gap-2 mb-3">
             <div class="flex items-center gap-2">
                 <span class="w-8 h-8 rounded-xl bg-rose-100 flex items-center justify-center text-base">⏰</span>
@@ -4270,6 +4457,8 @@ async function renderTennisRecords(opts = {}) {
         showCancelled: false,
         court_id: 0,           // 从场地列表点进来时按球场过滤
         court_name: '',        // 同时匹配 court_name_custom === 该名称的记录
+        month_filter: '',      // 从统计趋势图点进来时按月份(YYYY-MM)或年份(YYYY)过滤
+        from_stats: false,
     }, window.__tennisRecordsState || {});
 
     // 计算统计数字（基于全部记录，不受搜索筛选影响）
@@ -4297,13 +4486,21 @@ async function renderTennisRecords(opts = {}) {
         pool = pool.filter(r => r.appoint_type === state.appoint_type);
     }
 
-    // 标签筛选：匹配 tags 字段或 type 字段
+    // 标签筛选：匹配 tags 字段或 type 字段；若标签为「男」/「女」则同时关联球友性别
     if (state.tag_filter) {
+        const needle = state.tag_filter.toLowerCase();
+        const isGenderTag = state.tag_filter === '男' || state.tag_filter === '女';
         pool = pool.filter(r => {
             const tagsStr = (r.tags || '').toLowerCase();
             const typeStr = (r.type || '').toLowerCase();
-            const needle = state.tag_filter.toLowerCase();
-            return tagsStr.includes(needle) || typeStr.includes(needle);
+            if (tagsStr.includes(needle) || typeStr.includes(needle)) return true;
+            if (isGenderTag) {
+                const rawP = String(r.partner || '').trim();
+                if (!rawP) return false;
+                if (partnerGender[rawP] === state.tag_filter) return true;
+                return rawP.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean).some(n => partnerGender[n] === state.tag_filter);
+            }
+            return false;
         });
     }
 
@@ -4312,6 +4509,15 @@ async function renderTennisRecords(opts = {}) {
         const cid = Number(state.court_id);
         const cname = state.court_name || '';
         pool = pool.filter(r => Number(r.court_id) === cid || (cname && (r.court_name_custom || '') === cname));
+    }
+
+    // 月份/年份筛选（从网球统计趋势图点进来）
+    if (state.month_filter) {
+        pool = pool.filter(r => {
+            const d = new Date(r.timestamp);
+            const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            return state.month_filter.length === 4 ? String(d.getFullYear()) === state.month_filter : ym === state.month_filter;
+        });
     }
 
     const displayRecs = pool;
@@ -4327,15 +4533,26 @@ async function renderTennisRecords(opts = {}) {
 
     // 类型下拉选项 & 球友下拉
     const typeOptions = ['全部', '约球', '陪练'];
+    let pageTitle = '约球记录';
+    if (state.from_stats && state.month_filter) {
+        const mf = String(state.month_filter);
+        if (/^\d{4}-\d{2}$/.test(mf)) {
+            const [yr, mo] = mf.split('-');
+            pageTitle = `${yr}年${Number(mo)}月约球记录`;
+        } else if (/^\d{4}$/.test(mf)) {
+            pageTitle = `${mf}年约球记录`;
+        }
+    }
 
     view.innerHTML = `
     <div class="mb-6">
         ${window.__dashboardFrom === 'tennis' ? `<a href="#/home" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回仪表盘</a>` : ''}
         ${!window.__dashboardFrom && state.court_id ? `<a href="#/tennis/courts" id="backCourts" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回场地管理</a>` : ''}
         ${!window.__dashboardFrom && state.from_tag ? `<a href="#/tennis/tags" id="backTags" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回标签管理</a>` : ''}
+        ${!window.__dashboardFrom && state.from_stats ? `<a href="#/tennis/stats" id="backStats" class="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-600 mb-3">← 返回网球统计</a>` : ''}
         <div class="flex items-center justify-between mb-4">
             <div>
-                <h1 class="text-2xl font-bold">🎾 约球记录</h1>
+                <h1 class="text-2xl font-bold">🎾 ${escTopic(pageTitle)}</h1>
                 <div class="text-sm text-gray-500 mt-1">
                     ${displayRecs.length} / ${activeRecs.length} 场活跃${cancelledCount > 0 ? ` · <span class="text-gray-400">已取消 ${cancelledCount} 场</span>` : ''}
                 </div>
@@ -4359,7 +4576,7 @@ async function renderTennisRecords(opts = {}) {
                         <input type="checkbox" id="toggleCancelled" ${state.showCancelled ? 'checked' : ''} class="rounded border-gray-300">
                         含取消
                     </label>` : ''}
-                    ${(state.keyword || state.appoint_type !== '全部' || state.tag_filter || state.showCancelled || state.court_id) ? `
+                    ${(state.keyword || state.appoint_type !== '全部' || state.tag_filter || state.showCancelled || state.court_id || state.month_filter) ? `
                     <button id="recReset" class="text-xs text-gray-400 hover:text-gray-600 transition px-2 py-1 rounded hover:bg-gray-100">
                         ✕ 清除
                     </button>` : ''}
@@ -4376,6 +4593,11 @@ async function renderTennisRecords(opts = {}) {
                 <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-blue-50 text-blue-600 border border-blue-100">
                     🏟️ ${escTopic(state.court_name || courtMap[state.court_id] || '未知')}
                     <button id="courtClear" class="w-3.5 h-3.5 rounded-full bg-blue-200 hover:bg-blue-300 text-blue-700 text-[9px] flex items-center justify-center">✕</button>
+                </span>` : ''}
+                ${state.month_filter ? `
+                <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full bg-sky-50 text-sky-600 border border-sky-100">
+                    📅 ${escTopic(state.month_filter)}
+                    <button id="monthClear" class="w-3.5 h-3.5 rounded-full bg-sky-200 hover:bg-sky-300 text-sky-700 text-[9px] flex items-center justify-center">✕</button>
                 </span>` : ''}
                 <div class="flex-1"></div>
                 <button id="toggleSearch" class="w-8 h-8 rounded-full flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition" title="搜索">🔍</button>
@@ -4498,6 +4720,8 @@ async function renderTennisRecords(opts = {}) {
         state.court_id = 0;
         state.court_name = '';
         state.from_tag = '';
+        state.month_filter = '';
+        state.from_stats = false;
         renderTennisRecords();
     };
     ['recReset', 'recReset2'].forEach(id => {
@@ -4511,6 +4735,21 @@ async function renderTennisRecords(opts = {}) {
         state.court_id = 0;
         state.court_name = '';
         renderTennisRecords();
+    };
+
+    // 清除月份筛选
+    const monthClearBtn = $('#monthClear');
+    if (monthClearBtn) monthClearBtn.onclick = () => {
+        state.month_filter = '';
+        state.from_stats = false;
+        renderTennisRecords();
+    };
+
+    // 返回网球统计：清除统计来源标记与月份筛选
+    const backStats = $('#backStats');
+    if (backStats) backStats.onclick = () => {
+        state.month_filter = '';
+        state.from_stats = false;
     };
 
     // 返回场地管理：清除球场筛选状态（href 自然跳转回场地页，无需手动渲染）
@@ -6764,6 +7003,9 @@ async function renderTennisStats(preserveScroll = false) {
     const st = window.__coachAnalysis || (window.__coachAnalysis = {
         partner: '',
         month: null,
+        allMonth: null,
+        allShowCoach: true,
+        allShowPlay: true,
         playPartner: '__all__',
         playMonth: null,
         playShowAllPartners: false,
@@ -6772,6 +7014,8 @@ async function renderTennisStats(preserveScroll = false) {
     });
     if (!st.playPartner) st.playPartner = '__all__';
     if (!st.playTrendMode) st.playTrendMode = 'monthly';
+    if (st.allShowCoach === undefined) st.allShowCoach = true;
+    if (st.allShowPlay === undefined) st.allShowPlay = true;
 
     let records, partners, courts;
     if (preserveScroll && st._cache) {
@@ -7110,11 +7354,159 @@ async function renderTennisStats(preserveScroll = false) {
         visiblePlayNames = [...visiblePlayNames, st.playPartner];
     }
 
+    // ==================== 0. 综合打球月历（陪练含免费 + 约球，均排除已取消） ====================
+    if (!st.allMonth) st.allMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+    const ay = st.allMonth.getFullYear(), am = st.allMonth.getMonth();
+    const allStartWeekday = new Date(ay, am, 1).getDay();
+    const allDaysInMonth = new Date(ay, am + 1, 0).getDate();
+
+    const allValidRecs = records.filter(r => !r.is_cancelled && (r.appoint_type === '陪练' || r.appoint_type === '约球'));
+    const allFilteredRecs = allValidRecs.filter(r => (r.appoint_type === '陪练' && st.allShowCoach) || (r.appoint_type === '约球' && st.allShowPlay));
+
+    const allDayMap = {};
+    let allMonthCoachCount = 0, allMonthPlayCount = 0;
+    let allMonthCoachFee = 0, allMonthPlayFee = 0, allMonthDuration = 0;
+    allFilteredRecs.forEach(r => {
+        const d = new Date(r.timestamp);
+        if (d.getFullYear() !== ay || d.getMonth() !== am) return;
+        const isCoach = r.appoint_type === '陪练';
+        const fee = isCoach ? (Number(r.fee) || 0) : getActualFee(r);
+        const dur = Number(r.duration_minutes) || 0;
+        if (isCoach) {
+            allMonthCoachCount += 1;
+            allMonthCoachFee += fee;
+        } else {
+            allMonthPlayCount += 1;
+            allMonthPlayFee += fee;
+        }
+        allMonthDuration += dur;
+        const dd = d.getDate();
+        if (!allDayMap[dd]) allDayMap[dd] = [];
+        allDayMap[dd].push({
+            kind: isCoach ? 'coach' : 'play',
+            partner: (r.partner || '').trim(),
+            court: getCourtName(r),
+            fee,
+            dur,
+        });
+    });
+
+    const allMonthDaysCount = Object.keys(allDayMap).length;
+    const allMonthTotalCount = allMonthCoachCount + allMonthPlayCount;
+    const allMonthNetFee = allMonthCoachFee - allMonthPlayFee;
+
+    const allCells = [];
+    for (let i = 0; i < allStartWeekday; i++) allCells.push('<div class="h-[108px] rounded-lg bg-gray-50/60"></div>');
+    for (let d = 1; d <= allDaysInMonth; d++) {
+        const recs = allDayMap[d] || [];
+        const isToday = today.getFullYear() === ay && today.getMonth() === am && today.getDate() === d;
+        const dow = new Date(ay, am, d).getDay();
+        const isWeekend = dow === 0 || dow === 6;
+        const hasCoach = recs.some(it => it.kind === 'coach');
+        const hasPlay = recs.some(it => it.kind === 'play');
+
+        const cellBgCls = isToday
+            ? 'border-blue-400 bg-blue-50 ring-2 ring-blue-300 shadow-sm'
+            : (hasCoach && hasPlay)
+                ? 'border-teal-200 bg-gradient-to-br from-emerald-50/70 to-sky-50/70'
+                : hasCoach
+                    ? 'border-emerald-200 bg-emerald-50/55'
+                    : hasPlay
+                        ? 'border-sky-200 bg-sky-50/55'
+                        : 'border-gray-100 bg-white';
+
+        const cellTitle = recs.map((it, idx) => {
+            const tag = it.kind === 'coach' ? '陪练' : '约球';
+            const who = it.partner || it.court;
+            const feeTxt = it.fee > 0 ? `${it.kind === 'coach' ? '+' : '-'}¥${formatMoney(it.fee)}` : '免费';
+            const durTxt = fmtDurShort(it.dur);
+            return `${recs.length > 1 ? `[${idx + 1}] ` : ''}[${tag}] ${who}${durTxt ? ' · ' + durTxt : ''} · ${feeTxt}`;
+        }).join('\n');
+
+        const pillsHtml = recs.slice(0, 2).map(it => {
+            const isCoach = it.kind === 'coach';
+            const cls = isCoach
+                ? 'bg-emerald-100/90 text-emerald-800 border-emerald-200/80'
+                : 'bg-sky-100/90 text-sky-800 border-sky-200/80';
+            const prefix = isCoach ? '陪' : '约';
+            const label = escTopic(it.partner || it.court || (isCoach ? '陪练' : '约球'));
+            const feeTxt = it.fee > 0 ? `¥${formatMoney(it.fee)}` : '免';
+            return `<div class="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded border text-[11px] leading-tight ${cls} min-w-0">
+                <span class="truncate"><span class="font-semibold">${prefix}</span>·${label}</span>
+                <span class="shrink-0 font-medium">${feeTxt}</span>
+            </div>`;
+        }).join('');
+
+        const moreHtml = recs.length > 2
+            ? `<div class="text-[10px] text-gray-500 text-center leading-none">+${recs.length - 2} 场</div>`
+            : '';
+
+        allCells.push(`
+        <div ${cellTitle ? `title="${escTopic(cellTitle)}"` : ''} class="h-[108px] rounded-lg border p-1.5 flex flex-col gap-1 ${cellBgCls}">
+            <div class="flex items-center justify-between px-0.5">
+                <span class="text-sm font-medium ${isToday ? 'text-blue-600' : isWeekend ? 'text-red-400' : 'text-gray-400'}">${d}</span>
+                ${recs.length >= 2 ? `<span class="text-[10px] px-1.5 py-0.5 rounded-full bg-white/80 text-gray-600 border border-gray-200/80 font-medium leading-none">${recs.length}场</span>` : ''}
+            </div>
+            <div class="flex-1 flex flex-col justify-center gap-1 min-w-0">${pillsHtml}${moreHtml}</div>
+        </div>`);
+    }
+
+    const allRangeSummary = (since) => {
+        const sub = allFilteredRecs.filter(r => r.timestamp >= since);
+        const c = sub.filter(r => r.appoint_type === '陪练').length;
+        const p = sub.length - c;
+        return { total: sub.length, c, p };
+    };
+    const allWeek = allRangeSummary(weekAgo);
+    const allMonthRecent = allRangeSummary(monthAgo);
+    const allThreeMonth = allRangeSummary(threeMonthsAgo);
+
     view.innerHTML = `
     <div class="mb-6">
         <h1 class="text-2xl font-bold">📊 网球统计</h1>
         <p class="text-gray-400 text-sm mt-1">汇总统计「陪练」与「约球」两类有效场次（已排除已取消记录）</p>
     </div>
+
+    <!-- ==================== 综合打球月历（陪练 + 约球） ==================== -->
+    <section class="mb-8">
+        <div class="flex items-baseline justify-between flex-wrap gap-2 mb-3">
+            <h2 class="text-lg font-bold text-gray-800 flex items-center gap-1.5">🗓️ 综合打球月历（陪练 + 约球）</h2>
+            <span class="text-xs text-gray-400">包含免费陪练与未取消约球，绿色为陪练、蓝色为约球</span>
+        </div>
+        <div class="bg-white rounded-2xl border border-gray-100 p-5">
+            <div class="flex items-center justify-between mb-4 flex-wrap gap-3">
+                <div class="flex items-center gap-3 flex-wrap">
+                    <button id="all-prev" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">‹</button>
+                    <div class="text-lg font-semibold">${ay} 年 ${am + 1} 月</div>
+                    <button id="all-next" class="w-8 h-8 rounded-lg hover:bg-gray-100 text-gray-500 text-lg">›</button>
+                    <button id="all-today" class="text-xs text-blue-500 hover:underline">回到本月</button>
+                    <div class="flex items-center gap-2 ml-2 text-xs">
+                        <label class="inline-flex items-center gap-1 px-2 py-1 rounded-full border cursor-pointer select-none ${st.allShowCoach ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-gray-50 border-gray-200 text-gray-400'}">
+                            <input id="all-chk-coach" type="checkbox" class="hidden" ${st.allShowCoach ? 'checked' : ''}>
+                            <span class="w-2 h-2 rounded-full ${st.allShowCoach ? 'bg-emerald-500' : 'bg-gray-300'}"></span>陪练
+                        </label>
+                        <label class="inline-flex items-center gap-1 px-2 py-1 rounded-full border cursor-pointer select-none ${st.allShowPlay ? 'bg-sky-50 border-sky-200 text-sky-700' : 'bg-gray-50 border-gray-200 text-gray-400'}">
+                            <input id="all-chk-play" type="checkbox" class="hidden" ${st.allShowPlay ? 'checked' : ''}>
+                            <span class="w-2 h-2 rounded-full ${st.allShowPlay ? 'bg-sky-500' : 'bg-gray-300'}"></span>约球
+                        </label>
+                    </div>
+                </div>
+                <div class="text-sm text-gray-500 flex items-center flex-wrap gap-x-2 gap-y-1">
+                    <span>本月 <span class="font-semibold text-gray-700">${allMonthDaysCount}</span> 天 / <span class="font-semibold text-gray-700">${allMonthTotalCount}</span> 场（陪${allMonthCoachCount} · 约${allMonthPlayCount}）</span>
+                    ${allMonthDuration > 0 ? `<span>· 时长 <span class="font-semibold text-gray-700">${fmtDurHours(allMonthDuration)}</span>h</span>` : ''}
+                    <span>· 净收支 <span class="font-bold ${allMonthNetFee >= 0 ? 'text-emerald-600' : 'text-rose-500'}">${allMonthNetFee >= 0 ? '+' : '-'}¥${formatMoney(Math.abs(allMonthNetFee))}</span></span>
+                </div>
+            </div>
+            <div class="grid grid-cols-7 gap-1 mb-1 text-center text-xs text-gray-400">
+                ${['日', '一', '二', '三', '四', '五', '六'].map((w, i) => `<div class="py-1 ${i === 0 || i === 6 ? 'text-red-400 font-semibold' : ''}">周${w}</div>`).join('')}
+            </div>
+            <div class="grid grid-cols-7 gap-1 select-none cursor-default">${allCells.join('')}</div>
+            <div class="mt-3 text-sm text-gray-500 flex flex-wrap items-center justify-between gap-2">
+                <div>最近一周 <span class="font-semibold text-gray-700">${allWeek.total}</span> 场（陪${allWeek.c}·约${allWeek.p}），最近一月 <span class="font-semibold text-gray-700">${allMonthRecent.total}</span> 场（陪${allMonthRecent.c}·约${allMonthRecent.p}），最近三个月 <span class="font-semibold text-gray-700">${allThreeMonth.total}</span> 场</div>
+                <div class="text-xs text-gray-400">本月陪练收入 <span class="text-emerald-600 font-semibold">+¥${formatMoney(allMonthCoachFee)}</span> · 约球花费 <span class="text-rose-500 font-semibold">-¥${formatMoney(allMonthPlayFee)}</span></div>
+            </div>
+        </div>
+    </section>
 
     <!-- ==================== 陪练视图区域 ==================== -->
     <section class="mb-8">
@@ -7248,7 +7640,7 @@ async function renderTennisStats(preserveScroll = false) {
             <div class="flex items-center justify-between flex-wrap gap-2 mb-3">
                 <div>
                     <h3 class="text-sm font-bold text-gray-700">📈 约球频次与花费趋势</h3>
-                    <p class="text-xs text-gray-400 mt-0.5">${st.playPartner === '__all__' ? '全部约球记录' : `仅统计球友「${escTopic(st.playPartner)}」`}</p>
+                    <p class="text-xs text-gray-400 mt-0.5">${st.playPartner === '__all__' ? '全部约球记录' : `仅统计球友「${escTopic(st.playPartner)}」`} · 点击柱子可查看对应记录</p>
                 </div>
                 <div class="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs">
                     <button id="play-trend-monthly" type="button" class="px-3 py-1 rounded-md transition ${st.playTrendMode === 'monthly' ? 'bg-white text-sky-600 font-semibold shadow-sm' : 'text-gray-500 hover:text-gray-700'}">近 12 个月</button>
@@ -7312,6 +7704,16 @@ async function renderTennisStats(preserveScroll = false) {
     if (preserveScroll && mainEl) {
         mainEl.scrollTop = prevScrollTop;
     }
+
+    // ---- 综合月历区事件绑定 ----
+    const navAll = (offset) => { st.allMonth = new Date(ay, am + offset, 1); renderTennisStats(true); };
+    $('#all-prev') && ($('#all-prev').onclick = () => navAll(-1));
+    $('#all-next') && ($('#all-next').onclick = () => navAll(1));
+    $('#all-today') && ($('#all-today').onclick = () => {
+        const n = new Date(); st.allMonth = new Date(n.getFullYear(), n.getMonth(), 1); renderTennisStats(true);
+    });
+    $('#all-chk-coach') && ($('#all-chk-coach').onchange = (e) => { st.allShowCoach = !!e.target.checked; renderTennisStats(true); });
+    $('#all-chk-play') && ($('#all-chk-play').onchange = (e) => { st.allShowPlay = !!e.target.checked; renderTennisStats(true); });
 
     // ---- 陪练区事件绑定 ----
     $$('input[name="coachPartner"]').forEach(radio => {
@@ -7431,6 +7833,7 @@ async function renderTennisStats(preserveScroll = false) {
                     name: '约球场次',
                     type: 'bar',
                     barMaxWidth: 28,
+                    cursor: 'pointer',
                     itemStyle: { color: '#38bdf8', borderRadius: [6, 6, 0, 0] },
                     data: counts,
                 },
@@ -7447,6 +7850,36 @@ async function renderTennisStats(preserveScroll = false) {
                     data: fees,
                 },
             ],
+        });
+        const zr = chart.getZr();
+        zr.on('mousemove', (event) => {
+            const pt = [event.offsetX, event.offsetY];
+            zr.setCursorStyle(chart.containPixel('grid', pt) ? 'pointer' : 'default');
+        });
+        zr.on('click', (event) => {
+            const pt = [event.offsetX, event.offsetY];
+            if (!chart.containPixel('grid', pt)) return;
+            const coord = chart.convertFromPixel({ seriesIndex: 0 }, pt);
+            if (!coord) return;
+            const xIdx = coord[0];
+            const rawLabel = labels[xIdx];
+            if (!rawLabel) return;
+            const period = st.playTrendMode === 'yearly'
+                ? String(rawLabel).replace(/年$/, '')
+                : String(rawLabel);
+            if (!period) return;
+            window.__tennisRecordsState = {
+                keyword: st.playPartner && st.playPartner !== '__all__' ? st.playPartner : '',
+                appoint_type: '约球',
+                tag_filter: '',
+                showCancelled: false,
+                court_id: 0,
+                court_name: '',
+                from_tag: '',
+                month_filter: period,
+                from_stats: true,
+            };
+            location.hash = '#/tennis';
         });
         window.__tennisStatsResizeHandler = () => {
             if (window.__tennisStatsChart) window.__tennisStatsChart.resize();

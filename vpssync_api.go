@@ -18,6 +18,7 @@ var vpsSyncMu sync.Mutex
 
 func registerVPSSyncRoutes(mux *http.ServeMux, cfg Config) {
 	baseDir := resolveSyncBaseDir(cfg)
+	go startAutoPullLoop(baseDir)
 
 	mux.HandleFunc("/api/vpssync/info", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -65,6 +66,33 @@ func registerVPSSyncRoutes(mux *http.ServeMux, cfg Config) {
 			"ok":      true,
 			"message": "正在停止服务、从 VPS 拉取并重启 HomeServer…",
 		})
+	})
+
+	mux.HandleFunc("/api/vpssync/auto-pull", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeSyncJSON(w, http.StatusOK, loadAutoPullConfig(baseDir))
+		case http.MethodPost, http.MethodPut:
+			var body AutoPullConfig
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeSyncJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 JSON"})
+				return
+			}
+			cur := loadAutoPullConfig(baseDir)
+			if strings.TrimSpace(body.Time) == "" {
+				body.Time = "08:00"
+			}
+			body.LastRunDate = cur.LastRunDate
+			body.LastRunAt = cur.LastRunAt
+			body.LastError = cur.LastError
+			if err := saveAutoPullConfig(baseDir, body); err != nil {
+				writeSyncJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+			writeSyncJSON(w, http.StatusOK, map[string]any{"ok": true, "auto_pull": body})
+		default:
+			writeSyncJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		}
 	})
 }
 
@@ -135,7 +163,106 @@ func readSyncInfo(baseDir string) map[string]any {
 		}
 		res["last_pull_log"] = strings.TrimSpace(string(lb))
 	}
+	res["auto_pull"] = loadAutoPullConfig(baseDir)
 	return res
+}
+
+type AutoPullConfig struct {
+	Enabled      bool   `json:"enabled"`
+	Time         string `json:"time"` // HH:MM
+	WorkdaysOnly bool   `json:"workdays_only"`
+	LastRunDate  string `json:"last_run_date,omitempty"`
+	LastRunAt    string `json:"last_run_at,omitempty"`
+	LastError    string `json:"last_error,omitempty"`
+}
+
+func autoPullConfigPath(baseDir string) string {
+	return filepath.Join(baseDir, ".vpssync", "auto_pull.json")
+}
+
+func loadAutoPullConfig(baseDir string) AutoPullConfig {
+	cfg := AutoPullConfig{
+		Enabled:      true,
+		Time:         "08:00",
+		WorkdaysOnly: true,
+	}
+	b, err := os.ReadFile(autoPullConfigPath(baseDir))
+	if err != nil {
+		return cfg
+	}
+	_ = json.Unmarshal(b, &cfg)
+	if strings.TrimSpace(cfg.Time) == "" {
+		cfg.Time = "08:00"
+	}
+	return cfg
+}
+
+func saveAutoPullConfig(baseDir string, cfg AutoPullConfig) error {
+	dir := filepath.Join(baseDir, ".vpssync")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(autoPullConfigPath(baseDir), b, 0o644)
+}
+
+func startAutoPullLoop(baseDir string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		checkAndRunAutoPull(baseDir, time.Now())
+	}
+}
+
+func checkAndRunAutoPull(baseDir string, now time.Time) {
+	if _, err := os.Stat(filepath.Join(baseDir, "sync.json")); err != nil {
+		return
+	}
+	cfg := loadAutoPullConfig(baseDir)
+	if !cfg.Enabled {
+		return
+	}
+	if cfg.WorkdaysOnly {
+		wd := now.Weekday()
+		if wd == time.Saturday || wd == time.Sunday {
+			return
+		}
+	}
+	today := now.Format("2006-01-02")
+	if cfg.LastRunDate == today {
+		return
+	}
+	parts := strings.Split(strings.TrimSpace(cfg.Time), ":")
+	if len(parts) != 2 {
+		return
+	}
+	var hh, mm int
+	if _, err := fmt.Sscanf(parts[0], "%d", &hh); err != nil {
+		return
+	}
+	if _, err := fmt.Sscanf(parts[1], "%d", &mm); err != nil {
+		return
+	}
+	target := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+	// 到达设定时间后的 15 分钟窗口内触发一次（防止当天重复或下午误触发重启）
+	if now.Before(target) || now.Sub(target) > 15*time.Minute {
+		return
+	}
+	cfg.LastRunDate = today
+	cfg.LastRunAt = now.Format("2006-01-02 15:04:05")
+	if err := launchDetachedPull(baseDir, false); err != nil {
+		cfg.LastError = err.Error()
+		_ = saveAutoPullConfig(baseDir, cfg)
+		return
+	}
+	cfg.LastError = ""
+	_ = saveAutoPullConfig(baseDir, cfg)
 }
 
 func ensureVPSSyncExe(baseDir string) (string, error) {

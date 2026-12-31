@@ -72,6 +72,9 @@ type Position struct {
 	TradeCount      int     `json:"trade_count"`
 	LastTradeDate   string  `json:"last_trade_date"`
 	WeightPct       float64 `json:"weight_pct"`
+	prevShares      float64
+	todayBuyCost    float64
+	todaySellProceeds float64
 }
 
 type PortfolioSummary struct {
@@ -260,6 +263,7 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 	monthlyMap := map[string]map[string]float64{}
 	var sum PortfolioSummary
 	sum.TradeCount = len(trades)
+	todayStr := time.Now().Format("2006-01-02")
 
 	for _, t := range trades {
 		a, ok := byCode[t.Code]
@@ -304,6 +308,11 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 			a.pos.CostBasis += cost + t.TotalFee
 			a.pos.TotalBuyAmount += cost
 			sum.TotalBuyAmount += cost
+			if t.TradeDate == todayStr {
+				a.pos.todayBuyCost += cost + t.TotalFee
+			} else if t.TradeDate < todayStr {
+				a.pos.prevShares = a.pos.HoldingShares
+			}
 			if ym != "" {
 				monthlyMap[ym]["buy"] += cost
 			}
@@ -314,6 +323,9 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 			}
 			a.pos.TotalSellAmount += proceeds
 			sum.TotalSellAmount += proceeds
+			if t.TradeDate == todayStr {
+				a.pos.todaySellProceeds += proceeds - t.TotalFee
+			}
 			if ym != "" {
 				monthlyMap[ym]["sell"] += proceeds
 			}
@@ -331,6 +343,9 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 				} else {
 					a.pos.CostBasis -= soldCost
 				}
+			}
+			if t.TradeDate < todayStr {
+				a.pos.prevShares = a.pos.HoldingShares
 			}
 			pnl := (proceeds - t.TotalFee) - soldCost
 			a.pos.RealizedPnL += pnl
@@ -375,9 +390,7 @@ func (s *service) computePortfolio(withQuotes bool) (PortfolioSummary, []Positio
 				p.ChangePct = q.ChangePct
 				p.QuoteTime = q.QuoteTime
 				p.QuoteLive = true
-				if q.PrevClose > 0 {
-					p.TodayPnL = round2(p.HoldingShares * (q.Price - q.PrevClose))
-				}
+				p.TodayPnL = calcTodayPnL(p.HoldingShares, p.prevShares, p.todayBuyCost, p.todaySellProceeds, q.Price, q.PrevClose)
 				if p.Name == "" && q.Name != "" {
 					p.Name = q.Name
 				}
@@ -591,6 +604,22 @@ func (s *service) insertTrade(t Trade) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+func calcTodayPnL(holdingShares, prevShares, todayBuyCost, todaySellProceeds, price, prevClose float64) float64 {
+	if price <= 0 {
+		return 0
+	}
+	if todayBuyCost == 0 && todaySellProceeds == 0 {
+		if prevClose <= 0 {
+			return 0
+		}
+		return round2(holdingShares * (price - prevClose))
+	}
+	if prevShares > 0 && prevClose <= 0 {
+		return 0
+	}
+	return round2(holdingShares*price - prevShares*prevClose - todayBuyCost + todaySellProceeds)
 }
 
 func (s *service) handleTradeByID(w http.ResponseWriter, r *http.Request) {

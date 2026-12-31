@@ -129,10 +129,10 @@
         const isAlerting = level !== 'none' && busState.ackedKey !== alertKey;
 
         const cardCls = isAlerting && level === 'leave'
-            ? 'bg-rose-50 border-rose-500 ring-2 ring-rose-300 shadow-md'
+            ? 'bg-rose-50/95 border-rose-500 ring-2 ring-rose-300 shadow-md backdrop-blur-md'
             : isAlerting && level === 'prepare'
-                ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-200 shadow-md'
-                : 'bg-white border-gray-100 shadow-sm';
+                ? 'bg-amber-50/95 border-amber-400 ring-2 ring-amber-200 shadow-md backdrop-blur-md'
+                : 'bg-gradient-to-br from-teal-50/80 via-white/90 to-emerald-50/60 border-teal-200/70 shadow-sm backdrop-blur-md';
 
         const srcBadge = st.source === 'live'
             ? `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">🟢 实时公交 · ${fmtReportTime(st.reported_at)}</span>`
@@ -202,7 +202,7 @@
         }).join('');
 
         return `
-        <div class="rounded-2xl border p-5 transition-all ${cardCls}">
+        <div class="rounded-3xl border p-5 transition-all ${cardCls}">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="text-base font-bold text-gray-800">🚌 ${esc(cfg.line || '上海 706路')}</span>

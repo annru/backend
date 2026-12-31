@@ -32,6 +32,7 @@ import (
 	"homeserver/internal/mumu"
 	"homeserver/internal/radar"
 	"homeserver/internal/relation"
+	"homeserver/internal/renttimeline"
 	"homeserver/internal/review"
 	"homeserver/internal/tennis"
 	"homeserver/internal/todo"
@@ -142,6 +143,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("open ac db: %v", err)
 	}
+	// 租房时间线模块：独立数据库 renttimeline.db（基于木木记账标签聚合）
+	rentTimelineDB, err := db.Open(filepath.Join(cfg.StorageRoot, "renttimeline.db"))
+	if err != nil {
+		log.Fatalf("open renttimeline db: %v", err)
+	}
 	defer dietDB.Close()
 	defer tennisDB.Close()
 	defer topicDB.Close()
@@ -160,6 +166,7 @@ func main() {
 	defer autorunnerDB.Close()
 	defer cinemaDB.Close()
 	defer acDB.Close()
+	defer rentTimelineDB.Close()
 
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "healthydietlog"), 0o755)
 	os.MkdirAll(filepath.Join(cfg.StorageRoot, "tennislog", "snapshots"), 0o755)
@@ -305,6 +312,7 @@ func main() {
 	ac.Register(mux, acDB)
 	autorunner.Register(mux, autorunnerDB, detectVPSAutoRunnerBase(cfg.ConfigPath))
 	mumu.Register(mux, mumuDB, cfg.MumuDBPath)
+	renttimeline.Register(mux, rentTimelineDB, mumuDB)
 	finance.RegisterMumuLink(mux, financeDB, tennisDB, mumuDB)
 	// backend 同级目录（用于发现木木导出的 mumu* 文件）
 	workspaceDir := ""
@@ -753,8 +761,8 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"relation":      {"/api/relations/"},
 		"专题管理":          {"/api/topics/"},
 		"topic":         {"/api/topics/"},
-		"其他":            {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/", "/api/autorunner/"},
-		"other":         {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/", "/api/autorunner/"},
+		"其他":            {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/", "/api/autorunner/", "/api/rent-timeline/"},
+		"other":         {"/api/finance/", "/api/mumu/", "/api/review/", "/api/aaa/", "/api/autorunner/", "/api/rent-timeline/"},
 		"收支统计":          {"/api/finance/"},
 		"其他/收支统计":       {"/api/finance/"},
 		"other-finance": {"/api/finance/"},
@@ -771,6 +779,9 @@ func resolveHiddenAPIPrefixes(hidden []string) []string {
 		"定时助手":          {"/api/autorunner/"},
 		"其他/定时助手":       {"/api/autorunner/"},
 		"other-autorunner": {"/api/autorunner/"},
+		"租房时间线":         {"/api/rent-timeline/"},
+		"其他/租房时间线":      {"/api/rent-timeline/"},
+		"other-renttimeline": {"/api/rent-timeline/"},
 		"空调伴侣":          {"/api/ac/"},
 		"ac":            {"/api/ac/"},
 		"微信消息":          {"/api/wechat/"},

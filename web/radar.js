@@ -8,6 +8,7 @@
 
     const PLATFORMS = [
         { id: 'google', label: 'Google', icon: '🔍', badge: 'bg-blue-50 text-blue-700 border-blue-200' },
+        { id: 'gfinance', label: 'Google财经', icon: '💹', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
         { id: 'youtube', label: 'YouTube', icon: '▶️', badge: 'bg-rose-50 text-rose-700 border-rose-200' },
         { id: 'reddit', label: 'Reddit', icon: '👽', badge: 'bg-orange-50 text-orange-700 border-orange-200' },
         { id: 'x', label: 'X', icon: '𝕏', badge: 'bg-slate-100 text-slate-800 border-slate-300' },
@@ -371,11 +372,14 @@
                     <div>
                         <h1 class="text-xl font-bold text-gray-800 flex items-center gap-2">
                             <span>🌐</span><span>全网调研</span>
-                            <span class="text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Google · YouTube · Reddit · X · GitHub</span>
+                            <span class="text-xs font-normal px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Google · Google财经 · YouTube · Reddit · X · GitHub</span>
                         </h1>
                         <p class="text-xs text-gray-400 mt-1">集中推送近 7 天全网热点与关注话题，支持多平台实时并行检索 · 最近同步：${esc(fmtTimeMs(state.lastRefreshAt))}</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
+                        <a href="${state.searchQuery.trim() ? 'https://www.google.com/finance/?q=' + encodeURIComponent(state.searchQuery.trim()) : 'https://www.google.com/finance/'}" target="_blank" rel="noopener noreferrer" title="在浏览器打开 Google 财经（使用你的 AI 会员深度搜索权限）" class="px-3 py-2 rounded-xl text-xs font-medium border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition inline-flex items-center gap-1">
+                            <span>💹</span><span>Google财经 AI</span><span class="text-[10px] opacity-70">↗</span>
+                        </a>
                         <a href="https://www.xiaohongshu.com/explore" target="_blank" rel="noopener noreferrer" title="在浏览器中打开小红书网页版" class="px-3 py-2 rounded-xl text-xs font-medium border border-red-200 bg-red-50 text-red-600 hover:bg-red-100 transition inline-flex items-center gap-1">
                             <span>📕</span><span>小红书</span><span class="text-[10px] opacity-70">↗</span>
                         </a>
