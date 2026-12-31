@@ -21,11 +21,17 @@
         { id: 3, label: '高风' },
     ];
 
+    const AUTO_REFRESH_MS = 12000;
+
     const acState = {
         data: null,
         showAddTimer: false,
         busy: false,
+        reloading: false,
+        modalOpen: false,
         qrTimer: null,
+        refreshTimer: null,
+        activeSlot: null,
     };
 
     function formatRemaining(triggerAtMs) {
@@ -63,17 +69,96 @@
         `;
     }
 
+    function renderCloudTimerItem(t) {
+        const actionMap = {
+            on: { text: '开启', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+            off: { text: '关闭', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+            both: { text: '开关', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
+        };
+        const act = actionMap[t.action] || actionMap.off;
+        let timeText = t.time_label || '';
+        if (t.kind === 'countdown' && t.trigger_at && Number(t.trigger_at) > Date.now()) {
+            timeText = `${formatRemaining(t.trigger_at)} · ${timeText}`;
+        }
+        const dimmed = t.enabled ? '' : 'opacity-60';
+        const statusBadge = t.enabled
+            ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">已开启</span>'
+            : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 shrink-0">已停用</span>';
+        return `
+            <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-sky-50/40 border border-sky-200/70 text-xs ${dimmed}">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="px-1.5 py-0.5 rounded border text-[11px] font-medium shrink-0 ${act.cls}">${act.text}</span>
+                    <span class="font-medium text-slate-700 truncate">${esc(t.name || timeText)}</span>
+                    <span class="text-slate-500 shrink-0">${esc(timeText)}</span>
+                </div>
+                ${statusBadge}
+            </div>
+        `;
+    }
+
+    function renderCloudTimersSection(cloud) {
+        const c = cloud || {};
+        const list = Array.isArray(c.timers) ? c.timers : [];
+        let body = '';
+        if (!c.connected) {
+            body = `
+                <div class="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <span>扫码绑定小米账号后可同步显示手机端定时</span>
+                    <button type="button" data-ac-open-cfg="qr" class="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-medium shrink-0">扫码绑定</button>
+                </div>
+            `;
+        } else if (!c.has_did) {
+            body = `
+                <div class="flex items-center justify-between gap-2 text-[11px] text-amber-700">
+                    <span>缺少设备 DID，重新扫码即可自动补全</span>
+                    <button type="button" data-ac-open-cfg="qr" class="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 font-medium shrink-0">扫码补全</button>
+                </div>
+            `;
+        } else if (c.expired) {
+            body = `
+                <div class="flex items-center justify-between gap-2 text-[11px] text-amber-700 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                    <span>${esc(c.error || '米家登录态已过期，请重新扫码同步')}</span>
+                    <button type="button" data-ac-open-cfg="qr" class="text-sky-700 hover:underline font-medium shrink-0">重新扫码</button>
+                </div>
+            `;
+        } else if (c.error) {
+            body = `<div class="text-[11px] text-rose-600 bg-rose-50 border border-rose-200/80 rounded-lg px-2.5 py-1.5">${esc(c.error)}</div>`;
+        } else if (list.length > 0) {
+            body = `<div class="space-y-1.5">${list.map(renderCloudTimerItem).join('')}</div>`;
+        } else {
+            body = `<div class="text-[11px] text-slate-400">米家 App 暂无定时任务</div>`;
+        }
+
+        const refreshBtn = (c.connected && c.has_did)
+            ? `<button type="button" data-ac-refresh-cloud="1" class="px-1.5 py-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-[11px]" title="立即同步米家定时">↻</button>`
+            : '';
+
+        return `
+            <div class="pt-2 border-t border-slate-100 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-xs font-medium text-slate-600">📱 米家定时</span>
+                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">只读</span>
+                    </div>
+                    ${refreshBtn}
+                </div>
+                ${body}
+            </div>
+        `;
+    }
+
     window.renderACDashboardCard = function (acData) {
         if (acData) acState.data = acData;
-        const d = acState.data || { config: {}, state: {}, timers: [] };
+        const d = acState.data || { config: {}, state: {}, timers: [], cloud: {} };
         const cfg = d.config || {};
         const st = d.state || {};
         const timers = Array.isArray(d.timers) ? d.timers : [];
+        const cloud = d.cloud || {};
         const name = cfg.name || '客厅空调';
 
         if (!st.configured) {
             return `
-                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm h-full flex flex-col justify-between">
                     <div class="flex items-center justify-between mb-2">
                         <div class="flex items-center gap-2">
                             <span class="text-lg">❄️</span>
@@ -102,7 +187,7 @@
             : '';
 
         return `
-            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm h-full flex flex-col gap-3">
                 <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2 min-w-0">
                         <span class="text-lg">❄️</span>
@@ -155,9 +240,11 @@
                     </div>
                 </div>
 
-                <div class="pt-2 border-t border-slate-100 space-y-2">
+                ${renderCloudTimersSection(cloud)}
+
+                <div class="mt-auto pt-2 border-t border-slate-100 space-y-2">
                     <div class="flex items-center justify-between gap-2 flex-wrap">
-                        <span class="text-xs font-medium text-slate-600">⏰ 定时任务</span>
+                        <span class="text-xs font-medium text-slate-600">⏰ 本机定时</span>
                         <div class="flex items-center gap-1 flex-wrap">
                             <button type="button" data-ac-countdown="30" class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px]">30分后关</button>
                             <button type="button" data-ac-countdown="60" class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px]">1小时后关</button>
@@ -189,17 +276,62 @@
         `;
     };
 
-    async function reloadACStatus(slot) {
+    function stopAutoRefresh() {
+        if (acState.refreshTimer) {
+            clearInterval(acState.refreshTimer);
+            acState.refreshTimer = null;
+        }
+    }
+
+    function canAutoRefresh(slot) {
+        if (!slot || !slot.isConnected) return false;
+        if (document.visibilityState !== 'visible') return false;
+        if (acState.busy || acState.reloading || acState.modalOpen || acState.showAddTimer) return false;
+        return !!(acState.data && acState.data.state && acState.data.state.configured);
+    }
+
+    function ensureAutoRefresh(slot) {
+        acState.activeSlot = slot || null;
+        stopAutoRefresh();
+        if (!slot || !slot.isConnected) return;
+        acState.refreshTimer = setInterval(() => {
+            const cur = acState.activeSlot;
+            if (!cur || !cur.isConnected) {
+                stopAutoRefresh();
+                return;
+            }
+            if (canAutoRefresh(cur)) {
+                reloadACStatus(cur, { silent: true });
+            }
+        }, AUTO_REFRESH_MS);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            const cur = acState.activeSlot;
+            if (canAutoRefresh(cur)) {
+                reloadACStatus(cur, { silent: true });
+            }
+        }
+    });
+
+    async function reloadACStatus(slot, { silent = false, refreshCloud = false } = {}) {
+        if (acState.reloading) return;
+        acState.reloading = true;
         try {
-            const resp = await fetch('/api/ac/status');
+            const url = refreshCloud ? '/api/ac/status?refresh_cloud=1' : '/api/ac/status';
+            const resp = await fetch(url);
             if (!resp.ok) return;
             const data = await resp.json();
             acState.data = data;
-            if (slot) {
+            if (slot && slot.isConnected && (!silent || (!acState.showAddTimer && !acState.modalOpen))) {
                 slot.innerHTML = window.renderACDashboardCard(data);
                 window.bindDashboardACEvents(slot);
             }
-        } catch (_) {}
+        } catch (_) {
+        } finally {
+            acState.reloading = false;
+        }
     }
 
     async function sendControl(slot, payload) {
@@ -221,8 +353,11 @@
         }
     }
 
-    function openConfigModal(slot) {
+    function openConfigModal(slot, { autoStartQR = false } = {}) {
+        acState.modalOpen = true;
         const cfg = (acState.data && acState.data.config) || {};
+        const cloud = (acState.data && acState.data.cloud) || {};
+        let needReloadOnClose = false;
         const overlay = document.createElement('div');
         overlay.className = 'fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4';
         overlay.innerHTML = `
@@ -245,9 +380,15 @@
                         <label class="block text-slate-600 mb-1">32位设备 Token（留空则保留原 Token）</label>
                         <input name="token" value="${esc(cfg.token || '')}" placeholder="32位十六进制字符串" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-sky-500" />
                     </div>
-                    <div>
-                        <label class="block text-slate-600 mb-1">设备型号</label>
-                        <input name="model" value="${esc(cfg.model || 'lumi.acpartner.mcn02')}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-sky-500" />
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-slate-600 mb-1">设备型号</label>
+                            <input name="model" value="${esc(cfg.model || 'lumi.acpartner.mcn02')}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-sky-500" />
+                        </div>
+                        <div>
+                            <label class="block text-slate-600 mb-1">设备 DID（同步米家定时）</label>
+                            <input name="did" value="${esc(cfg.did || '')}" placeholder="扫码自动填入" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-sky-500" />
+                        </div>
                     </div>
                     <div class="flex items-center justify-end gap-2 pt-1">
                         <button type="button" data-close="1" class="px-3 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50">取消</button>
@@ -256,26 +397,49 @@
                 </form>
 
                 <div class="pt-3 border-t border-slate-100 space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="text-xs font-medium text-slate-700">不知道 Token？用米家 App 扫码一键提取</span>
-                        <button type="button" data-qr-start="1" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs font-medium">生成小米登录二维码</button>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-medium text-slate-700">米家 App 扫码（提取 Token & 同步定时）</span>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            ${cloud.connected ? `<button type="button" data-micloud-unbind="1" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-slate-200 text-xs">解绑</button>` : ''}
+                            <button type="button" data-qr-start="1" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs font-medium">${cloud.connected ? '重新扫码' : '生成二维码'}</button>
+                        </div>
                     </div>
+                    ${cloud.connected ? `<div class="text-[11px] ${cloud.expired ? 'text-amber-600' : 'text-emerald-700'}">${cloud.expired ? '小米云登录态已过期，请重新扫码' : `已绑定小米账号 (${esc(cloud.user_id || '')}) · 支持米家定时只读同步`}</div>` : ''}
                     <div data-qr-area="1" class="text-xs text-slate-500"></div>
                 </div>
             </div>
         `;
         document.body.appendChild(overlay);
 
-        const cleanup = () => {
+        let pollToken = 0;
+        const stopQRPoll = () => {
+            pollToken += 1;
             if (acState.qrTimer) {
-                clearInterval(acState.qrTimer);
+                clearTimeout(acState.qrTimer);
                 acState.qrTimer = null;
             }
+        };
+
+        const cleanup = () => {
+            acState.modalOpen = false;
+            stopQRPoll();
             overlay.remove();
+            if (needReloadOnClose) {
+                reloadACStatus(slot, { refreshCloud: true });
+            }
         };
 
         overlay.querySelectorAll('[data-close]').forEach(btn => btn.addEventListener('click', cleanup));
         overlay.addEventListener('click', (e) => { if (e.target === overlay) cleanup(); });
+
+        const unbindBtn = overlay.querySelector('[data-micloud-unbind]');
+        if (unbindBtn) {
+            unbindBtn.addEventListener('click', async () => {
+                await fetch('/api/ac/micloud/auth', { method: 'DELETE' });
+                needReloadOnClose = true;
+                cleanup();
+            });
+        }
 
         const form = overlay.querySelector('[data-cfg-form]');
         form.addEventListener('submit', async (e) => {
@@ -289,6 +453,7 @@
                     ip: fd.get('ip'),
                     token: fd.get('token'),
                     model: fd.get('model'),
+                    did: fd.get('did'),
                 }),
             });
             const res = await resp.json().catch(() => ({}));
@@ -296,20 +461,20 @@
                 alert(res.error || '保存失败');
                 return;
             }
+            needReloadOnClose = false;
             cleanup();
-            await reloadACStatus(slot);
+            await reloadACStatus(slot, { refreshCloud: true });
         });
 
         const qrBtn = overlay.querySelector('[data-qr-start]');
         const qrArea = overlay.querySelector('[data-qr-area]');
         qrBtn.addEventListener('click', async () => {
-            if (acState.qrTimer) {
-                clearInterval(acState.qrTimer);
-                acState.qrTimer = null;
-            }
+            stopQRPoll();
+            const myToken = pollToken;
             qrArea.innerHTML = '正在请求小米登录二维码...';
             const resp = await fetch('/api/ac/micloud/qr', { method: 'POST' });
             const res = await resp.json().catch(() => ({}));
+            if (myToken !== pollToken) return;
             if (!resp.ok) {
                 qrArea.innerHTML = `<span class="text-rose-600">${esc(res.error || '获取二维码失败')}</span>`;
                 return;
@@ -320,26 +485,39 @@
                     <span class="text-[11px] text-slate-500">请使用米家 App 扫一扫确认登录，等待自动拉取设备...</span>
                 </div>
             `;
-            acState.qrTimer = setInterval(async () => {
+
+            const pollOnce = async () => {
+                if (myToken !== pollToken) return;
                 try {
                     const pr = await fetch(`/api/ac/micloud/poll?session_id=${encodeURIComponent(res.session_id)}`);
                     const pd = await pr.json().catch(() => ({}));
-                    if (pd.status === 'waiting') return;
-                    clearInterval(acState.qrTimer);
-                    acState.qrTimer = null;
+                    if (myToken !== pollToken) return;
+                    if (pd.status === 'waiting') {
+                        acState.qrTimer = setTimeout(pollOnce, 1000);
+                        return;
+                    }
+                    stopQRPoll();
                     if (pd.status === 'ok' && Array.isArray(pd.devices)) {
-                        const list = pd.devices.filter(d => d.localip && d.token);
+                        needReloadOnClose = true;
+                        if (pd.auto_bound_did) {
+                            form.querySelector('[name="did"]').value = pd.auto_bound_did;
+                        }
+                        const withIP = pd.devices.filter(d => d.localip && d.token);
+                        const list = withIP.length > 0 ? withIP : pd.devices.filter(d => d.token);
+                        const boundTip = pd.auto_bound_did
+                            ? `<div class="mb-2 text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">✅ 已绑定小米账号并匹配设备 DID，关闭弹窗即可查看米家定时。</div>`
+                            : `<div class="mb-2 text-[11px] text-sky-700 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5">✅ 已绑定小米账号，请点下方设备「填入」并保存配置。</div>`;
                         if (list.length === 0) {
-                            qrArea.innerHTML = '<span class="text-amber-600">登录成功，但未发现带局域网 IP/Token 的设备。</span>';
+                            qrArea.innerHTML = boundTip + '<span class="text-amber-600">未发现带 Token 的设备。</span>';
                             return;
                         }
-                        qrArea.innerHTML = `
+                        qrArea.innerHTML = boundTip + `
                             <div class="space-y-1.5 max-h-44 overflow-y-auto">
                                 ${list.map((dev, idx) => `
                                     <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
                                         <div class="min-w-0">
                                             <div class="font-medium text-slate-700 truncate">${esc(dev.name || dev.model)}</div>
-                                            <div class="text-[11px] text-slate-400 font-mono truncate">${esc(dev.localip)} · ${esc(dev.model)}</div>
+                                            <div class="text-[11px] text-slate-400 font-mono truncate">${esc(dev.localip || '无局域网IP')} · ${esc(dev.model)}</div>
                                         </div>
                                         <button type="button" data-pick-dev="${idx}" class="px-2 py-1 rounded bg-sky-600 text-white text-[11px] shrink-0">填入</button>
                                     </div>
@@ -351,24 +529,41 @@
                                 const dev = list[Number(b.getAttribute('data-pick-dev'))];
                                 if (!dev) return;
                                 form.querySelector('[name="name"]').value = dev.name || '客厅空调';
-                                form.querySelector('[name="ip"]').value = dev.localip || '';
+                                if (dev.localip) form.querySelector('[name="ip"]').value = dev.localip;
                                 form.querySelector('[name="token"]').value = dev.token || '';
                                 form.querySelector('[name="model"]').value = dev.model || 'lumi.acpartner.mcn02';
+                                form.querySelector('[name="did"]').value = dev.did || '';
                             });
                         });
                     } else {
                         qrArea.innerHTML = `<span class="text-rose-600">${esc(pd.error || '拉取设备失败')}</span>`;
                     }
-                } catch (_) {}
-            }, 2200);
+                } catch (_) {
+                    if (myToken === pollToken) {
+                        acState.qrTimer = setTimeout(pollOnce, 2000);
+                    }
+                }
+            };
+            acState.qrTimer = setTimeout(pollOnce, 1200);
         });
+
+        if (autoStartQR) {
+            qrBtn.click();
+        }
     }
 
     window.bindDashboardACEvents = function (slot) {
         if (!slot) return;
+        ensureAutoRefresh(slot);
 
-        slot.querySelector('[data-ac-refresh]')?.addEventListener('click', () => reloadACStatus(slot));
-        slot.querySelector('[data-ac-open-cfg]')?.addEventListener('click', () => openConfigModal(slot));
+        slot.querySelector('[data-ac-refresh]')?.addEventListener('click', () => reloadACStatus(slot, { refreshCloud: true }));
+        slot.querySelector('[data-ac-refresh-cloud]')?.addEventListener('click', () => reloadACStatus(slot, { refreshCloud: true }));
+        slot.querySelectorAll('[data-ac-open-cfg]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const mode = btn.getAttribute('data-ac-open-cfg');
+                openConfigModal(slot, { autoStartQR: mode === 'qr' });
+            });
+        });
 
         slot.querySelector('[data-ac-power]')?.addEventListener('click', (e) => {
             const on = e.currentTarget.getAttribute('data-ac-power') === '1';

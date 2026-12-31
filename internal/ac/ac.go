@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ type ACConfig struct {
 	IP    string `json:"ip"`
 	Token string `json:"token,omitempty"`
 	Model string `json:"model"` // e.g. lumi.acpartner.mcn02
+	DID   string `json:"did,omitempty"`
 }
 
 type ACState struct {
@@ -61,6 +63,8 @@ func Register(mux *http.ServeMux, db *sql.DB) {
 		cfg := loadConfig(db)
 		st := fetchLiveState(cfg)
 		timers := listTimers(db)
+		forceCloud := r.URL.Query().Get("refresh_cloud") == "1"
+		cloud := fetchCloudTimersCached(db, cfg, forceCloud)
 		masked := cfg
 		if len(masked.Token) >= 8 {
 			masked.Token = masked.Token[:4] + "****" + masked.Token[len(masked.Token)-4:]
@@ -69,6 +73,7 @@ func Register(mux *http.ServeMux, db *sql.DB) {
 			"config": masked,
 			"state":  st,
 			"timers": timers,
+			"cloud":  cloud,
 		})
 	})
 
@@ -93,6 +98,10 @@ func Register(mux *http.ServeMux, db *sql.DB) {
 		if tok == "" || strings.Contains(tok, "****") {
 			tok = cur.Token
 		}
+		did := strings.TrimSpace(body.DID)
+		if did == "" {
+			did = cur.DID
+		}
 		if _, err := NewMiioClient(body.IP, tok); err != nil {
 			util.WriteJSON(w, 400, map[string]any{"error": err.Error()})
 			return
@@ -102,7 +111,9 @@ func Register(mux *http.ServeMux, db *sql.DB) {
 			IP:    strings.TrimSpace(body.IP),
 			Token: tok,
 			Model: strings.TrimSpace(body.Model),
+			DID:   did,
 		})
+		invalidateCloudTimerCache()
 		st := fetchLiveState(loadConfig(db))
 		util.WriteJSON(w, 200, map[string]any{"ok": true, "state": st})
 	})
@@ -263,6 +274,104 @@ func listTimers(db *sql.DB) []ACTimer {
 	return out
 }
 
+func useMcn02LegacyMiio(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return m == "" || strings.Contains(m, "mcn02")
+}
+
+func parseMcn02Mode(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "cool":
+		return 0
+	case "heat":
+		return 1
+	case "auto":
+		return 2
+	case "wind", "fan", "ventilate":
+		return 3
+	case "dry", "dehumidify":
+		return 4
+	default:
+		return 0
+	}
+}
+
+func formatMcn02Mode(mode int) string {
+	switch mode {
+	case 0:
+		return "cool"
+	case 1:
+		return "heat"
+	case 2:
+		return "auto"
+	case 3:
+		return "wind"
+	case 4:
+		return "dry"
+	default:
+		return "cool"
+	}
+}
+
+func parseMcn02Fan(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "auto_fan", "auto":
+		return 0
+	case "small_fan", "low":
+		return 1
+	case "medium_fan", "medium":
+		return 2
+	case "large_fan", "high":
+		return 3
+	default:
+		return 0
+	}
+}
+
+func formatMcn02Fan(fan int) string {
+	switch fan {
+	case 0:
+		return "auto_fan"
+	case 1:
+		return "small_fan"
+	case 2:
+		return "medium_fan"
+	case 3:
+		return "large_fan"
+	default:
+		return "auto_fan"
+	}
+}
+
+func parseMcn02PropResult(raw json.RawMessage, st *ACState) error {
+	var vals []any
+	if err := json.Unmarshal(raw, &vals); err != nil {
+		return fmt.Errorf("解析空调状态失败: %w", err)
+	}
+	if len(vals) < 4 {
+		return fmt.Errorf("空调返回属性数量不足(%d)", len(vals))
+	}
+	st.Online = true
+	if s, ok := vals[0].(string); ok {
+		st.Power = strings.EqualFold(s, "on")
+	}
+	if s, ok := vals[1].(string); ok {
+		st.Mode = parseMcn02Mode(s)
+	}
+	if f, ok := vals[2].(float64); ok && f >= 16 && f <= 30 {
+		st.Temp = int(math.Round(f))
+	}
+	if s, ok := vals[3].(string); ok {
+		st.Fan = parseMcn02Fan(s)
+	}
+	if len(vals) >= 6 {
+		if f, ok := vals[5].(float64); ok && f >= 0 {
+			st.PowerW = int(math.Round(f))
+		}
+	}
+	return nil
+}
+
 func fetchLiveState(cfg ACConfig) ACState {
 	st := ACState{
 		Temp:      26,
@@ -279,7 +388,19 @@ func fetchLiveState(cfg ACConfig) ACState {
 		return st
 	}
 
-	// MIoT spec for lumi.acpartner.mcn02:
+	if useMcn02LegacyMiio(cfg.Model) {
+		raw, err := client.Call("get_prop", []string{"power", "mode", "tar_temp", "fan_level", "ver_swing", "load_power"})
+		if err != nil {
+			st.Error = err.Error()
+			return st
+		}
+		if err := parseMcn02PropResult(raw, &st); err != nil {
+			st.Error = err.Error()
+		}
+		return st
+	}
+
+	// MIoT spec fallback for other AC partner models (e.g. mcn04):
 	// siid=2: piid=1(on), piid=2(mode), piid=4(target-temperature)
 	// siid=3: piid=2(fan-level), siid=5: piid=1(electric-power)
 	props := []map[string]any{
@@ -344,6 +465,42 @@ func applyControl(cfg ACConfig, power *bool, mode *int, temp *int, fan *int) err
 	if err != nil {
 		return err
 	}
+
+	if useMcn02LegacyMiio(cfg.Model) {
+		if power != nil {
+			val := "off"
+			if *power {
+				val = "on"
+			}
+			if _, err := client.Call("set_power", []string{val}); err != nil {
+				return err
+			}
+		}
+		if mode != nil {
+			if _, err := client.Call("set_mode", []string{formatMcn02Mode(*mode)}); err != nil {
+				return err
+			}
+		}
+		if temp != nil {
+			t := *temp
+			if t < 16 {
+				t = 16
+			}
+			if t > 30 {
+				t = 30
+			}
+			if _, err := client.Call("set_tar_temp", []int{t}); err != nil {
+				return err
+			}
+		}
+		if fan != nil {
+			if _, err := client.Call("set_fan_level", []string{formatMcn02Fan(*fan)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	var props []map[string]any
 	if power != nil {
 		props = append(props, map[string]any{"did": "ac", "siid": 2, "piid": 1, "value": *power})

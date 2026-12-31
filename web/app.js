@@ -1320,8 +1320,13 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     const m = targetMonth % 12;
     const showingCurrentMonth = offsetMonth === 0;
 
+    const acHtml = (!hideAC && typeof window.renderACDashboardCard === 'function')
+        ? `<div id="dashboard-ac-slot" class="h-full">${window.renderACDashboardCard(acStatus)}</div>`
+        : '';
+
     // === 卡片 1: 天气 ===
-    const weatherHtml = renderWeatherCard(weather);
+    // 有空调伴侣时与空调并排在左列顶部（等高填充）；隐藏空调时（如公司）归入右列 1/3 窄列，保持自然高度
+    const weatherHtml = renderWeatherCard(weather, !!acHtml);
 
     // === 卡片 2: 网球月历 + 贴合在下方的往年今日 ===
     const memoriesHtml = renderOnThisDayCard(tennisAll, dietAll, tripAll, courts, partnerGender, diaryAll);
@@ -1356,9 +1361,10 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
         ? `<div id="dashboard-todo-slot">${window.renderTodoDashboardCard(todoData)}</div>`
         : '';
 
-    const acHtml = (!hideAC && typeof window.renderACDashboardCard === 'function')
-        ? `<div id="dashboard-ac-slot">${window.renderACDashboardCard(acStatus)}</div>`
+    const envRowHtml = acHtml
+        ? `<div class="dash-env-wrap"><div class="dash-env-grid">${weatherHtml}${acHtml}</div></div>`
         : '';
+    const rightWeatherHtml = acHtml ? '' : weatherHtml;
 
     view.innerHTML = `
     <!-- 顶部欢迎 -->
@@ -1374,18 +1380,18 @@ function renderDashboardInner({ health, weather, tennis: tennisAll, diet: dietAl
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <!-- 左列 2 个 -->
+        <!-- 左列主内容区（2/3） -->
         <div class="space-y-5 lg:col-span-2">
             ${batteryHtml}
             ${busHtml}
-            ${weatherHtml}
+            ${envRowHtml}
             ${todoHtml}
             <div>${tennisCards}${memoriesHtml}</div>
         </div>
-        <!-- 右列 -->
+        <!-- 右列侧边栏（1/3） -->
         <div class="space-y-5">
             ${wechatHtml}
-            ${acHtml}
+            ${rightWeatherHtml}
             ${ingReminderHtml}
             ${tripHtml}
             ${dietHtml}
@@ -1678,16 +1684,18 @@ function beaufort(kmh) {
     return 12;
 }
 
-// 天气卡片（Open-Meteo JSON）
-function renderWeatherCard(w) {
+// 天气卡片（Open-Meteo / 和风兼容 JSON，紧凑宽度适配）
+function renderWeatherCard(w, fillHeight = false) {
+    const hCls = fillHeight ? 'h-full' : '';
     if (!w || !w.current || !w.daily || !w.daily.time?.length) {
-        return `<div class="bg-white rounded-2xl border border-gray-100 p-5"><div class="text-gray-400 text-sm">🌤️ 天气暂不可用</div></div>`;
+        return `<div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 ${hCls} flex items-center"><div class="text-gray-400 text-sm">🌤️ 天气暂不可用</div></div>`;
     }
     const cur = w.current;
     const ck = wmo(cur.weather_code);
     const curWind = Math.round(cur.wind_speed_10m);
+    const aqiText = cur._aqi ? String(cur._aqi) : '';
 
-    // daily 数组里，w.daily.time[0] 是昨天，中间的是今天，后面是未来
+    // daily 数组：和风为未来 6 天，Open-Meteo 为昨天+今天+未来 3 天
     const daily = w.daily.time.map((dateStr, i) => ({
         dateStr, date: new Date(dateStr + 'T00:00:00'),
         max: w.daily.temperature_2m_max[i], min: w.daily.temperature_2m_min[i],
@@ -1695,34 +1703,35 @@ function renderWeatherCard(w) {
     }));
     const weekDays = ['周日','周一','周二','周三','周四','周五','周六'];
     const todayKey = new Date().toISOString().slice(0,10);
-    const forecastHtml = daily.map((d, i) => {
+    const forecastHtml = daily.map((d) => {
         const label = d.dateStr === todayKey ? '今天' : weekDays[d.date.getDay()];
         const w2 = wmo(d.code);
         const isToday = d.dateStr === todayKey;
-        return `<div class="text-center px-1 py-2 rounded-lg ${isToday?'bg-blue-50 ring-1 ring-blue-200':'bg-gray-50'}">
-            <div class="text-xs ${isToday?'text-blue-600 font-semibold':'text-gray-500'}">${label}</div>
-            <div class="text-2xl my-1">${w2.icon}</div>
-            <div class="text-xs text-gray-400 leading-tight">${w2.d}</div>
-            <div class="text-sm font-semibold text-gray-800 mt-1">${Math.round(d.max)}°</div>
-            <div class="text-xs text-gray-400">${Math.round(d.min)}°</div>
+        return `<div class="text-center px-0.5 py-1.5 rounded-lg ${isToday?'bg-blue-50 ring-1 ring-blue-200':'bg-gray-50'}">
+            <div class="text-[11px] ${isToday?'text-blue-600 font-semibold':'text-gray-500'}">${label}</div>
+            <div class="text-lg leading-none my-1">${w2.icon}</div>
+            <div class="text-[10px] text-gray-400 leading-tight truncate">${w2.d}</div>
+            <div class="text-xs font-semibold text-gray-800 mt-1 leading-tight">${Math.round(d.max)}°</div>
+            <div class="text-[11px] text-gray-400 leading-tight">${Math.round(d.min)}°</div>
         </div>`;
     }).join('');
 
     return `
-    <div class="bg-white rounded-2xl border border-gray-100 p-5">
-        <div class="flex items-center justify-between mb-4">
-            <div>
-                <div class="text-xs text-gray-400">🌤️ 上海</div>
-                <div class="flex items-baseline gap-3 mt-1">
-                    <span class="text-5xl font-bold text-gray-800">${Math.round(cur.temperature_2m)}°</span>
-                    <div>
-                        <div class="text-sm text-gray-700 font-medium">${ck.icon} ${ck.d}</div>
-                        <div class="text-xs text-gray-400 mt-0.5">体感 ${Math.round(cur.apparent_temperature)}° · 💨 ${curWind} km/h · ${beaufort(curWind)}级 · 💧 ${cur.relative_humidity_2m}%</div>
-                    </div>
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-4 ${hCls} flex flex-col justify-between gap-3">
+        <div>
+            <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-gray-400 font-medium">🌤️ 上海</span>
+                ${aqiText ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70">${aqiText}</span>` : ''}
+            </div>
+            <div class="flex items-center gap-3 mt-1.5">
+                <span class="text-4xl font-bold text-gray-800 leading-none tabular-nums">${Math.round(cur.temperature_2m)}°</span>
+                <div class="min-w-0">
+                    <div class="text-sm text-gray-700 font-medium leading-snug">${ck.icon} ${cur._raw_text || ck.d}</div>
+                    <div class="text-[11px] text-gray-400 mt-0.5 leading-snug">体感 ${Math.round(cur.apparent_temperature)}° · 💨 ${curWind}km/h (${beaufort(curWind)}级) · 💧 ${cur.relative_humidity_2m}%</div>
                 </div>
             </div>
         </div>
-        <div class="grid grid-cols-6 gap-1.5">${forecastHtml}</div>
+        <div class="grid gap-1" style="grid-template-columns: repeat(${daily.length}, minmax(0, 1fr));">${forecastHtml}</div>
     </div>`;
 }
 

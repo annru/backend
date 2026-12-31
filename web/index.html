@@ -43,6 +43,12 @@
             .tennis-month-cal { width: clamp(340px, 54%, 520px); flex-shrink: 0; }
             .tennis-month-schedule { flex: 1; padding-top: 0; padding-left: 1.25rem; border-top: none; border-left: 1px solid #f3f4f6; }
         }
+        /* 仪表盘顶部环境行：宽容器下天气预报（偏窄）与空调伴侣并排，窄容器下自动堆叠 */
+        .dash-env-wrap { container-type: inline-size; }
+        .dash-env-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
+        @container (min-width: 680px) {
+            .dash-env-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); align-items: stretch; }
+        }
         /* 日记富文本编辑器与详情页统一样式 */
         .diary-rich-content { font-size: 15px; line-height: 1.85; color: #374151; word-break: break-word; }
         .diary-rich-content p, .diary-rich-content div { margin: 0.15em 0; min-height: 1.2em; }

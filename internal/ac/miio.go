@@ -13,8 +13,11 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var globalMiioMsgID int64 = 100
 
 // MiioClient implements local LAN UDP communication with Xiaomi miIO devices (port 54321).
 type MiioClient struct {
@@ -93,9 +96,12 @@ func (c *MiioClient) Call(method string, params any) (json.RawMessage, error) {
 		}
 	}
 
-	c.msgID++
+	msgID := atomic.AddInt64(&globalMiioMsgID, 1)
+	if msgID > 60000 {
+		atomic.StoreInt64(&globalMiioMsgID, 1)
+	}
 	reqObj := map[string]any{
-		"id":     c.msgID,
+		"id":     msgID,
 		"method": method,
 		"params": params,
 	}
