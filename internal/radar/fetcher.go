@@ -155,15 +155,17 @@ func isItemRecent(publishedAt string, fetchedAtMs int64, now time.Time, maxAge t
 
 // Platform constants
 const (
-	PlatformGoogle  = "google"
-	PlatformYouTube = "youtube"
-	PlatformReddit  = "reddit"
-	PlatformX       = "x"
-	PlatformGitHub  = "github"
+	PlatformGoogle        = "google"
+	PlatformGoogleFinance = "gfinance"
+	PlatformYouTube       = "youtube"
+	PlatformReddit        = "reddit"
+	PlatformX             = "x"
+	PlatformGitHub        = "github"
 )
 
 var AllPlatforms = []string{
 	PlatformGoogle,
+	PlatformGoogleFinance,
 	PlatformYouTube,
 	PlatformReddit,
 	PlatformX,
@@ -263,6 +265,8 @@ func FetchAcrossPlatformsWithMaxAge(ctx context.Context, query string, platforms
 			switch platform {
 			case PlatformGoogle:
 				items, err = fetchGoogleNews(pCtx, client, query, limitPerPlatform, maxAge)
+			case PlatformGoogleFinance:
+				items, err = fetchGoogleFinance(pCtx, client, query, limitPerPlatform, maxAge)
 			case PlatformYouTube:
 				items, err = fetchYouTube(pCtx, client, query, limitPerPlatform, maxAge)
 			case PlatformReddit:
@@ -349,6 +353,61 @@ func fetchGoogleNews(ctx context.Context, client *http.Client, query string, lim
 		return nil, err
 	}
 	return parseGoogleRSSWithMaxAge(body, PlatformGoogle, limit, time.Now(), maxAge)
+}
+
+func fetchGoogleFinance(ctx context.Context, client *http.Client, query string, limit int, maxAge time.Duration) ([]FetchItem, error) {
+	rawQ := strings.TrimSpace(query)
+	q := rawQ
+	if q != "" {
+		if hasCJK(q) {
+			q = fmt.Sprintf("%s (财经 OR 财报 OR 股票 OR 股市)", q)
+		} else {
+			q = fmt.Sprintf("%s (finance OR stock OR earnings OR market)", q)
+		}
+		if maxAge > 0 && !strings.Contains(strings.ToLower(q), "when:") {
+			q = fmt.Sprintf("%s when:%dd", q, maxAgeDays(maxAge))
+		}
+	}
+
+	var targetURL string
+	if rawQ == "" {
+		targetURL = "https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+	} else if hasCJK(rawQ) {
+		targetURL = "https://news.google.com/rss/search?q=" + url.QueryEscape(q) + "&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+	} else {
+		targetURL = "https://news.google.com/rss/search?q=" + url.QueryEscape(q) + "&hl=en-US&gl=US&ceid=US:en"
+	}
+
+	body, _, err := doGet(ctx, client, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	items, err := parseGoogleRSSWithMaxAge(body, PlatformGoogleFinance, limit, time.Now(), maxAge)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].Author == "Google News" || items[i].Author == "" {
+			items[i].Author = "Google 财经"
+		}
+	}
+	if rawQ != "" {
+		gfURL := "https://www.google.com/finance/?q=" + url.QueryEscape(rawQ)
+		direct := FetchItem{
+			ItemKey:     makeItemKey(PlatformGoogleFinance, gfURL),
+			Platform:    PlatformGoogleFinance,
+			Title:       fmt.Sprintf("💹 Google 财经深度研究：%s", rawQ),
+			Summary:     "点击直达 Google 财经官网，使用您的 Google AI 会员深度搜索与财报分析权限查看实时行情与研报。",
+			URL:         gfURL,
+			Author:      "Google Finance · AI会员",
+			PublishedAt: time.Now().Format("2006-01-02 15:04"),
+		}
+		items = append([]FetchItem{direct}, items...)
+		if limit > 0 && len(items) > limit {
+			items = items[:limit]
+		}
+	}
+	return items, nil
 }
 
 func parseGoogleRSS(body []byte, platform string, limit int) ([]FetchItem, error) {
