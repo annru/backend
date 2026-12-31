@@ -987,7 +987,9 @@ window.renderTodoDashboardCard = function (todoData) {
         </div>`;
 
     return `
-    <div class="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
+    <div class="relative overflow-hidden bg-gradient-to-br from-indigo-50/85 via-white/90 to-sky-50/75 backdrop-blur-md rounded-3xl border border-indigo-200/60 p-5 shadow-sm">
+        <div class="pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full bg-indigo-300/20 blur-2xl"></div>
+        <div class="relative z-10">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3.5">
             <div class="flex flex-wrap items-center gap-2">
                 <h2 class="text-base font-bold text-gray-800 flex items-center gap-1.5"><span>✅</span><span>待办清单</span></h2>
@@ -1016,6 +1018,7 @@ window.renderTodoDashboardCard = function (todoData) {
                 ${__todoDashState.expanded ? '收起部分待办 ▴' : `展开全部待办（还有 ${openTasks.length - defaultLimit} 项）▾`}
             </button>
         </div>` : ''}
+        </div>
     </div>`;
 };
 

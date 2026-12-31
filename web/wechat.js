@@ -609,7 +609,9 @@
         }
 
         return `
-        <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-5">
+        <div class="relative overflow-hidden bg-gradient-to-br from-emerald-50/80 via-white/90 to-teal-50/65 backdrop-blur-md rounded-3xl shadow-sm border border-emerald-200/70 p-5">
+            <div class="pointer-events-none absolute -top-10 -right-10 w-36 h-36 rounded-full bg-emerald-300/20 blur-2xl"></div>
+            <div class="relative z-10">
             <div class="flex items-center justify-between gap-2 mb-3">
                 <div class="flex items-center gap-2 min-w-0">
                     <span class="text-lg">💬</span>
@@ -630,6 +632,7 @@
             </div>
             <div class="grid grid-cols-2 gap-2 mb-3">${accHtml}</div>
             ${previewHtml}
+            </div>
         </div>`;
     };
 

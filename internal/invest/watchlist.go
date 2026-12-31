@@ -27,8 +27,11 @@ type WatchItem struct {
 	PrevClose     float64 `json:"prev_close"`
 	ChangePct     float64 `json:"change_pct"`
 	TodayPnL      float64 `json:"today_pnl"`
-	QuoteTime     string  `json:"quote_time"`
-	QuoteLive     bool    `json:"quote_live"`
+	QuoteTime         string  `json:"quote_time"`
+	QuoteLive         bool    `json:"quote_live"`
+	prevShares        float64
+	todayBuyCost      float64
+	todaySellProceeds float64
 }
 
 type NewsItem struct {
@@ -138,11 +141,14 @@ func (s *service) buildWatchlist() ([]WatchItem, error) {
 			continue
 		}
 		item := &WatchItem{
-			Code:          p.Code,
-			Name:          p.Name,
-			IsHolding:     true,
-			HoldingShares: p.HoldingShares,
-			AvgCost:       p.AvgCost,
+			Code:              p.Code,
+			Name:              p.Name,
+			IsHolding:         true,
+			HoldingShares:     p.HoldingShares,
+			AvgCost:           p.AvgCost,
+			prevShares:        p.prevShares,
+			todayBuyCost:      p.todayBuyCost,
+			todaySellProceeds: p.todaySellProceeds,
 		}
 		if w, ok := watched[p.Code]; ok {
 			item.IsWatched = true
@@ -178,8 +184,8 @@ func (s *service) buildWatchlist() ([]WatchItem, error) {
 			if item.Name == "" && q.Name != "" {
 				item.Name = q.Name
 			}
-			if item.IsHolding && q.PrevClose > 0 {
-				item.TodayPnL = round2(item.HoldingShares * (q.Price - q.PrevClose))
+			if item.IsHolding {
+				item.TodayPnL = calcTodayPnL(item.HoldingShares, item.prevShares, item.todayBuyCost, item.todaySellProceeds, q.Price, q.PrevClose)
 			}
 		}
 		if item.Sector == "" {

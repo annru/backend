@@ -73,7 +73,9 @@
 
         if (!st.configured) {
             return `
-                <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="relative overflow-hidden bg-gradient-to-br from-cyan-50/80 via-white/90 to-sky-50/70 backdrop-blur-md rounded-3xl border border-cyan-200/70 p-4 shadow-sm">
+                    <div class="pointer-events-none absolute -top-8 -right-8 w-28 h-28 rounded-full bg-cyan-300/20 blur-2xl"></div>
+                    <div class="relative z-10">
                     <div class="flex items-center justify-between mb-2">
                         <div class="flex items-center gap-2">
                             <span class="text-lg">❄️</span>
@@ -85,6 +87,7 @@
                     <button type="button" data-ac-open-cfg="1" class="w-full py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium transition">
                         ⚙️ 配置 IP / Token 或小米扫码获取
                     </button>
+                    </div>
                 </div>
             `;
         }
@@ -102,7 +105,8 @@
             : '';
 
         return `
-            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3">
+            <div class="relative overflow-hidden bg-gradient-to-br from-cyan-50/80 via-white/90 to-sky-50/70 backdrop-blur-md rounded-3xl border border-cyan-200/70 p-4 shadow-sm space-y-3">
+                <div class="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-cyan-300/25 blur-2xl"></div>
                 <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2 min-w-0">
                         <span class="text-lg">❄️</span>
